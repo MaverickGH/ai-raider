@@ -46,6 +46,7 @@ from airaider.engagement.targets import (
 from airaider.interface import scan_setup
 from airaider.interface import utils as interface_utils
 from airaider.report.state import ReportState
+from airaider.report.writer import read_run_record, write_run_record
 from airaider.runtime import backends, egress, session_manager
 from airaider.runtime.images import ImageNotBuiltError
 from airaider.tools.proxy import tools as proxy_tools
@@ -292,6 +293,26 @@ def test_a_policy_with_a_masked_secret_resumes_from_its_file(
     moved.write_text(POLICY.replace("*.example.com", "*.other.example"), encoding="utf-8")
     with pytest.raises(EngagementError, match="is not the original"):
         resume_policy(record, str(moved))
+
+
+def test_every_written_record_says_that_the_policy_was_masked(
+    policy_file: Path, tmp_path: Path
+) -> None:
+    policy = parse_policy(POLICY, source=str(policy_file))
+    add_secret("example.com", "odd password")
+    # A short secret can occur in the hash by chance; the hash must stay whole.
+    add_secret(policy.sha256[10:14], "short")
+    try:
+        write_run_record(tmp_path, {"engagement": policy.run_record(), "status": "running"})
+        # Read, changed and written again, as a retest does it.
+        write_run_record(tmp_path, read_run_record(tmp_path))
+    finally:
+        clear_secrets()
+    record = read_run_record(tmp_path)["engagement"]
+    assert "example.com" not in record["document"]
+    assert (record["masked"], record["sha256"]) == (True, policy.sha256)
+    resume_policy(record, None)
+    assert get_active_policy() == policy
 
 
 def test_an_unmasked_policy_is_recorded_as_before() -> None:

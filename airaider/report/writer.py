@@ -15,9 +15,10 @@ from pygments.lexers import PythonLexer, get_lexer_by_name, guess_lexer
 from pygments.lexers.special import TextLexer
 from pygments.util import ClassNotFound
 
-from airaider.authn.redaction import redact_file_text
+from airaider.authn.redaction import redact_data, redact_file_text
 from airaider.core.paths import run_record_path
 from airaider.core.run_files import make_dir, read_text, write_text
+from airaider.engagement.run import note_masked_policy
 from airaider.report.i18n import t
 from airaider.report.md_text import md_code, md_prose
 from airaider.report.severity import UNKNOWN, severity_of, severity_rank
@@ -153,10 +154,17 @@ def read_run_record(run_dir: Path) -> dict[str, Any]:
 
 
 def write_run_record(run_dir: Path, run_record: dict[str, Any]) -> None:
-    atomic_write_text(
-        run_record_path(run_dir),
-        json.dumps(run_record, ensure_ascii=False, indent=2, default=str),
-    )
+    """Write run.json without known secrets.
+
+    Every writer of the record comes through here, so here it is noted that the text of the
+    engagement policy was masked. Without the note a resume would take it for a changed one.
+    """
+    record = json.loads(json.dumps(run_record, default=str))
+    masked = redact_data(record)
+    note_masked_policy(record, masked)
+    text = json.dumps(masked, ensure_ascii=False, indent=2)
+    # Not atomic_write_text: it would mask again, also what the note has put right.
+    write_text(run_record_path(run_dir), replace_surrogates(text))
 
 
 def write_executive_report(

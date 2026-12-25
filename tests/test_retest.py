@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,7 @@ from airaider.audit import AuditLog, set_active_audit_log
 from airaider.audit.calls import audited, note_decision
 from airaider.authn import active_auth, set_active_auth
 from airaider.authn.redaction import clear_secrets
+from airaider.engagement import set_active_policy
 from airaider.engagement.policy import parse_policy
 from airaider.engagement.restrictions import APPROVALS_REFUSAL
 from airaider.interface import cli, retest_cli
@@ -703,3 +705,69 @@ def test_retest_of_an_authenticated_run_needs_the_profile(
     assert _run(monkeypatch, "retest", "orig") == 1
     assert "Pass --auth-profile again" in capsys.readouterr().err
     assert engine["calls"] == []
+
+
+def _forget() -> None:
+    """What a new process knows about the last run: nothing."""
+    set_active_auth(None)
+    set_active_policy(None)
+    set_active_retest(None)
+    set_global_report_state(None)
+    clear_secrets()
+
+
+def test_a_policy_that_names_a_password_survives_resume_and_retest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: dict[str, Any],
+    app: AuthApp,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    profile = _authenticated_run(tmp_path, app)
+    shutil.rmtree(tmp_path / "ai-raider_runs")
+    port = app.url.rsplit(":", 1)[1]
+    policy = tmp_path / "rules.yaml"
+    policy.write_text(
+        "version: 1\nengagement: {name: T, client: C}\n"
+        f"authorization: 'Signed. Test account: alice, {PASSWORDS['alice']}'\n"
+        f"scope: {{hosts: [{{host: localhost, ports: [{port}]}}]}}\n"
+        "network: {allow_host_gateway: true}\n",
+        encoding="utf-8",
+    )
+
+    def file_a_finding() -> None:
+        state = get_global_report_state()
+        assert state is not None
+        finding = route(target=app.url)
+        for key in ("id", "timestamp"):
+            finding.pop(key)
+        state.add_vulnerability_report(**finding)
+
+    engine["agents"] = file_a_finding
+    given = ("--engagement", str(policy), "--auth-profile", profile)
+    assert _run(monkeypatch, "-n", "-t", app.url, *given) == 2, capsys.readouterr()
+    run_dir = _retest_dir(tmp_path)
+    text = (run_dir / "run.json").read_text(encoding="utf-8")
+    assert PASSWORDS["alice"] not in text
+    assert json.loads(text)["engagement"]["masked"] is True
+
+    engine["agents"] = _finish
+    (run_dir / ".state").mkdir(exist_ok=True)
+    (run_dir / ".state" / "agents.json").write_text("{}", encoding="utf-8")
+    resume = ("-n", "--resume", run_dir.name, "--auth-profile", profile)
+    _forget()
+    assert _run(monkeypatch, *resume) == 2, capsys.readouterr()
+    engine["agents"] = _agents(lambda: _verdict(authentication="succeeded"), _finish)
+    _forget()
+    retest = ("retest", run_dir.name, "--auth-profile", profile)
+    assert _run(monkeypatch, *retest) == 0, capsys.readouterr()
+    assert len(engine["calls"]) == 3
+
+    # Rules that were really changed are still refused.
+    policy.write_text(policy.read_text(encoding="utf-8") + "# more\n", encoding="utf-8")
+    capsys.readouterr()
+    for command in (resume, retest):
+        _forget()
+        assert _run(monkeypatch, *command) != 0
+        assert "engagement" in capsys.readouterr().err
+    assert len(engine["calls"]) == 3
