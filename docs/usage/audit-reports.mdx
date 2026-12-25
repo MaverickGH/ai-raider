@@ -45,8 +45,10 @@ the run directory can replace the files and `signoff.json` together. Keep the pr
 somewhere else, and sign `signoff.json` with a tool such as GPG if you need proof of who signed.
 </Warning>
 
-`verify` covers the run record, findings, coverage, retest results, SARIF, branding, and the
-Markdown and HTML reports. It does not cover PDF files, logs or agent transcripts.
+`verify` covers the run record, findings, coverage, retest results, SARIF, branding, the
+[audit log](/usage/audit-log), and the Markdown and HTML reports. `sign` refuses a run whose audit log
+was changed. Sign-offs made before the audit log was covered stay valid. PDF files, `ai-raider.log`
+and agent transcripts are not covered.
 
 ## Names, logos and PDF
 

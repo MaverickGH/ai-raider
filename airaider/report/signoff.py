@@ -17,6 +17,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from airaider.audit.log import AUDIT_LOG_NAME, verify_audit_log
+from airaider.audit.log import RUN_RECORD_KEY as AUDIT_RUN_RECORD_KEY
 from airaider.core.paths import RUN_RECORD_FILENAME
 from airaider.report.fingerprint import identify_all
 from airaider.report.writer import atomic_write_text
@@ -85,6 +87,45 @@ def _evidence_names(run_dir: Path) -> list[str]:
     return [*_EVIDENCE, *(f"{_EVIDENCE_DIR}/{name}" for name in names)]
 
 
+def _seal_audit_log(run: RunFiles) -> dict[str, Any] | None:
+    """The end of the run's audit log, or ``None`` for a run without one.
+
+    An entry of its own rather than one more evidence file: records signed before this
+    existed do not have it, and must stay valid.
+    """
+    path = run.path / AUDIT_LOG_NAME
+    recorded = run.record.get(AUDIT_RUN_RECORD_KEY)
+    if recorded is None and not path.exists() and not path.is_symlink():
+        return None
+    if path.is_symlink():
+        raise SignoffError(
+            f"{AUDIT_LOG_NAME} is a symbolic link; a run directory holds plain files"
+        )
+    found = verify_audit_log(path, recorded)
+    if found.problems:
+        raise SignoffError(
+            f"the audit log was changed after the run ({found.problems[0]}); see "
+            f"'ai-raider audit verify {run.name}'"
+        )
+    return {
+        "file": AUDIT_LOG_NAME,
+        "entries": found.entries,
+        "final_hash": found.final_hash,
+        "status": found.status,
+        "sha256": _sha256(path),
+    }
+
+
+def _audit_log_changes(run_dir: Path, document: dict[str, Any]) -> list[str]:
+    sealed = document.get(AUDIT_RUN_RECORD_KEY)
+    if sealed is None:
+        return []
+    path = run_dir / AUDIT_LOG_NAME
+    if path.is_symlink() or not path.is_file():
+        return [f"{AUDIT_LOG_NAME}: missing"]
+    return [] if _sha256(path) == sealed["sha256"] else [f"{AUDIT_LOG_NAME}: changed"]
+
+
 def _digest(document: dict[str, Any]) -> str:
     content = {key: value for key, value in document.items() if key != "record_sha256"}
     canonical = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -139,6 +180,8 @@ def create_signoff(
         "evidence": _hash_files(run.path, _evidence_names(run.path)),
         "reports": [],
     }
+    if sealed := _seal_audit_log(run):
+        document[AUDIT_RUN_RECORD_KEY] = sealed
     if replaces:
         document["replaces"] = {
             "signed_at": replaces["signed_at"],
@@ -198,6 +241,12 @@ def load_signoff(run_dir: Path) -> dict[str, Any] | None:
         raise SignoffError(f"{path} has a malformed list of findings")
     _check_artifacts(document.get("evidence"), "evidence")
     _check_artifacts(document.get("reports"), "reports")
+    sealed = document.get(AUDIT_RUN_RECORD_KEY)
+    if sealed is not None and not (
+        isinstance(sealed, dict)
+        and all(isinstance(sealed.get(key), str) for key in ("final_hash", "sha256"))
+    ):
+        raise SignoffError(f"{path} has a malformed audit log entry")
     return document
 
 
@@ -220,7 +269,8 @@ def evidence_changes(run_dir: Path, document: dict[str, Any]) -> list[str]:
     problems = []
     if _digest(document) != document["record_sha256"]:
         problems.append(f"{SIGNOFF_FILENAME}: changed")
-    return problems + _differences(run_dir, document["evidence"], _evidence_names(run_dir))
+    problems += _differences(run_dir, document["evidence"], _evidence_names(run_dir))
+    return problems + _audit_log_changes(run_dir, document)
 
 
 def verify_signoff(run_dir: Path, document: dict[str, Any]) -> list[str]:

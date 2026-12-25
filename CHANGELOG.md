@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `ai-raider report sign` also covers the final hash of `audit.jsonl`, and refuses a run whose audit
+  log was changed. Existing sign-offs stay valid.
 - `--engagement <file.yaml>`: rules of engagement with scope, exclusions, testing window, rate
   limit and forbidden actions. The sandbox then reaches only what the policy allows, enforced by
   a per-scan gateway container (`containers/egress-gateway/`). See `docs/usage/engagement.mdx`.

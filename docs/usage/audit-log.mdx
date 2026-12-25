@@ -50,6 +50,8 @@ Send the final hash to your client separately, for example by e-mail right after
 ai-raider audit verify ./received-run --final-hash <sha256>
 ```
 
+`ai-raider report sign` checks the log and puts its final hash into the [sign-off](/usage/audit-reports#tester-sign-off). A changed log cannot be signed.
+
 ## Limits
 
 - **A hash chain does not prove who wrote the log.** Someone who can change both `audit.jsonl` and `run.json` can build a new, valid pair. Only a final hash that was handed over earlier shows that.

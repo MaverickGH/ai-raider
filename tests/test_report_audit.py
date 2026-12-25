@@ -16,6 +16,7 @@ import pytest
 from PIL import Image
 from pypdf import PdfReader
 
+from airaider.audit import AuditLog
 from airaider.interface import report_cli
 from airaider.interface.completions import completion_candidates
 from airaider.interface.findings_cli import run_findings
@@ -564,3 +565,114 @@ def test_completion_knows_the_report_command(tmp_path: Path) -> None:
     assert completion_candidates(["report", ""]) == ["render", "sign", "verify"]
     _run(tmp_path)
     assert completion_candidates(["report", "sign", ""]) == ["app"]
+
+
+# --- audit log ----------------------------------------------------------------------
+
+
+def _with_audit_log(tmp_path: Path, *, ended: bool = True) -> Path:
+    run_dir = _run(tmp_path)
+    log = AuditLog(run_dir, policy_sha256=None, required=True)
+    log.open()
+    log.append("action", {"tool": "exec_command", "summary": "id"})
+    if ended:
+        log.end("completed")
+    log.close()
+    _edit_json(run_dir, "run.json", "audit_log", log.head())
+    return run_dir
+
+
+def test_the_sign_off_covers_the_end_of_the_audit_log(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = _with_audit_log(tmp_path)
+    assert _sign() == 0
+    document = load_signoff(run_dir)
+    assert document is not None
+    final = json.loads((run_dir / "run.json").read_text())["audit_log"]["final_hash"]
+    assert document["audit_log"]["final_hash"] == final
+    assert final in capsys.readouterr().out
+    for text in (*_read(run_dir).values(), _pdf_text(run_dir).replace(" ", "")):
+        assert final in text
+    assert run_report(["verify", "app"]) == 0
+
+    with (run_dir / "audit.jsonl").open("a") as handle:
+        handle.write("{}\n")
+    assert run_report(["verify", "app"]) == 2
+    assert "audit.jsonl: changed" in capsys.readouterr().out
+    (run_dir / "audit.jsonl").unlink()
+    assert run_report(["verify", "app"]) == 2
+    assert "audit.jsonl: missing" in capsys.readouterr().out
+
+
+def test_a_sign_off_from_before_the_audit_log_was_covered_stays_valid(tmp_path: Path) -> None:
+    run_dir = _with_audit_log(tmp_path)
+    assert _sign() == 0
+    document = load_signoff(run_dir)
+    assert document is not None
+    del document["audit_log"]
+    signoff._write(run_dir, document)
+    assert run_report(["verify", "app"]) == 0
+    # The covered copy cannot be turned into an old one unnoticed: the digest is another.
+    assert signoff.signoff_view(run_dir)[0] == "signed"
+
+
+def test_a_changed_audit_log_cannot_be_signed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = _with_audit_log(tmp_path)
+    path = run_dir / "audit.jsonl"
+    path.write_text(path.read_text().replace('"id"', '"ls"'))
+    assert _sign() == 1
+    assert "audit log was changed" in capsys.readouterr().err
+    assert not (run_dir / SIGNOFF_FILENAME).exists()
+
+
+def test_signing_warns_about_an_audit_log_that_was_not_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _with_audit_log(tmp_path, ended=False)
+    assert _sign() == 0
+    assert "does not cover the whole run" in capsys.readouterr().out
+    assert run_report(["verify", "app"]) == 0
+
+
+@pytest.mark.parametrize("sealed", ["x", {}, {"final_hash": 1, "sha256": "a"}])
+def test_a_malformed_audit_log_entry_is_not_accepted(tmp_path: Path, sealed: Any) -> None:
+    run_dir = _with_audit_log(tmp_path)
+    assert _sign() == 0
+    _edit_json(run_dir, SIGNOFF_FILENAME, "audit_log", sealed)
+    assert run_report(["verify", "app"]) == 1
+
+
+# --- what the rules of the engagement stopped ---------------------------------------
+
+
+@pytest.mark.parametrize("lang", ["en", "ru"])
+def test_every_format_names_what_the_engagement_kept_from_being_tested(
+    tmp_path: Path, lang: str
+) -> None:
+    record = {
+        "report_lang": lang,
+        "engagement": {"document": POLICY},
+        "enforcement_lost": True,
+        "held_back_actions": {"count": 3, "targets": ["https://a.example.test/x"]},
+    }
+    entry = {"surface": "x", "risk_area": "XSS", "outcome": "ruled_out"}
+    coverage = {"entries": [{**entry, "restricted_by": "out_of_scope"}]}
+    run_dir = make_run(tmp_path, "app", [], record=record, coverage=coverage)
+    assert run_report(["render", "app"]) == 0
+    texts = [*_read(run_dir).values(), _pdf_text(run_dir)]
+    if report_pdf._register_cyrillic_fonts() is None and lang == "ru":
+        texts.pop()
+    wanted = [
+        LABELS["lim_held_back_fmt"][lang].format(n=3),
+        LABELS["lim_forbidden_fmt"][lang].format(actions="denial_of_service"),
+        LABELS["lim_out_of_scope_fmt"][lang].format(n=1),
+        LABELS["unfinished_network_enforcement_lost"][lang],
+        LABELS["results_incomplete"][lang],
+    ]
+    for text in texts:
+        plain = html.unescape(text).replace("\\", "")
+        for line in wanted:
+            assert line in plain

@@ -211,6 +211,13 @@ def _sign(args: argparse.Namespace) -> int:
         f"Signed {run.name} as {tester['name']}: {states.count(CONFIRMED)} confirmed, "
         f"{states.count(REJECTED)} rejected, {states.count(NOT_REVIEWED)} not reviewed"
     )
+    if sealed := document.get("audit_log"):
+        _out(f"Audit log: {sealed['entries']} entries, final hash {sealed['final_hash']}")
+        if sealed["status"] != "intact":
+            _out(
+                "WARNING: the audit log does not cover the whole run; see "
+                f"'ai-raider audit verify {run.name}'"
+            )
     _out(f"Record digest (SHA-256): {document['record_sha256']}")
     _out("Keep the digest outside of the run directory, and pass it to 'report verify --digest'.")
     _out("This is an integrity record. It does not prove the identity of the tester.")
@@ -235,6 +242,7 @@ def _verify(args: argparse.Namespace) -> int:
             _out(f"  {problem}")
         return EXIT_CHANGED
     count = len(document["evidence"]) + len(document["reports"])
+    count += bool(document.get("audit_log"))
     _out(
         f"Unchanged: {count} files match the sign-off of {document['tester']['name']} "
         f"({document['signed_at']})"

@@ -249,6 +249,7 @@ LABELS: dict[str, dict[str, str]] = {
     "organization": {"en": "Organization", "ru": "Организация"},
     "signed_at": {"en": "Signed", "ru": "Подписано"},
     "statement": {"en": "Statement", "ru": "Заявление"},
+    "final_hash": {"en": "final hash", "ru": "последний хеш"},
     "signoff_hashes": {"en": "Files reviewed", "ru": "Проверенные файлы"},
     "signoff_how": {
         "en": "A qualified tester records their review with: ai-raider report sign",

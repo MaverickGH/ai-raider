@@ -449,6 +449,8 @@ def signoff_blocks(context: AuditContext) -> list[Block]:
         head = ("ID", t("finding"), t("tester_review"))
         blocks.append(Block("table", head=head, rows=rows, widths=(18, 57, 25)))
     hashes = tuple((str(item["path"]), str(item["sha256"])) for item in document["evidence"])
+    if sealed := document.get("audit_log"):
+        hashes += ((f"audit.jsonl ({t('final_hash')})", str(sealed["final_hash"])),)
     blocks += [
         Block("heading", t("signoff_hashes")),
         Block("table", head=(t("file"), "SHA-256"), rows=hashes, widths=(36, 64)),
