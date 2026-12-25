@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from airaider.core.paths import run_record_path
 from airaider.core.run_files import read_text
 from airaider.interface.tui.live_view import TuiLiveView
+from airaider.report.severity import count_severities
 
 
 if TYPE_CHECKING:
@@ -19,24 +20,15 @@ logger = logging.getLogger(__name__)
 
 _TERMINAL_STATUSES = {"completed", "stopped", "failed", "interrupted", "paused"}
 
-_KNOWN_SEVERITIES = ("critical", "high", "medium", "low")
-
 
 def severity_counts(vulns: list[Any]) -> dict[str, int]:
-    """Bucket vulnerabilities into critical/high/medium/low counts.
+    """Count findings for the run list, as the SPA's ``severityCounts`` does.
 
-    Mirrors the SPA's ``severityCounts``: severities are lowercased and
-    trimmed, and anything outside the four known buckets (``info``,
-    ``informational``, ``unknown``, missing, ...) folds into ``low`` so the
-    shared UI renders cleanly.
+    The interface has no bucket for informational findings, so they count as ``low``. A
+    severity off the scale is ``unknown``, as in the reports; the key is there only then.
     """
-    counts = dict.fromkeys(_KNOWN_SEVERITIES, 0)
-    for vuln in vulns:
-        raw = vuln.get("severity") if isinstance(vuln, dict) else None
-        severity = str(raw or "").lower().strip()
-        if severity not in counts:
-            severity = "low"
-        counts[severity] += 1
+    counts = count_severities(vuln if isinstance(vuln, dict) else {} for vuln in vulns)
+    counts["low"] += counts.pop("info")
     return counts
 
 

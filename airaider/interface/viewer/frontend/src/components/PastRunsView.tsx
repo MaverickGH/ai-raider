@@ -13,12 +13,13 @@ import EmailVerifyInline from "@/components/EmailVerifyInline";
 const SEV = [
   { key: "critical", dot: "bg-red-500", text: "text-red-500" },
   { key: "high", dot: "bg-orange-500", text: "text-orange-500" },
+  { key: "unknown", dot: "bg-purple-500", text: "text-purple-400" },
   { key: "medium", dot: "bg-yellow-500", text: "text-yellow-500" },
   { key: "low", dot: "bg-blue-500", text: "text-blue-500" },
 ] as const;
 
 function SeverityChips({ counts }: { counts: RunSeverityCounts }) {
-  const shown = SEV.filter((s) => counts[s.key] > 0);
+  const shown = SEV.filter((s) => (counts[s.key] ?? 0) > 0);
   if (shown.length === 0) {
     return <span className="text-xs text-[#555]">No findings</span>;
   }

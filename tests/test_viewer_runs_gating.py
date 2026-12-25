@@ -58,6 +58,13 @@ def test_runs_payload_lists_when_unlocked(tmp_path: Path) -> None:
     assert beta["severity_counts"]["low"] == 1
 
 
+def test_a_severity_off_the_scale_is_not_shown_as_low(tmp_path: Path) -> None:
+    _make_run(tmp_path, "alpha", severity="catastrophic")
+    [entry] = build_runs_payload(tmp_path / "airaider_runs", unlocked=True)["runs"]
+    assert entry["severity_counts"]["low"] == 0
+    assert entry["severity_counts"]["unknown"] == 1
+
+
 def test_runs_payload_empty_base(tmp_path: Path) -> None:
     payload = build_runs_payload(tmp_path / "airaider_runs", unlocked=True)
     assert payload == {"locked": False, "count": 0, "runs": []}
