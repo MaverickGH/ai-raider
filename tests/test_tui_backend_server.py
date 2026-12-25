@@ -12,8 +12,14 @@ import pytest
 from agents.tool import ToolOutputImage
 
 from airaider.config.settings import DEFAULT_MAX_TURNS
+from airaider.interface.tui.backend import controller as controller_module
 from airaider.interface.tui.backend.controller import TuiController
-from airaider.interface.tui.backend.projection import bounded_state_projection, terminal_projection
+from airaider.interface.tui.backend.projection import (
+    bounded_state_projection,
+    collection_item_projection,
+    sanitize_terminal_text,
+    terminal_projection,
+)
 from airaider.interface.tui.backend.protocol import (
     MAX_COMMAND_BYTES,
     PROTOCOL_CAPABILITIES,
@@ -23,6 +29,11 @@ from airaider.interface.tui.backend.protocol import (
 )
 from airaider.interface.tui.backend.server import TuiBackendServer
 from airaider.interface.tui.live_view import TuiLiveView
+
+
+# Only stops a broken test from hanging forever. How fast a frame arrives depends
+# on how busy the machine is and is not what these tests check, so keep it large.
+HANG_GUARD = 60
 
 
 def args() -> argparse.Namespace:
@@ -82,7 +93,7 @@ async def start_server(
             "payload": {"capabilities": list(PROTOCOL_CAPABILITIES)},
         },
     )
-    await asyncio.wait_for(start_task, timeout=1)
+    await asyncio.wait_for(start_task, timeout=HANG_GUARD)
     return hello
 
 
@@ -93,7 +104,7 @@ async def receive_until(
     request_id: str | None = None,
 ) -> dict[str, Any]:
     for _ in range(100):
-        message = await asyncio.wait_for(receive_message(connection), timeout=2)
+        message = await asyncio.wait_for(receive_message(connection), timeout=HANG_GUARD)
         if message.get("type") != message_type:
             continue
         if request_id is not None and message.get("request_id") != request_id:
@@ -106,7 +117,7 @@ async def receive_initial_state(connection: socket.socket) -> None:
     state_received = False
     complete: set[str] = set()
     while not state_received or complete != {"agents", "events", "vulnerabilities"}:
-        message = await asyncio.wait_for(receive_message(connection), timeout=2)
+        message = await asyncio.wait_for(receive_message(connection), timeout=HANG_GUARD)
         if message["type"] == "state":
             state_received = True
         elif message["type"] == "collection_bootstrap":
@@ -140,7 +151,7 @@ async def test_server_requires_ready_before_state_or_commands() -> None:
                 "payload": {"capabilities": list(PROTOCOL_CAPABILITIES)},
             },
         )
-        await asyncio.wait_for(start_task, timeout=1)
+        await asyncio.wait_for(start_task, timeout=HANG_GUARD)
         assert server.activated is True
         assert (await receive_until(child, "state"))["payload"]["revision"] == 1
     finally:
@@ -169,7 +180,7 @@ async def test_server_rejects_handshake_mismatch(version: int, capabilities: lis
             {"version": version, "type": "ready", "payload": {"capabilities": capabilities}},
         )
         with pytest.raises(ProtocolHandshakeError, match="mismatch"):
-            await asyncio.wait_for(start_task, timeout=1)
+            await asyncio.wait_for(start_task, timeout=HANG_GUARD)
         assert server.activated is False
     finally:
         child.close()
@@ -356,7 +367,7 @@ async def test_collection_bootstrap_is_chunked_deltas_are_incremental_and_idle_i
         complete: set[str] = set()
         state_received = False
         while not (complete == {"agents", "events", "vulnerabilities"} and state_received):
-            size, message = await asyncio.wait_for(receive_frame(child), timeout=5)
+            size, message = await asyncio.wait_for(receive_frame(child), timeout=HANG_GUARD)
             if message["type"] == "state":
                 state_received = True
             if message["type"] != "collection_bootstrap":
@@ -395,6 +406,46 @@ async def test_collection_bootstrap_is_chunked_deltas_are_incremental_and_idle_i
 
 
 @pytest.mark.asyncio
+async def test_bootstrap_projects_each_event_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Projection runs on the event loop, so repeating it stalls the UI on a long history.
+    projected: list[str] = []
+
+    def _counting(event: dict[str, Any]) -> dict[str, Any]:
+        projected.append(event["id"])
+        return collection_item_projection(event)
+
+    monkeypatch.setattr(controller_module, "collection_item_projection", _counting)
+    backend, child = socket.socketpair()
+    child.setblocking(False)  # noqa: FBT003
+    controller = TuiController(args())
+    for index in range(10):
+        controller.live_view.record_user_message(f"agent-{index}", "hello")
+    server = TuiBackendServer(controller)
+    await start_server(server, backend, child)
+    try:
+        await receive_initial_state(child)
+    finally:
+        child.close()
+        await server.close()
+
+    assert len(projected) == 10
+    assert len(set(projected)) == 10
+
+
+def test_sanitizer_drops_exactly_the_control_characters() -> None:
+    every_character = "".join(map(chr, range(0x3000)))
+    expected = "".join(
+        character
+        for character in every_character
+        if character in "\n\t" or (ord(character) >= 32 and not 127 <= ord(character) <= 159)
+    )
+
+    assert sanitize_terminal_text(every_character) == expected
+    assert sanitize_terminal_text("a\x1b[31mred\x1b[0m\x1b]0;title\x07\r\nb\tc") == "ared\nb\tc"
+    assert sanitize_terminal_text("\x1b\x1b[0m[31m") == "[31m"
+
+
+@pytest.mark.asyncio
 async def test_agents_collection_has_no_state_cap_and_sends_delete_and_resync() -> None:
     backend, child = socket.socketpair()
     child.setblocking(False)  # noqa: FBT003
@@ -412,7 +463,7 @@ async def test_agents_collection_has_no_state_cap_and_sends_delete_and_resync() 
         complete: set[str] = set()
         state: dict[str, Any] | None = None
         while state is None or complete != {"agents", "events", "vulnerabilities"}:
-            message = await asyncio.wait_for(receive_message(child), timeout=2)
+            message = await asyncio.wait_for(receive_message(child), timeout=HANG_GUARD)
             if message["type"] == "state":
                 state = message["payload"]["state"]
             elif message["type"] == "collection_bootstrap":
@@ -533,7 +584,7 @@ async def test_oversized_command_frame_is_rejected_before_payload_read() -> None
             child, struct.pack(">I", MAX_COMMAND_BYTES + 1)
         )
         assert server._reader_task is not None
-        await asyncio.wait_for(server._reader_task, timeout=1)
+        await asyncio.wait_for(server._reader_task, timeout=HANG_GUARD)
         assert server._socket is None
     finally:
         child.close()
@@ -549,7 +600,7 @@ async def test_server_stops_when_peer_closes() -> None:
     child.close()
     try:
         assert server._reader_task is not None
-        await asyncio.wait_for(server._reader_task, timeout=1)
+        await asyncio.wait_for(server._reader_task, timeout=HANG_GUARD)
     finally:
         await server.close()
 

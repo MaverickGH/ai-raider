@@ -423,7 +423,12 @@ class TuiBackendServer:
 
     async def _send_collection_if_changed(self, name: str) -> None:
         state = self._collections[name]
-        if name == "events" and state.bootstrapped and state.source_cursor is not None:
+        if not state.bootstrapped:
+            # The bootstrap takes its own snapshot; projecting here as well would
+            # process the whole history twice.
+            await self._send_collection_bootstrap(name)
+            return
+        if name == "events" and state.source_cursor is not None:
             next_cursor, changed = self.controller.collection_changes(
                 name,
                 state.source_cursor,
@@ -463,12 +468,6 @@ class TuiBackendServer:
             return
         projected = self.controller.collection(name)
         order, by_id, fingerprints = self._collection_values(projected)
-        if not state.bootstrapped:
-            await self._send_collection_bootstrap(
-                name,
-                None if name == "events" else projected,
-            )
-            return
         if order == state.order and fingerprints == state.fingerprints:
             return
 

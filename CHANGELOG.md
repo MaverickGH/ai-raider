@@ -72,6 +72,8 @@ All notable changes to this project are documented here. The format follows
   deletes an `ai-raider` that another package manager installed.
 - Shell completion registers for `ai-raider`; it was registered for a command that does not exist.
 - The test suite no longer writes run directories into the repository's `ai-raider_runs/`.
+- TUI: loading or resuming a long history no longer stalls the interface on text clean-up; each
+  event is also processed once instead of twice.
 
 ### Security
 - LiteLLM no longer loads a `.env` file from the scanned directory at import.
