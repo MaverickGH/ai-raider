@@ -6,22 +6,22 @@ description: "Install AiRaider and run your first security scan"
 ## Prerequisites
 
 - Docker (running)
+- Linux, Windows or a Mac with Apple Silicon. There is no ready package for Intel Macs any more; an install from source may work there but is not supported.
 - An LLM API key from any [supported provider](/llm-providers/overview) (OpenAI, Anthropic, Google, etc.)
 
 ## Installation
 
-<Tabs>
-  <Tab title="curl">
-    ```bash
-    git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
-    ```
-  </Tab>
-  <Tab title="pipx">
-    ```bash
-    pipx install airaider-agent
-    ```
-  </Tab>
-</Tabs>
+Install from source:
+
+```bash
+git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+```
+
+Then build the sandbox image:
+
+```bash
+./containers/build-sandbox.sh
+```
 
 ## Configuration
 
@@ -39,11 +39,11 @@ For best results, use `openrouter/z-ai/glm-5.3` (the default pick), `openai/gpt-
 ## Run Your First Scan
 
 ```bash
-airaider --target ./your-app
+ai-raider --target ./your-app
 ```
 
 <Note>
-First run pulls the Docker sandbox image automatically. Results are saved to `ai-raider_runs/<run-name>`.
+Results are saved to `ai-raider_runs/<run-name>`.
 </Note>
 
 ## Target Types
@@ -52,19 +52,19 @@ AiRaider accepts multiple target types:
 
 ```bash
 # Local codebase
-airaider --target ./app-directory
+ai-raider --target ./app-directory
 
 # GitHub repository
-airaider --target https://github.com/org/repo
+ai-raider --target https://github.com/org/repo
 
 # Live web application
-airaider --target https://your-app.com
+ai-raider --target https://your-app.com
 
 # Multiple targets (white-box testing)
-airaider -t https://github.com/org/repo -t https://your-app.com
+ai-raider -t https://github.com/org/repo -t https://your-app.com
 
 # Targets from a file, one target per non-empty, non-comment line
-airaider --target-list ./targets.txt
+ai-raider --target-list ./targets.txt
 ```
 
 ## Next Steps

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from airaider.authn.redaction import redact, redact_data
 from airaider.interface.tui.live_view import TuiLiveView as BaseLiveView
 
 
@@ -20,6 +21,17 @@ class TuiLiveView(BaseLiveView):
         self._event_change_cursor: dict[str, int] = {}
         self._events_by_id: dict[str, dict[str, Any]] = {}
 
+    def record_approval(self, agent_id: str, content: str) -> None:
+        self._append_event(
+            agent_id,
+            "chat",
+            {
+                "role": "assistant",
+                "content": redact(content),
+                "metadata": {"source": "action_approval"},
+            },
+        )
+
     def upsert_agent(  # type: ignore[override]
         self,
         agent_id: str,
@@ -29,6 +41,7 @@ class TuiLiveView(BaseLiveView):
         status: str | None = None,
         error_message: str | None = None,
     ) -> bool:
+        name, error_message = redact_data((name, error_message))
         now = datetime.now(UTC).isoformat()
         current = self.agents.get(agent_id)
         if current is None:

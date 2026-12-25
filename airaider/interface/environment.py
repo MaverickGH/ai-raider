@@ -3,16 +3,23 @@
 import logging
 import shutil
 import sys
+from typing import Any
 
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
 from airaider.config import IntegrationSettings, codex, load_settings
+from airaider.engagement import get_active_policy
 from airaider.interface.utils import (
     check_docker_connection,
     image_exists,
     process_pull_line,
+)
+from airaider.runtime.images import (
+    ImageNotBuiltError,
+    is_built_locally,
+    rebuild_command_if_stale,
 )
 from airaider.telemetry import report_error
 
@@ -188,6 +195,30 @@ def check_docker_installed() -> None:
     logger.debug("Docker CLI present")
 
 
+def _warn_if_stale(console: Console, kind: str, image: str) -> None:
+    if command := rebuild_command_if_stale(image):
+        logger.warning("The %s image %s is older than this checkout", kind, image)
+        console.print(
+            f"WARNING: the {kind} image {image} is older than this checkout. "
+            "The scan goes on with it. To rebuild it, run:",
+            style="yellow",
+            markup=False,
+        )
+        # Unwrapped, so that the command can be copied.
+        console.print(f"  {command}", markup=False, highlight=False, soft_wrap=True)
+
+
+def _check_gateway_image(console: Console, client: Any) -> None:
+    """Warn about an old gateway. A missing one stops the scan when its network is set up."""
+    if get_active_policy() is None:
+        return
+    from airaider.runtime.egress import gateway_image
+
+    image = gateway_image()
+    if image_exists(client, image):
+        _warn_if_stale(console, "egress gateway", image)
+
+
 def pull_docker_image() -> None:
     from docker.errors import DockerException
 
@@ -195,10 +226,30 @@ def pull_docker_image() -> None:
     client = check_docker_connection()
 
     image = load_settings().runtime.image
+    _check_gateway_image(console, client)
 
     if image_exists(client, image):
         logger.debug("Docker image already present locally: %s", image)
+        _warn_if_stale(console, "sandbox", image)
         return
+
+    if is_built_locally(image):
+        error_text = Text()
+        error_text.append("SANDBOX IMAGE NOT BUILT", style="bold red")
+        error_text.append(f"\n\n{ImageNotBuiltError(image)}", style="white")
+        console.print(
+            "\n",
+            Panel(
+                error_text,
+                title="[bold white]AI-Рейдер",
+                title_align="left",
+                border_style="red",
+                padding=(1, 2),
+            ),
+            "\n",
+        )
+        report_error("sandbox_image_not_built")
+        sys.exit(1)
 
     logger.info("Pulling docker image: %s", image)
     console.print()

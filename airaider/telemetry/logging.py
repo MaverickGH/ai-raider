@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import logging
 import os
+import re
 import sys
 import warnings
 from contextvars import ContextVar
-from pathlib import Path  # noqa: TC003  used at runtime by ``setup_scan_logging``
+from pathlib import Path
 from typing import TYPE_CHECKING
+
+from airaider.authn.redaction import redact
+from airaider.core.run_files import make_dir, open_append
 
 
 if TYPE_CHECKING:
@@ -40,6 +45,13 @@ class _AiRaiderContextFilter(logging.Filter):
         record.scan_id = _SCAN_ID.get() or "-"
         record.agent_id = _AGENT_ID.get() or "-"
         return True
+
+
+class _RedactingFormatter(logging.Formatter):
+    """Masks known secrets in the finished line, so tracebacks are covered too."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
 
 
 _FORMAT = "%(asctime)s.%(msecs)03d %(levelname)-7s %(scan_id)s %(agent_id)s %(name)s: %(message)s"
@@ -93,12 +105,25 @@ def configure_dependency_logging() -> None:
 _unraisable_hook_installed = False
 
 
+_FINALIZER_NOISE_MODULES = frozenset({"urllib3", "http"})
+_FINALIZER_FILE_RE = re.compile(r"finalizing file <(urllib3|http\.client)\.")
+
+
 def _is_urllib3_closed_file_noise(unraisable: sys.UnraisableHookArgs) -> bool:
-    return (
+    """An HTTP response (urllib3 or http.client) whose socket was closed first.
+
+    Python 3.14 reports IOBase finalizer failures with ``object=None`` and the
+    object's repr inside ``err_msg`` ("Exception ignored while finalizing file
+    <...>"); earlier versions pass the object itself.
+    """
+    if not (
         isinstance(unraisable.exc_value, ValueError)
         and "I/O operation on closed file" in str(unraisable.exc_value)
-        and type(unraisable.object).__module__.split(".")[0] == "urllib3"
-    )
+    ):
+        return False
+    if unraisable.object is not None:
+        return type(unraisable.object).__module__.split(".")[0] in _FINALIZER_NOISE_MODULES
+    return _FINALIZER_FILE_RE.search(unraisable.err_msg or "") is not None
 
 
 def _silence_urllib3_finalizer_noise() -> None:
@@ -110,10 +135,23 @@ def _silence_urllib3_finalizer_noise() -> None:
 
     def hook(unraisable: sys.UnraisableHookArgs) -> None:
         if _is_urllib3_closed_file_noise(unraisable):
+            with contextlib.suppress(Exception):  # the interpreter may be finalizing
+                logging.getLogger("airaider.telemetry").debug(
+                    "Ignored HTTP response finalizer error: %s: %s",
+                    unraisable.err_msg or type(unraisable.object).__name__,
+                    unraisable.exc_value,
+                )
             return
         previous(unraisable)
 
     sys.unraisablehook = hook
+
+
+class _RunLogHandler(logging.FileHandler):
+    """The scanned code may have put a link in place of the log, also before a resume."""
+
+    def _open(self) -> io.TextIOWrapper:
+        return io.TextIOWrapper(open_append(Path(self.baseFilename)), encoding="utf-8")
 
 
 def setup_scan_logging(run_dir: Path, *, debug: bool | None = None) -> Callable[[], None]:
@@ -142,13 +180,13 @@ def setup_scan_logging(run_dir: Path, *, debug: bool | None = None) -> Callable[
             "on",
         }
 
-    run_dir.mkdir(parents=True, exist_ok=True)
+    make_dir(run_dir)
     log_path = run_dir / "ai-raider.log"
 
-    formatter = logging.Formatter(_FORMAT, datefmt=_DATEFMT)
+    formatter = _RedactingFormatter(_FORMAT, datefmt=_DATEFMT)
     context_filter = _AiRaiderContextFilter()
 
-    file_handler = logging.FileHandler(log_path, mode="a", encoding="utf-8")
+    file_handler = _RunLogHandler(log_path, mode="a", encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(formatter)
     file_handler.addFilter(context_filter)

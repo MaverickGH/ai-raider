@@ -35,7 +35,10 @@ classifiers = [
 dependencies = [
   "openai-agents[litellm]>=0.19.0,<0.20",
   "openai>=2.45.0,<3",
-  "litellm>=1.101.0",
+  # 1.111.0 keeps parallel tool calls of Ollama apart. The cap is the newest minor
+  # version the test suite ran with: prices and callbacks change between them, and
+  # `uv pip install` does not read uv.lock.
+  "litellm>=1.111.0,<1.113",
   "pydantic>=2.11.3",
   "pydantic-settings>=2.13.0",
   "rich",
@@ -45,9 +48,12 @@ dependencies = [
   "caido-sdk-client>=0.2.0",
   "markdown-it-py>=3.0.0",
   "reportlab>=4.0",
+  "pillow>=11.0",
   "pypdf>=5.0",
-  # Cap <49: 49.x drops the universal2 macOS wheel (arm64-only), which breaks
-  # the Intel macOS (macos-x86_64) release build's `uv sync --frozen`.
+  # Since 49.0.0 there is no package for Intel macOS (x86_64). pip and uv build it from
+  # source there, which takes minutes and fails without OpenSSL for x86_64. An older
+  # version is no way out: 48.0.1, the last one with such a package, has CVE-2026-69247,
+  # CVE-2026-69248 and CVE-2026-69249.
   "cryptography>=48.0.1,<51",
   "pyyaml>=6.0",
 ]
@@ -71,6 +77,9 @@ dev = [
   "pytest-asyncio>=0.24",
   "types-requests>=2.32",
 ]
+
+# What builds this package, so that uv.lock pins it too. action.yml installs with it.
+build = ["hatchling", "editables"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -243,11 +252,15 @@ ignore = [
 # Scripts run by path, not imported as package modules (INP001). export-html's
 # lazy import keeps --help cheap and matches the repo's other lazy-import gates.
 "scripts/tui_sidecar_hook.py" = ["INP001"]
+"containers/tools/az-version-check.py" = ["INP001"]
 "scripts/notify.py" = ["INP001"]
 "scripts/export-html.py" = ["INP001", "PLC0415"]
 # Bilingual (Russian) label table: the process-wide report language uses a
 # documented module global. (Ambiguous-Cyrillic RUF001-003 are ignored globally.)
 "airaider/report/i18n.py" = ["PLW0603"]
+# Local login application and its fixture passwords.
+"tests/auth_app.py" = ["N802", "PLR0912", "PLR0915", "S105"]
+"tests/test_authn_*.py" = ["ARG001", "PLR0915", "S105", "S106", "S603"]
 # Stdlib HTTP handler overrides (do_GET/do_POST).
 "airaider/interface/auth_cli.py" = ["N802"]
 "tests/test_codex_streaming.py" = ["N802"]
@@ -257,6 +270,8 @@ ignore = [
 "tests/test_stream_idle_timeout.py" = ["N802", "SLF001"]
 "tests/test_unknown_tool_recovery.py" = ["N802"]
 "tests/test_report_pdf.py" = ["S105", "S106"]
+"tests/test_report_audit.py" = ["SLF001"]
+"tests/test_checkout_trust.py" = ["FBT003"]
 # Fake MCP server matches the SDK's MCPServer signature; its args are unused.
 "tests/test_mcp_client.py" = ["S105", "S106", "ARG002"]
 # MCP connection request in a test carries a dummy bearer token.
@@ -271,6 +286,13 @@ ignore = [
 "airaider/tools/notes/tools.py" = ["PLC0415", "TC002"]
 "airaider/tools/finish/tool.py" = ["PLC0415", "TC002"]
 "airaider/tools/reporting/tool.py" = ["PLC0415", "TC002"]
+"airaider/tools/retest/tool.py" = ["TC002"]
+"airaider/tools/authn/tools.py" = ["TC002"]
+# The agent factory and the sandbox runtime are imported only for a scan with a profile.
+"airaider/authn/run.py" = ["PLC0415"]
+"airaider/authn/sandbox.py" = ["PLC0415"]
+# The agents SDK is imported only once a retest starts, after the import warm-up.
+"airaider/interface/retest_cli.py" = ["PLC0415"]
 # Lazy imports of airaider.tools.mcp.client avoid a circular import (client imports
 # the session module at module load).
 "airaider/tools/mcp/session.py" = ["PLC0415"]
@@ -314,6 +336,7 @@ ignore = [
 # (or, for Docker, unless the Docker runtime backend is in use).
 "airaider/core/execution.py" = ["PLC0415"]
 "airaider/report/pricing.py" = ["PLC0415"]
+"airaider/report/model_prices.py" = ["PLC0415"]
 "airaider/llm/compaction.py" = ["PLC0415"]
 "airaider/llm/context_budget.py" = ["PLC0415"]
 # Lazy import of airaider.config.models avoids a circular dependency between the

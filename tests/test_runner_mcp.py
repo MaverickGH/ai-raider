@@ -1,7 +1,7 @@
 """The runner attaches MCP connections source-agnostically.
 
 When a caller supplies ``mcp_connection_requests`` the runner attaches those;
-when it does not, the runner reads ``~/.airaider/mcp-servers.json`` itself and wraps
+when it does not, the runner reads ``~/.ai-raider/mcp-servers.json`` itself and wraps
 each config in a bare request. Either way the one shared ``attach_mcp_requests``
 routine does the connecting.
 """
@@ -17,6 +17,7 @@ from agents import ModelSettings
 import airaider.tools.mcp as mcp_pkg
 import airaider.tools.notes.tools as notes_tools
 import airaider.tools.todo.tools as todo_tools
+from airaider.config.settings import ActionApprovalSettings
 from airaider.core import runner
 from airaider.core.agents import AgentCoordinator
 from airaider.runtime import session_manager
@@ -25,8 +26,10 @@ from airaider.tools.mcp import McpConnectionConfig, McpConnectionRequest
 
 def _settings() -> Any:
     return types.SimpleNamespace(
+        action_approvals=ActionApprovalSettings(),
         llm=types.SimpleNamespace(
             model="openai/gpt-4o",
+            effort_models=[],
             reasoning_effort="high",
             force_required_tool_choice=False,
             timeout=300,

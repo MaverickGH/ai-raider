@@ -1,0 +1,266 @@
+---
+title: "Findings Lifecycle"
+description: "Triage findings, compare runs and retest fixes"
+---
+
+Every scan is a separate run. These commands connect runs, so you can say what is new,
+what was accepted, and what is really fixed.
+
+| Command | Use it to |
+|---------|-----------|
+| `ai-raider findings list [run]` | See the findings of a run with their state and fingerprint |
+| `ai-raider findings triage <id>...` | Record a decision about findings |
+| `ai-raider compare <old-run> <new-run>` | See what changed between two runs |
+| `ai-raider retest <run>` | Verify recorded findings again after a fix |
+
+A run is a name under `./ai-raider_runs` or a path to a run directory. `findings` uses the
+latest run by default.
+
+## Triage
+
+```bash
+ai-raider findings triage vuln-0003 --state false_positive --reason "Test fixture, not shipped"
+ai-raider findings triage vuln-0004 --state accepted_risk --expires 90d --reason "Internal tool"
+```
+
+Decisions are saved in `.ai-raider/triage.yaml`. Commit it. To use another path, set
+`--triage-file` or `AIRAIDER_TRIAGE_FILE`; for a scan, a file you name must exist.
+
+| State | Effect |
+|-------|--------|
+| `open` | Active |
+| `false_positive` | Does not cause exit code `2` |
+| `accepted_risk` | Does not cause exit code `2` through the `expires` day (UTC), then active again |
+| `fixed` | Active: a finding marked as fixed that shows up again is a regression |
+
+- A decision holds up to the severity it was made for. If the finding comes back with a higher
+  severity, it is active again. An entry without a `severity` is not applied until you repeat it.
+- A decision only applies to a certain match, see [Fingerprints](#fingerprints).
+- Findings are never dropped. The JSON, CSV, Markdown, HTML and PDF reports show the state and the
+  reason, and SARIF uses the standard `suppressions` property.
+- Without a triage file, reports and exit codes work as before.
+- The file is read once, before the scan starts. A malformed file stops the scan with exit code `1`.
+- `run.json` records which copy was used in `triage_source`.
+- `findings triage` also updates the reports of the run you name. It rewrites the triage file, so
+  comments in it are lost; put explanations in `reason`.
+
+<Note>
+  Matching became stricter: decisions made earlier for a broad weakness on an endpoint (such as
+  CWE-200) or for access control without a recorded method, for a finding without a code snippet, or
+  for a short snippet that has moved may now show as a possible match. Check the finding and triage it
+  again.
+</Note>
+
+### Triage in pull requests
+
+The author of a pull request can edit `.ai-raider/triage.yaml` in it. To keep them from suppressing
+their own new vulnerability, a scan of a proposed change reads the decisions from the **base
+revision**, not from the working tree.
+
+This applies to every [change scan](#which-scans-count-as-a-change). The scan prints the source, and lists the decisions that exist only in
+the change:
+
+```text
+Triage decisions: 4, read from the base revision refs/remotes/origin/main (1f0c2d9a7b3e), not from the working tree
+Ignored 1 triage decision(s) that exist only in the change under test. They count once they are merged into the base branch:
+  air1-0f3c... false_positive by dev: SQL injection in /search
+```
+
+- The tip of the base branch is used, so a decision that was withdrawn there no longer counts.
+- If the base revision cannot be read (shallow clone, no git metadata, malformed file), **no** decision
+  is applied and the scan says why. Fetch the full history (`fetch-depth: 0` in GitHub Actions).
+- A file named with `--triage-file` or `AIRAIDER_TRIAGE_FILE` is used as it is. You get a warning if
+  it lies inside the change under test.
+
+For a gate you can rely on:
+
+1. Run the check on pull requests and make it required for merging.
+2. Require review for `.ai-raider/` and for the workflow file itself, for example with `CODEOWNERS`.
+   On GitHub a `pull_request` job runs the workflow from the pull request, so its author can also
+   change the command line. A required workflow set by the organization avoids this.
+3. Point `--diff-base` at a protected branch, never at a ref the author can push.
+
+<Warning>
+  Anyone who can change the triage file on the base branch can stop findings from failing a pipeline.
+  When you scan a repository you do not trust outside of a pull request, run AI-Raider from another
+  directory or name your own file, because the default path is relative to the current directory.
+</Warning>
+
+### Which scans count as a change
+
+A headless scan counts as a scan of a proposed change when CI reports a pull request, when diff-scope
+applies, when you pass `--diff-base`, and for **every CI build except a push build of the default
+branch**. That exception needs a CI system that reports both the event and the default branch:
+
+| CI system | Not a change scan | Change scan |
+|-----------|-------------------|-------------|
+| GitHub Actions | `push` to the default branch | `pull_request`, `pull_request_target`, `merge_group`, `issue_comment`, `workflow_dispatch`, `workflow_run`, `schedule`, any other event, pushes to other branches and tags |
+| GitLab CI | `push` pipeline of `CI_DEFAULT_BRANCH` | merge request, scheduled, manual, API and all other pipelines |
+| Buildkite | `webhook` build of the pipeline's default branch | pull requests, builds started in the UI, by the API, by a schedule or by another build |
+| All others (Jenkins, CircleCI, Azure Pipelines, ...) | none | every build |
+
+This decides only what the scan trusts, not how much it tests: a nightly `schedule` run on the default
+branch still scans the whole code base. It does read its triage file, instructions and skills from
+the default branch as fetched, works in a disposable copy, and refuses configuration files inside the
+checkout. Outside of CI nothing changes.
+
+### What else a pull request can influence
+
+A scan reads no project configuration from the checkout by itself. MCP servers, skills and settings
+come from your home directory, from environment variables or from options. In a
+[change scan](#which-scans-count-as-a-change) AI-Raider also does the following:
+
+- **Configuration.** An MCP configuration can start programs on the machine, and `--config` chooses
+  the sandbox image, where the model key is sent and which risky actions need approval. If one lies inside the change, also through a
+  symbolic link, the scan stops with exit code `1`. Keep it outside the checkout.
+  `--dangerously-trust-config-from-change` uses it anyway.
+- **Rules of engagement.** An `--engagement` policy inside the change is read from the base revision.
+  If it does not exist there, the scan stops with exit code `1` and names the same override option;
+  the option never replaces a policy that the base revision has. `retest` refuses a run that the
+  change itself committed or edited.
+- **Test accounts.** An `--auth-profile` can run commands too. The scan stops when the profile
+  or a secret file it names lies inside the change, and when it has any `otp_command` or
+  `magic_link_command`, wherever that lies: a command outside the change can still run files in it.
+  The same option overrides both.
+- **Instructions and skills.** `--instruction-file` and `--skills-dir` inside the change are read
+  from the base revision, like triage decisions. If they do not exist there, the scan stops.
+- **Hosts to test.** A `--target-list` inside the change is read from the base revision. An API
+  specification inside the change still describes the operations, but it only counts for hosts you
+  name with `--target` and hosts it already named in the base revision. The scan lists the others.
+- **MCP servers.** Local servers start in an empty private directory, so that `npx` and `uvx` do not
+  follow an `.npmrc` or `uv.toml` of the change. Paths that start with `./` or `../` are resolved
+  from the directory you started in. A program or relative path inside the change stops the scan.
+- **Your files.** The agents work in a disposable copy, so nothing they do reaches later steps of the
+  job. The copy gets a new git configuration with only the settings git needs to read the repository, and
+  no hooks or backup files from `.git`, so access tokens stay out; if that fails, the scan stops. For
+  other repositories inside it, such as test data, a damaged configuration is left out with a warning.
+  Fixes are part of each finding, and
+  edits the agents made are saved as `workspace-changes.patch`. Read it before you apply it. A
+  resumed scan starts from a fresh copy. Other scans of a local directory
+  [work in a copy too](/usage/cli#the-disposable-copy), but `--live-checkout` is refused here.
+- **Links.** A target, API specification or `--workspace-file` inside the checkout that is a symbolic
+  link to somewhere outside of it stops the scan, because it would hand files of the machine to the
+  agents. Name the real path if you want it.
+- **Resumed runs.** `--resume` refuses a run that the change itself added or edited.
+- **Reports.** `ai-raider_runs` must not be a symbolic link. The agents do not see that directory, so
+  a change that adds files to it is refused.
+
+These cases still need care:
+
+- `uv` follows a `uv.toml` or `pyproject.toml` in the current or a parent directory. Install
+  AI-Raider with `uv pip install --no-config`, or the pull request can choose the package index. Do
+  not run `uv run ai-raider` inside the checkout.
+- The host limits above are instructions to the agents, like the scope of every scan. Limit the network
+  of the job if you need them enforced.
+- Text and code in the change reach the AI agents, and scanners in the sandbox follow files such as
+  `.semgrepignore` or `nosemgrep` comments. A clean result is evidence, not proof.
+
+## Fingerprints
+
+A fingerprint identifies a finding by what and where it is, not by its title:
+
+| Finding | Fingerprint is built from |
+|---------|---------------------------|
+| Dependency | CVE, ecosystem, package, manifest path |
+| Code | CWE, file, vulnerable lines of code (not line numbers, when a snippet is recorded) |
+| Endpoint | CWE, host, method, path with ids replaced (`/users/{}`), parameter; for a broad CWE also the title |
+| No location | CWE, host, title |
+
+SARIF carries it as `partialFingerprints["airaiderFinding/v1"]`. The existing
+`primaryLocationLineHash` does not change.
+
+Findings that are close but not certain to be the same are a **possible match**. They stay active,
+and a triage decision is not applied to them. This includes:
+
+- a snippet that is only part of the other one,
+- a finding that names a line but no code, or no weakness; triaging it covers its own run only, not
+  another run that uses the same name,
+- a single line of code that moved, or two or three lines that moved by more than 20 lines, because
+  the same lines can stand in several functions,
+- an access control weakness (such as CWE-639 or CWE-862) on an endpoint when no HTTP method was
+  recorded, because reading and deleting are different problems; triaging it covers its own run only,
+- a broad CWE such as CWE-200 or CWE-284 on the same endpoint under another title.
+
+Known limits:
+
+- The affected parameter is not a separate field, so it is read from the text of the finding. If it
+  cannot be found for an injection-type weakness, the title becomes part of the identity.
+- The model can choose a different CWE or location for the same bug. Closely related CWEs give a
+  possible match; a code finding and an endpoint finding for the same bug can look unrelated.
+- Two identical pieces of code in one file cannot be told apart if a run reports only one of them and
+  they are longer than three lines or close together.
+- A code fingerprint does not include the repository. In a run over several repositories, the same
+  code at the same path in two of them looks like one finding.
+- Staging and production are different hosts, so the same bug on both is a possible match.
+
+## Compare
+
+```bash
+ai-raider compare app_1a2b app_3c4d
+ai-raider compare app_1a2b app_3c4d --format markdown --report-lang ru --output diff.md
+```
+
+Formats are `text`, `json` and `markdown`. The result has four groups: new, still present, possible
+match and not observed.
+
+**Not observed does not mean fixed.** Scans do not take the same path twice. For each finding that
+was not observed, the coverage record of the new run says whether its area was tested again, partly
+tested, or not tested. This record is written by the agents themselves. Use a retest to confirm a fix.
+
+## Retest
+
+```bash
+ai-raider retest app_1a2b --max-budget 5
+ai-raider retest app_1a2b --finding vuln-0001 vuln-0004 --instruction "Log in as test:test"
+```
+
+A retest is a headless scan with one task: repeat the recorded proof of concept for each finding. It
+needs Docker and a model like any scan, and it accepts the usual scan options. Its targets are those
+of the original run and cannot be changed. Findings that name another host are not tested.
+Repositories are cloned again, so the default branch is what gets tested.
+
+If the original run got credentials through `--instruction`, pass them again or add
+`--reuse-instruction`.
+
+| Verdict | Meaning |
+|---------|---------|
+| `fixed` | The proof of concept and variants of it fail, the feature itself still works, and the run completed |
+| `still_vulnerable` | The weakness was reproduced |
+| `inconclusive` | Anything else: target unreachable, login failed, budget exhausted, no clear result, or a proof that the rules of the test may have stopped |
+
+A `fixed` verdict is also published as `inconclusive` when its evidence says that the test did not run,
+or when the engagement policy or the action approvals stopped an action that may have been part of the
+proof: one aimed at the same endpoint or at the whole host, or one that does not say where it was going.
+A placeholder in the endpoint, such as `/api/users/{id}`, stands for any value. An action that clearly
+went to another place changes nothing. Of a stopped command only the addresses written in it are known:
+if it also started a script that names none (`curl https://app.example.com/health; python3 poc.py`),
+the script is **not** taken into account.
+
+A `fixed` verdict recorded before a run was cut off is published as `inconclusive`. Continue the run
+with `ai-raider --resume <retest-run>`, or start a new retest.
+
+The results are in `retest.json` and in the "Retest results" section of the Markdown, HTML and PDF
+reports. `run.json` of the retest names the original run. The original run is not changed, and the
+triage file is not updated for you.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | Every finding is fixed, triaged out, or below `--fail-on` |
+| 1 | Error, lost network enforcement, or the retest paused after every verdict was decided |
+| 2 | A finding is still vulnerable, or a new one was found, and it counts |
+| 3 | No finding counts, but at least one verdict is inconclusive |
+
+If the original run had an [engagement policy](/usage/engagement), the retest uses the policy recorded
+in that run. When its testing window is over or its file has changed, name the policy to use with
+`--engagement`. A policy for a run that had none is added the same way.
+
+A run that lost its network enforcement proves nothing by its silence. A retest of that kind never says
+`fixed`, and `compare` lists its unseen findings as not tested, also after the run was resumed.
+
+Which findings count, and which code wins, is in [Exit Codes](/usage/cli#exit-codes).
+
+Reports the agents withdrew as disproved are not findings: they never count, cannot be retested, and
+`compare` lists them under its caveats.
+
+Proofs of concept are never run on your machine. They are placed in the sandbox as a data file, and
+only the agent runs them there.

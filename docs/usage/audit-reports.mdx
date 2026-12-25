@@ -1,0 +1,148 @@
+---
+title: "Audit-Ready Reports"
+description: "Scope, methodology, standards mapping, coverage and tester sign-off"
+---
+
+Every report has a summary for management and a technical part. The technical part states the
+scope, the methodology, what was tested, how findings relate to security standards, and who
+reviewed them. The Markdown, HTML and PDF reports have the same sections, in English or Russian.
+
+The report supports the work of a professional tester. It does not certify anything, and it does
+not claim compliance with any standard.
+
+## Tester sign-off
+
+Until a person signs a run, its reports say **Not reviewed by a human tester**.
+
+```bash
+ai-raider report sign my-run \
+  --tester "Dana Lee" --credentials "OSCP" --organization "Test Co" \
+  --statement-file statement.txt \
+  --confirmed vuln-0001 vuln-0002 --rejected vuln-0003
+```
+
+Findings you do not name are recorded as not reviewed. The sign-off is saved as `signoff.json` in
+the run directory, with the SHA-256 of the files you reviewed. To sign again, add `--replace`.
+
+Check later that nothing changed:
+
+```bash
+ai-raider report verify my-run --digest <digest printed by sign>
+```
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | The files match the sign-off |
+| `1` | The run is not signed, or the sign-off cannot be read |
+| `2` | A file was changed, added or removed after the sign-off |
+
+If the run changes after the sign-off, for example through `--resume` or `findings triage`, reports
+that are written again show it as not reviewed.
+
+<Warning>
+The sign-off is an integrity record, not a cryptographic proof of identity. Anyone who can write to
+the run directory can replace the files and `signoff.json` together. Keep the printed digest
+somewhere else, and sign `signoff.json` with a tool such as GPG if you need proof of who signed.
+</Warning>
+
+`verify` covers the run record, findings, coverage, retest results, SARIF, branding, the
+[audit log](/usage/audit-log), and the Markdown and HTML reports. `sign` refuses a run whose audit log
+was changed. Sign-offs made before the audit log was covered stay valid. PDF files, `ai-raider.log`
+and agent transcripts are not covered.
+
+## Names, logos and PDF
+
+```bash
+ai-raider report render my-run \
+  --client-name "Example Retail" --client-logo client.png \
+  --tester-name "Test Co" --tester-logo tester.png \
+  --pdf report.pdf
+```
+
+Logos must be PNG or JPEG, up to 1 MB. They are embedded, so the HTML report loads nothing from a
+network. Set names and logos before signing. `--pdf` also works on a signed run. That PDF is not
+encrypted; the PDF from `ai-raider view` is.
+
+## LLM cost and model names
+
+Reports go to clients, so they leave out what the scan cost and which AI models it used. They always
+say that the test was AI-assisted. To include both in Markdown, HTML and PDF:
+
+- for every report: set [`AIRAIDER_REPORT_SHOW_COST=true`](/advanced/configuration) in the
+  environment or the config file;
+- for one rendering: `ai-raider report render my-run --show-cost`. Commands that write the reports
+  again later, such as `report sign` and `findings triage`, follow the setting, not this option.
+
+`run.json`, the console and the pages of `ai-raider view` always show them. The PDF you download there
+follows the setting. Do not share `run.json` if the client should not see the cost.
+
+## Coverage matrix
+
+The matrix lists the 12 categories of OWASP WSTG 4.2 and is filled from `coverage.json`.
+
+| Status | Meaning |
+|--------|---------|
+| Tested | Every test of the category has a closed record, and the run completed |
+| Partly tested | There are records, but not for every test, or some are open |
+| Not tested | There is no record, or the rules of the engagement stopped the work. This is also the status when a run has no coverage data |
+| Not applicable | Every record says the category does not apply |
+
+Records about addresses outside of the [engagement policy](/usage/engagement) do not count. A record
+about an address where the policy or [action approvals](/usage/action-approvals) stopped an action
+never counts as finished work, whatever the agent wrote.
+
+"Tested" means that the agents recorded the work. It does not mean that the category passed.
+
+## Standards mapping
+
+References come from fixed tables, looked up by the CWE of a finding. The AI model does not choose
+them. A finding without an entry is shown as "not mapped".
+
+| Standard | Edition |
+|----------|---------|
+| OWASP Top 10 | 2025 |
+| OWASP API Security Top 10 | 2023, only for findings on an API endpoint |
+| OWASP WSTG | 4.2 |
+| OWASP ASVS | 5.0.0 |
+| PCI DSS | 4.0.1 |
+
+OWASP publishes the CWE lists for the Top 10 and the API Top 10. WSTG, ASVS and PCI DSS have no CWE
+list, so this project maintains those tables, and your reviewer should check the references they
+rely on. The tables are in `airaider/report/standards/`, each with its source and basis. A PCI DSS reference matters
+only for systems in PCI DSS scope. Requirement 11.4 also needs your own defined methodology and a
+qualified, organizationally independent tester, so this report alone does not meet it.
+
+## Credentials in the files of a run
+
+User info in a URL (`https://bob:password@host`) and query values with a secret-looking name, such as
+`token`, `api_key` or `password`, are replaced by `[REDACTED]` in every report, finding card, CSV, JSON
+and SARIF file. Injection payloads are kept, so a proof of concept stays readable. A secret in other
+text, for example in a quoted response, is not recognized: read the report before you share it.
+
+Do not share these files. They hold the real target address, your instructions, or raw agent output:
+`run.json` (a resume needs the address), `coverage.json` (your instructions), `ai-raider.log`,
+`workspace-changes.patch` and the `.state` directory. All files of a run are readable only by the user who
+started it.
+
+## Withdrawn and lowered reports
+
+An agent can withdraw a report it disproved. If the report was high or critical at any time, only the
+agent that filed it or the root agent can do so, and the summary for management lists it with its
+highest severity, who withdrew it and the reason. The console summary lists the same. A withdrawn
+report is not a finding and does not change the exit code, so check the reasons. The full write-up is
+in `.state/withdrawn/`.
+
+The same rule and the same lists apply when an agent lowers such a report below high, or changes its
+target, location or weakness so that a triage decision covers it. `run.json` keeps these changes in
+`reduced_vulnerability_reports`. A high or critical finding is also not dropped as a duplicate of a
+report that is rated lower, or that a triage decision hides without covering the new one: both stay on
+file. An agent may still revise a critical report of another agent to high, which matters if you use
+`--fail-on critical`.
+
+## Engagement data
+
+Dates, scan mode, tool version and triage source come from `run.json`, and so do the AI models and the
+LLM cost if you [include them](#llm-cost-and-model-names). If the run used an
+engagement policy, the report also shows its client, authorization, scope, exclusions and testing
+window. The limitations then name the forbidden kinds of action, how many actions were stopped, and
+whether network enforcement was lost. Without a policy, missing items are shown as not recorded.

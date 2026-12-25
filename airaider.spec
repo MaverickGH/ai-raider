@@ -29,12 +29,19 @@ for xml_file in airaider_root.rglob('*.xml'):
     rel_path = xml_file.relative_to(project_root)
     datas.append((str(xml_file), str(rel_path.parent)))
 
+for json_file in airaider_root.rglob('report/standards/*.json'):
+    rel_path = json_file.relative_to(project_root)
+    datas.append((str(json_file), str(rel_path.parent)))
+
 # Prebuilt local-viewer SPA (served by `airaider view`).
 viewer_static = airaider_root / 'interface' / 'viewer' / 'static'
 for asset in viewer_static.rglob('*'):
     if asset.is_file():
         rel_path = asset.relative_to(project_root)
         datas.append((str(asset), str(rel_path.parent)))
+
+# Copied into the sandbox as source, so the frozen build needs the file itself.
+datas.append((str(airaider_root / 'authn' / 'sandbox_client.py'), 'airaider/authn'))
 
 datas += collect_data_files('tiktoken')
 datas += collect_data_files('tiktoken_ext')

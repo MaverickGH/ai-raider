@@ -35,3 +35,12 @@ export AZURE_API_VERSION="2025-11-01-preview"
 1. Create an Azure OpenAI resource
 2. Deploy a model (e.g., GPT-5.4)
 3. Get the endpoint URL and API key from the Azure portal
+
+## Cost limit
+
+A deployment name does not tell which model it runs, so `--max-budget` needs the price in USD per
+million input and output tokens:
+
+```bash
+ai-raider --target ./app --max-budget 10 --model-price "azure/gpt-5.4-deployment=2.5,15"
+```

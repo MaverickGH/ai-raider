@@ -24,13 +24,13 @@ Target-specific workflows built on the same engine:
 
 **Run it self-hosted with the open-source CLI:** free, fully local, BYO LLM key, needs Docker. Best for local dev loops, air-gapped/offline, and full control.
   ```bash
-  git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .        # install
+  git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e . && ./containers/build-sandbox.sh        # install
   export AIRAIDER_LLM="openrouter/z-ai/glm-5.3"        # any LiteLLM model id
   export LLM_API_KEY="<key>"
   ai-raider -n -t ./ --scan-mode quick --max-budget 10  # headless scan; always use -n
   ```
   - Requires Docker running. Scans take minutes (`quick`) to hours (`deep`) — run in the background.
-  - Exit codes (headless): `0` clean, `1` fatal error, `2` vulnerabilities found. A `0` only covers what was analyzed — check `run.json` (`status`, `llm_usage.cost` vs the budget) before calling a run clean.
+  - Exit codes (headless): `0` finished and clean, `1` fatal error or a scan that did not finish (budget, refusal, pause), `2` vulnerabilities found. A `0` only covers what was analyzed — check the coverage in the report before calling a run clean.
   - Artifacts in `ai-raider_runs/<run-name>/`: `penetration_test_report.md`, `report.html` (self-contained, shareable), `vulnerabilities/*.md`, `vulnerabilities.json`, `findings.sarif` (SARIF 2.1.0), `run.json`.
 
   - Enable tab completion with `source <(ai-raider completions zsh)` (or `bash`), or `ai-raider completions fish | source`.

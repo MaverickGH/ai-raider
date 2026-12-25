@@ -12,14 +12,12 @@ from typing import Any, Literal, get_args
 
 from agents import RunContextWrapper, function_tool
 
-from airaider.core.agents import Status, coordinator_from_context
+from airaider.authn import sandbox_auth
+from airaider.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
 from airaider.core.execution import notify_parent_on_terminal
 from airaider.core.hooks import LLM_TURN_KEY
 from airaider.report.state import get_global_report_state
 from airaider.skills import validate_requested_skills
-
-
-_ACTIVE_STATUSES: frozenset[str] = frozenset({"running", "waiting"})
 
 
 logger = logging.getLogger(__name__)
@@ -501,6 +499,7 @@ async def create_agent(
     task: str,
     inherit_context: bool = True,
     skills: list[str] | None = None,
+    effort: int | None = None,
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
 
@@ -546,6 +545,14 @@ async def create_agent(
             when starting a clean-slate task.
         skills: List of skill names (e.g. ``["xss", "sql_injection"]``).
             Max 5; prefer 1-3.
+        effort: How capable a model the child runs on, from 1 (lowest) to
+            the highest value allowed. Judge it from the task, not from
+            its importance. 1 is for mechanical, well-specified work:
+            running a known tool, enumerating, crawling, checking one
+            fixed thing. The highest is for the hardest reasoning: subtle
+            business logic, multi-step exploit chains, reading unfamiliar
+            code for non-obvious flaws. Use the lowest effort that can do
+            the task well; higher effort costs more and is slower.
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -585,6 +592,7 @@ async def create_agent(
             task=task,
             skills=skill_list,
             parent_history=parent_history,
+            **({} if effort is None else {"effort": effort}),
         )
     except Exception as e:
         logger.exception("create_agent: scan runner failed to spawn child '%s'", name)
@@ -610,7 +618,19 @@ async def create_agent(
     )
 
 
-@function_tool(timeout=30)
+async def _untold_session_gaps(agent_id: str) -> str:
+    """Periods without a session that concern the report of an agent to its parent.
+
+    The parent can have been told about them earlier and would not ask again, so the agent
+    that did the work has to hear about them before it hands the result over.
+    """
+    sandbox = sandbox_auth()
+    if sandbox is None:
+        return ""
+    return await sandbox.confirm_before_recording(agent_id, [], refused="Not finished")
+
+
+@function_tool(timeout=180)
 async def agent_finish(
     ctx: RunContextWrapper,
     result_summary: str,
@@ -692,6 +712,9 @@ async def agent_finish(
             ensure_ascii=False,
             default=str,
         )
+
+    if report_to_parent and (problem := await _untold_session_gaps(me)):
+        return json.dumps({"success": False, "error": problem}, ensure_ascii=False)
 
     filed_reports = _filed_reports_by(me)
     filed_report_ids = [str(r.get("id")) for r in filed_reports]
@@ -810,13 +833,13 @@ async def stop_agent(
         )
 
     current_status = statuses[target_agent_id]
-    if current_status not in _ACTIVE_STATUSES:
+    if current_status not in ACTIVE_STATUSES:
         return json.dumps(
             {
                 "success": False,
                 "error": (
                     f"Agent {target_agent_id} is already '{current_status}'; "
-                    "stop_agent only acts on running/waiting agents — use "
+                    "stop_agent only acts on running/waiting/paused agents — use "
                     "view_agent_graph to find still-active descendants and "
                     "stop them individually, or send_message_to_agent if you "
                     "want to wake this one with new instructions"

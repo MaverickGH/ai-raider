@@ -1,4 +1,5 @@
-export type VulnerabilitySeverity = "critical" | "high" | "medium" | "low";
+// "unknown" is a severity off the scale. It counts as serious, as in the reports.
+export type VulnerabilitySeverity = "critical" | "high" | "unknown" | "medium" | "low";
 export type VulnerabilityStatus = "open" | "in_progress" | "snoozed" | "fixed" | "ignored";
 export type FixEffort = "trivial" | "low" | "medium" | "high";
 
@@ -170,6 +171,7 @@ export interface VulnerabilityAction {
 export const SEVERITY_COLORS: Record<VulnerabilitySeverity, string> = {
   critical: "bg-red-500/20 text-red-500 border-red-500/30",
   high: "bg-orange-500/20 text-orange-500 border-orange-500/30",
+  unknown: "bg-purple-500/20 text-purple-400 border-purple-500/30",
   medium: "bg-yellow-500/20 text-yellow-500 border-yellow-500/30",
   low: "bg-blue-500/20 text-blue-500 border-blue-500/30",
 };

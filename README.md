@@ -8,7 +8,7 @@ AI-Raider is a team of autonomous AI agents that pentest like real researchers: 
 
 **Authorized testing only.** Run AI-Raider strictly against your own systems or targets you have written permission to test.
 
-**Self-host in a couple of minutes** (your own key, any LLM, nothing leaves your machine) — see **[SELF-HOST.md](SELF-HOST.md)**:
+**Self-host in a couple of minutes** (your own key, any LLM; only your LLM provider and your targets see scan data, see [What leaves your machine](docs/advanced/network.mdx)) — see **[SELF-HOST.md](SELF-HOST.md)**:
 
 ```bash
 git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
@@ -29,6 +29,8 @@ git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
 
 - Python 3.12+
 - Docker running (the agent sandbox)
+- Linux, Windows or a Mac with Apple Silicon. Intel Macs get no ready package any more, because
+  `cryptography` has no safe one for them; an install from source may work but is not supported.
 - An LLM API key (OpenAI, Anthropic, Google, OpenRouter, etc. via LiteLLM)
 
 ## Install (from source)
@@ -49,6 +51,10 @@ export LLM_API_KEY="<your key>"
 ai-raider -n -t ./path-to-app --scan-mode quick
 ```
 
+> **Changed default:** the agents work in a disposable copy of a local directory, so your files stay
+> unchanged, and their edits are saved as a patch. Before, they changed the real files. Use
+> `--live-checkout` for the old behaviour. See [the disposable copy](docs/usage/cli.mdx#the-disposable-copy).
+
 > The interactive TUI needs a Go toolchain to build; headless mode works without it.
 
 ## Differences from upstream (Strix)
@@ -56,7 +62,7 @@ ai-raider -n -t ./path-to-app --scan-mode quick
 - Rebranded to "AI-Raider", CLI command `ai-raider`, config dir `~/.ai-raider`.
 - Telemetry off by default; cloud upsell removed from prompts.
 - **Bilingual reports**: report template labels/headers are English by default or Russian via `--report-lang ru` (or `AIRAIDER_REPORT_LANG`); model-produced content is left as-is.
-- **Own sandbox image** `ai-raider-sandbox:0.1.0` (see `containers/build-sandbox.sh`), independent of the upstream tag at runtime.
+- **Own sandbox image** `ai-raider-sandbox:0.1.0` (see `containers/build-sandbox.sh`), built on your machine by `./setup.sh`. No image is published.
 - **Local models**: the `run-scan-local.sh` preset for Ollama/LM Studio with no cloud key.
 
 ## Quick commands
@@ -66,8 +72,9 @@ ai-raider -n -t ./path-to-app --scan-mode quick
 ./run-scan-local.sh https://staging.your-domain      # local model (Ollama), no cloud
 
 # own sandbox image:
-./containers/build-sandbox.sh          # fast branded build (on top of upstream)
+./containers/build-sandbox.sh          # fast build on top of the upstream image, pinned by digest
 ./containers/build-sandbox.sh --full   # fully independent from the Kali Dockerfile (slow)
+./containers/build-sandbox.sh --tools  # optional larger image: internal network and cloud tools
 ```
 
 ## Config via .env or Keychain
@@ -108,7 +115,7 @@ The job fails on validated findings (set `fail-on-findings: "false"` to only rep
 
 ```yaml
 - uses: github/codeql-action/upload-sarif@v3
-  if: always()                       # upload even when the scan step failed on findings
+  if: always() && steps.airaider.outputs.sarif != ''   # also when the job failed on findings
   with:
     sarif_file: ${{ steps.airaider.outputs.sarif }}
 ```

@@ -22,11 +22,14 @@ re-merging the parent body. Track upstream for an injection hook.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
+import math
 import os
 import uuid
-from typing import Any, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
 from agents.sandbox.errors import ExposedPortUnavailableError
 from agents.sandbox.manifest import Manifest
@@ -39,13 +42,19 @@ from agents.sandbox.sandboxes.docker import (
     _manifest_requires_sys_admin,
 )
 from agents.sandbox.session.sandbox_session import SandboxSession
-from agents.sandbox.types import ExposedPortEndpoint
+from agents.sandbox.types import ExecResult, ExposedPortEndpoint
 from docker import errors as docker_errors  # type: ignore[import-untyped, unused-ignore]
 from docker.models.containers import Container  # type: ignore[import-untyped, unused-ignore]
 from docker.types import LogConfig  # type: ignore[import-untyped, unused-ignore]
 from docker.types import Mount as DockerSDKMount  # type: ignore[import-untyped, unused-ignore]
 from docker.utils import parse_repository_tag  # type: ignore[import-untyped, unused-ignore]
 from requests.exceptions import RequestException
+
+from airaider.runtime.images import ImageNotBuiltError, is_built_locally
+
+
+if TYPE_CHECKING:
+    from airaider.runtime.egress import EgressStack
 
 
 logger = logging.getLogger(__name__)
@@ -125,8 +134,40 @@ def _apply_run_labels(create_kwargs: dict[str, Any]) -> None:
 
 class AiRaiderDockerSandboxSession(DockerSandboxSession):
     sandbox_network: str = ""
+    relay_endpoint: tuple[str, int] | None = None
+
+    async def _exec_run(
+        self,
+        *,
+        cmd: list[str],
+        workdir: str | None,
+        user: str | None,
+        timeout: float | None,
+        command_for_errors: tuple[str | Path, ...],
+        kill_on_timeout: bool,
+    ) -> ExecResult:
+        """End a timed-out command with ``timeout`` instead of the SDK's cleanup.
+
+        The SDK runs ``pkill -f`` with the command line as a regular expression,
+        so a script containing ``||`` matches every process in the sandbox.
+        """
+        if kill_on_timeout and timeout is not None:
+            cmd = ["timeout", "-k", "5", str(math.ceil(timeout) + 1), *cmd]
+        return await super()._exec_run(
+            cmd=cmd,
+            workdir=workdir,
+            user=user,
+            timeout=timeout,
+            command_for_errors=command_for_errors,
+            kill_on_timeout=False,
+        )
 
     async def _resolve_exposed_port(self, port: int) -> ExposedPortEndpoint:
+        if self.relay_endpoint is not None:
+            host, published = self.relay_endpoint
+            return ExposedPortEndpoint(host=host, port=published, tls=False)
+        if not self.sandbox_network:
+            return await super()._resolve_exposed_port(port)
         try:
             self._container.reload()
         except docker_errors.APIError as e:
@@ -165,8 +206,10 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
     # Host directories to bind-mount into the container, set by the docker
     # backend before ``create()``. Each item is ``{source, target, read_only}``.
     airaider_bind_mounts: list[dict[str, Any]] | None = None
+    # Set by the docker backend when an engagement policy confines the sandbox.
+    airaider_egress: EgressStack | None = None
 
-    async def _create_container(
+    async def _create_container(  # noqa: PLR0912 - follows the SDK body
         self,
         image: str,
         *,
@@ -177,6 +220,8 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
         # ----- BEGIN VERBATIM COPY of DockerSandboxClient._create_container -----
         # SDK ref: src/agents/sandbox/sandboxes/docker.py:1434-1477 (v0.14.6).
         if not self.image_exists(image):
+            if is_built_locally(image):
+                raise ImageNotBuiltError(image)
             repo, tag = parse_repository_tag(image)
             self.docker_client.images.pull(repo, tag=tag or None, all_tags=False)
 
@@ -229,11 +274,16 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
             if cap not in cap_add:
                 cap_add.append(cap)
 
-        extra_hosts = create_kwargs.setdefault("extra_hosts", {})
-        extra_hosts["host.docker.internal"] = "host-gateway"
-
-        _apply_sandbox_network(create_kwargs)
+        if self.airaider_egress is None:
+            extra_hosts = create_kwargs.setdefault("extra_hosts", {})
+            extra_hosts["host.docker.internal"] = "host-gateway"
+            _apply_sandbox_network(create_kwargs)
+        else:
+            self.airaider_egress.confine(create_kwargs)
         _apply_resource_limits(create_kwargs)
+        # An init as PID 1 reaps orphans; without one they stay zombies until
+        # the container's process limit is reached and nothing can fork.
+        create_kwargs["init"] = True
         _apply_log_limits(create_kwargs)
         _apply_run_labels(create_kwargs)
 
@@ -268,15 +318,30 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
 
     async def create(self, **kwargs: Any) -> SandboxSession:
         session = await super().create(**kwargs)
-        network = _sandbox_network()
         inner = session._inner
-        if network and isinstance(inner, DockerSandboxSession):
+        if isinstance(inner, DockerSandboxSession):
             inner.__class__ = AiRaiderDockerSandboxSession
-            cast("AiRaiderDockerSandboxSession", inner).sandbox_network = network
+            cast("AiRaiderDockerSandboxSession", inner).sandbox_network = _sandbox_network() or ""
+        if self.airaider_egress is not None:
+            container_id = cast("Any", inner.state).container_id
+            await asyncio.to_thread(self.airaider_egress.attach, container_id)
+            cast(
+                "AiRaiderDockerSandboxSession", inner
+            ).relay_endpoint = self.airaider_egress.relay_endpoint
         return session
 
     async def delete(self, session: SandboxSession) -> SandboxSession:
-        container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
+        inner = session._inner
+        # The SDK's delete() only runs inner.shutdown() (which terminates the
+        # agent's PTY exec streams) when the container still exists. Terminate
+        # them unconditionally first: otherwise the hijacked exec sockets are
+        # left to the garbage collector and their HTTP responses fail to close
+        # at interpreter exit ("Exception ignored while finalizing file").
+        pty_terminate_all = getattr(inner, "pty_terminate_all", None)
+        if pty_terminate_all is not None:
+            with contextlib.suppress(Exception):
+                await pty_terminate_all()
+        container_id = getattr(getattr(inner, "state", None), "container_id", None)
         if container_id:
             # Best-effort kill: NotFound/APIError cover a gone or unhappy
             # container. RequestException covers a torn-down daemon socket —

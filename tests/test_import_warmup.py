@@ -9,6 +9,7 @@ engine import.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -28,7 +29,11 @@ def _run(code: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         check=False,
-        timeout=300,
+        # LiteLLM downloads its price map while being imported, with retries.
+        env={**os.environ, "LITELLM_LOCAL_MODEL_COST_MAP": "True"},
+        # Only a guard against a hang: a fresh interpreter loads thousands of
+        # modules here, which takes minutes on a busy machine with a cold cache.
+        timeout=900,
     )
 
 

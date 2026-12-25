@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/MaverickGH/ai-raider/tui/internal/protocol"
 	"github.com/MaverickGH/ai-raider/tui/internal/render"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
@@ -50,12 +50,14 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 			m.closeModal()
 		}
 		m.syncMountPrompt()
+		approvalCmd := m.syncApprovalPrompt()
 		m.ensureAgentVisible()
 		m.ensureVulnerabilityVisible()
 		m.ready = true
 		// resize (not just refresh): status-row visibility changes the chat height.
 		m.resizeViewport()
 		m.resizeVulnerabilityViewport()
+		return approvalCmd
 	case "collection_bootstrap":
 		return m.handleCollectionBootstrap(envelope.Payload)
 	case "collection_delta":
@@ -77,6 +79,9 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 			return nil
 		}
 		if !result.OK {
+			if result.Command == "approval.decide" {
+				m.approvalSending = false
+			}
 			if result.Command == "collection.resync" {
 				if collection := m.resyncRequests[envelope.RequestID]; collection != "" {
 					m.resyncRequested[collection] = false
@@ -452,14 +457,23 @@ func (m *Model) refreshAfterCollection(name string) tea.Cmd {
 // any agent hits the budget limit, re-armed once no agent is paused.
 func (m *Model) notifyBudgetPause() tea.Cmd {
 	paused := false
+	provider := false
 	for _, agent := range m.snapshot.Agents {
 		if agent.Status == "budget_paused" {
 			paused = true
+			provider = agent.ErrorMessage != ""
 			break
 		}
 	}
 	if paused && !m.budgetPauseNotified {
 		m.budgetPauseNotified = true
+		if provider {
+			return m.showToastFor(
+				"LLM provider account is out of quota or credits — agents paused. "+
+					"Restore it, then send a message to continue, or ctrl-q to quit.",
+				15*time.Second,
+			)
+		}
 		return m.showToastFor(
 			"Budget limit reached — agents paused. Send a message to continue "+
 				"(this extends the budget), or ctrl-q to quit.",

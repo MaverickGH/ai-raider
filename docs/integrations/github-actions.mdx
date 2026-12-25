@@ -5,7 +5,46 @@ description: "Run AiRaider security scans on every pull request"
 
 Integrate AiRaider into your GitHub workflow to catch vulnerabilities before they reach production.
 
-## Basic Workflow
+## Using the Action
+
+The composite action installs AiRaider, builds the sandbox image, runs the scan, and exposes the artifacts:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: MaverickGH/ai-raider@v1
+  id: airaider
+  with:
+    target: ./
+    scan-mode: quick
+    model: anthropic/claude-sonnet-5
+    max-budget: "10"
+    fail-on-findings: "false"   # report only; remove to fail the job on findings
+  env:
+    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+- uses: github/codeql-action/upload-sarif@v3
+  if: always() && steps.airaider.outputs.sarif != ''
+  with:
+    sarif_file: ${{ steps.airaider.outputs.sarif }}
+```
+
+The sandbox image takes a few minutes and several GB of the runner's disk in every job, because no image is published. To skip the build, push the image to your own registry and set `AIRAIDER_IMAGE` in the job's `env`.
+
+| Output | Value |
+|--------|-------|
+| `run-dir` | Directory of the run this step created, or empty if it created none |
+| `sarif` | Path to that run's `findings.sarif`, or empty if it was not written |
+
+Both outputs are set even when the step fails. Runs left in the workspace by earlier steps are never reported.
+
+`fail-on-findings: "false"` turns exit code 2 (findings) into success. Any other value keeps the job failing on findings, and errors fail the job either way. An invalid input, such as an unknown `scan-mode`, counts as an error (exit code 1).
+
+`fail-on: high` (or `critical`, `medium`, `low`, `info`) fails the job only on findings at or above that severity. Leave it out to fail on any finding. Lower findings still appear in the report, and a [triage file](/usage/findings-lifecycle) is applied first.
+
+`max-budget` (default `10`) needs to know what the model costs. If it is unknown, the step fails before the scan starts. Set `model-price: "MODEL=INPUT,OUTPUT"` (USD per million tokens), or `allow-unpriced: "true"` to run without an effective cost cap. See [Models without a known price](/usage/cli#models-without-a-known-price).
+
+## Running the CLI Yourself
 
 ```yaml .github/workflows/security.yml
 name: Security Scan
@@ -22,13 +61,13 @@ jobs:
           fetch-depth: 0
 
       - name: Install AiRaider
-        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh
 
       - name: Run Security Scan
         env:
           AIRAIDER_LLM: ${{ secrets.AIRAIDER_LLM }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-        run: airaider -n -t ./ --scan-mode quick
+        run: ai-raider -n -t ./ --scan-mode quick
 ```
 
 ## Required Secrets
@@ -46,8 +85,13 @@ The workflow fails when vulnerabilities are found:
 
 | Code | Result |
 |------|--------|
-| 0 | Pass — No vulnerabilities |
-| 2 | Fail — Vulnerabilities found |
+| 0 | Pass — The scan finished and found no vulnerabilities (with `--fail-on`, none at or above the threshold) |
+| 1 | Fail — The scan could not run or did not finish: an error, a model refusal, a reached `max-budget`, or a pause |
+| 2 | Fail — Vulnerabilities found, whether or not the scan finished |
+
+A scan cut off by `max-budget` fails the job. If this happens often, raise the budget or scan fewer files. The log and the report say why the scan is incomplete.
+
+Add `--fail-on high` (or `critical`, `medium`, `low`) to fail only on findings at or above that severity. Lower findings still appear in the report, so a passing run is not necessarily finding-free.
 
 ## Scan Modes for CI
 
@@ -63,4 +107,8 @@ Use `quick` mode for PRs to keep feedback fast. Schedule `deep` scans nightly.
 
 <Note>
 For pull_request workflows, AiRaider automatically uses changed-files diff-scope in CI/headless runs. If diff resolution fails, ensure full history is fetched (`fetch-depth: 0`) or set `--diff-base`.
+</Note>
+
+<Note>
+In pull requests, triage decisions come from the base branch. Decisions added in the pull request are listed and ignored. See [Triage in pull requests](/usage/findings-lifecycle#triage-in-pull-requests).
 </Note>

@@ -10,22 +10,28 @@ AiRaider runs in headless mode for automated pipelines.
 Use the `-n` or `--non-interactive` flag:
 
 ```bash
-airaider -n --target ./app --scan-mode quick
+ai-raider -n --target ./app --scan-mode quick
 ```
 
 For pull-request style CI runs, AiRaider automatically scopes quick scans to changed files. You can force this behavior and set a base ref explicitly:
 
 ```bash
-airaider -n --target ./app --scan-mode quick --scope-mode diff --diff-base origin/main
+ai-raider -n --target ./app --scan-mode quick --scope-mode diff --diff-base origin/main
 ```
 
 ## Exit Codes
 
 | Code | Meaning |
 |------|---------|
-| 0 | No vulnerabilities found |
-| 1 | Execution error |
-| 2 | Vulnerabilities found |
+| 0 | The scan finished and found no vulnerabilities (with `--fail-on`, none at or above the threshold) |
+| 1 | The scan could not run, or did not finish: an error, a model refusal, a reached `--max-budget`, or a pause |
+| 2 | Vulnerabilities found (with `--fail-on`, at least one at or above the threshold) |
+
+To fail only on serious findings, pass `--fail-on` with a minimum severity. Lower findings are still reported but exit `0`, so a passing job does not mean the report is empty:
+
+```bash
+ai-raider -n --target ./app --scan-mode quick --fail-on high
+```
 
 ## GitLab CI
 
@@ -38,8 +44,8 @@ security-scan:
     AIRAIDER_LLM: $AIRAIDER_LLM
     LLM_API_KEY: $LLM_API_KEY
   script:
-    - git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
-    - airaider -n -t ./ --scan-mode quick
+    - (git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh)
+    - ai-raider -n -t ./ --scan-mode quick
 ```
 
 ## Jenkins
@@ -54,8 +60,8 @@ pipeline {
     stages {
         stage('Security Scan') {
             steps {
-                sh 'git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .'
-                sh 'airaider -n -t ./ --scan-mode quick'
+                sh 'git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh'
+                sh 'ai-raider -n -t ./ --scan-mode quick'
             }
         }
     }
@@ -75,10 +81,10 @@ jobs:
       - setup_remote_docker
       - run:
           name: Install AiRaider
-          command: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+          command: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh
       - run:
           name: Run Scan
-          command: airaider -n -t ./ --scan-mode quick
+          command: ai-raider -n -t ./ --scan-mode quick
 ```
 
 <Note>

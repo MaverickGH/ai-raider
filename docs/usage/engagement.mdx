@@ -1,0 +1,225 @@
+---
+title: "Engagement Policy"
+description: "Rules of engagement: what a scan may touch, when, and what is enforced"
+---
+
+An engagement policy is a YAML file with the rules agreed with the client. Give it with `--engagement`:
+
+```bash
+./containers/build-images.sh egress-gateway   # once, needs Docker Engine 26 or newer
+ai-raider -n --engagement ./engagement.yaml -t https://app.example.com
+```
+
+With a policy:
+
+- The run does not start if any target is outside it, or if the testing window is closed.
+- The sandbox can reach only what the policy allows. A separate gateway container enforces this.
+- The agents see the rules in their instructions.
+- The scan stops with status `failed` if the gateway is lost on the way. See [When enforcement is lost](#when-enforcement-is-lost).
+- `run.json` records the policy text and its SHA-256, and `egress-gateway.jsonl` in the run directory records what the gateway opened, refused and blocked.
+- The [audit log](/usage/audit-log) records every tool call with the policy's hash. If it cannot be written, the scan stops.
+
+Without `--engagement` nothing changes. The sandbox can then reach any host, and AI-Raider prints a warning for remote targets.
+
+## Example
+
+```yaml
+version: 1
+engagement:
+  name: Example web application test
+  client: Example Ltd
+  reference: SOW-2026-014            # optional
+authorization: Signed by J. Doe, CTO, 2026-01-05
+
+scope:
+  hosts:
+    - app.example.com                # this name only
+    - "*.staging.example.com"        # every name below it, not staging.example.com itself
+    - {host: mail.example.com, ports: [25, 587]}
+  networks:
+    - 203.0.113.0/24
+    - {cidr: 10.20.0.0/16, ports: [443, "8000-8100"]}
+  ports: [80, 443]                   # default for entries without their own; leave out for all
+  repositories:                      # Git targets
+    - github.com/example/shop
+    - github.com/example-tools/*
+  local_paths: [./src]               # directory targets, relative to this file
+
+exclusions:                          # always win over scope
+  hosts:
+    - payments.staging.example.com
+    - {host: old-pay.example.com, addresses: [203.0.113.20]}   # see "Excluded names"
+  networks: [203.0.113.10/32]
+  ports: [3389]
+  paths:                             # and everything below them
+    - /logout
+    - {host: app.example.com, path: /admin/billing}
+
+testing_window:
+  timezone: Europe/Kyiv
+  start: 2026-01-12T09:00
+  end: 2026-01-30T18:00
+  days: [mon, tue, wed, thu, fri]
+  daily: {start: "20:00", end: "06:00"}   # may run past midnight; quote the times
+
+limits:
+  max_requests_per_second: 20
+
+forbidden_actions: [destructive, dos, brute_force, data_exfiltration, persistence]
+
+contacts:
+  - {name: Jane Doe, role: Client security lead, phone: "+44 20 0000 0000"}
+
+network:                             # all false or empty unless you set them
+  allow_host_gateway: false
+  allow_shared_excluded_ips: false
+  allow_mcp: false
+  allow_page_fetch: false
+  login_hosts: [login.idp.example]   # test identities may log in here; nothing is tested here
+```
+
+Write ports as plain decimal numbers. YAML would read `20:25` as 1225 and `010` as 8, so both are refused; a range is `"20-25"`. Dates and times need the forms shown above.
+
+`version`, `engagement.name`, `engagement.client`, `authorization` and a non-empty `scope` are required. Unknown keys, duplicate keys and values that do not parse are errors. The other action classes are `lateral_movement` and `social_engineering`.
+
+| `network` setting | Effect when `true` |
+| --- | --- |
+| `allow_host_gateway` | Lets `scope.hosts` list `localhost`, which the sandbox reaches as `host.docker.internal`. Only the listed ports open. |
+| `allow_shared_excluded_ips` | Keeps an address open even if an excluded host name resolves to it as well. |
+| `allow_mcp` | Keeps your MCP connections. They run outside the sandbox, so the gateway does not confine them. |
+| `allow_page_fetch` | Lets agents have the search provider (Exa) fetch a page they name with `web_get_contents`. The request comes from the provider, so the gateway does not see it. In-scope and excluded hosts are refused either way. |
+
+`login_hosts` lists exact host names, with port 443 unless you write `{host: ..., ports: [...]}`. See [Logins of test identities](#logins-of-test-identities).
+
+## What is enforced
+
+"Enforced" means the sandbox cannot get around it, even as root with `NET_ADMIN`, which the agent has. "Advisory" means the agent is told the rule and some tools refuse to break it, but a command in the sandbox still could.
+
+| Rule | Status |
+| --- | --- |
+| Networks, addresses and ports, including exclusions | **Enforced** |
+| Host names: a name outside scope does not resolve, and an address no policy entry leads to is unreachable | **Enforced** |
+| Metadata services (`169.254.169.254` and similar), the Docker host's internal addresses, other Docker networks | **Enforced** |
+| Redirects to an out-of-scope host | **Enforced**, because the host is unreachable |
+| IPv6 | **Enforced**: none leaves the sandbox. IPv6 targets are refused |
+| End of the testing window | **Enforced**: the scan stops, and the gateway closes by itself even if AI-Raider was killed. See [The testing window](#the-testing-window) |
+| Rate limit | **Partly**: the gateway caps *new connections* per second. Many requests over one connection are advisory |
+| Excluded host names: they do not resolve, and every address they were seen at stays closed | **Enforced** for exact names, except with `allow_shared_excluded_ips` or `accept_unresolved`. A new address is closed at the next lookup, within about a minute |
+| Wildcard exclusions, by address | **Not enforced**: the names under a wildcard cannot be listed. They still do not resolve |
+| Two host names on one address (CDN, shared hosting) | **Advisory**: see below |
+| Excluded URL paths | **Advisory**: request replay refuses them, and shell commands that contain an excluded URL are refused |
+| Forbidden action classes | **Advisory**: actions recognized as forbidden are refused, but recognition is best effort. See [Action approvals](/usage/action-approvals) |
+
+### Shared addresses
+
+A firewall sees addresses, not names. If `app.example.com` is in scope and sits on a CDN address with thousands of other sites, a command in the sandbox could connect to that address and ask for another site by name.
+
+Excluded names get stricter treatment: the gateway closes their addresses, even for an in-scope name on the same address. That can make an in-scope host unreachable. The gateway log then says `address shared with an excluded host`. Set `allow_shared_excluded_ips: true` if the client accepts that risk.
+
+### Excluded names
+
+The gateway looks up every exact excluded name at the start and then every minute. An address it has seen once stays closed until the scan ends, also when later lookups fail or return something else. `egress-gateway.jsonl` records failed lookups as `excluded_host_unresolved`.
+
+If a name has no address at the start, the gateway would not know what to close, so the scan does not start. That covers failed lookups, names that do not exist, and answers such as `0.0.0.0` from a filtering resolver. A name with only IPv6 addresses is fine, because no IPv6 leaves the sandbox. You have three choices:
+
+```yaml
+exclusions:
+  hosts:
+    - {host: pay.example.com, addresses: [203.0.113.20, 203.0.113.21]}
+    - {host: retired.example.com, accept_unresolved: true}
+```
+
+- Correct or remove the name.
+- `addresses`: the IP addresses to close. They work like entries in `exclusions.networks`, and the name is still looked up as well.
+- `accept_unresolved: true`: start anyway. While the name does not resolve, its machine can be reached by address if `scope.networks` covers it. AI-Raider prints a warning, and `run.json` lists the name in `accepted_unresolved_exclusions`.
+
+A wildcard such as `"*.pay.example.com"` cannot be looked up. Together with `scope.networks` this leaves a gap, and AI-Raider prints a warning at the start. List the exact names or `addresses` that matter. A CDN may also give different addresses to different lookups, so for a critical system list its networks.
+
+### Names and DNS
+
+The gateway is the sandbox's only DNS server. It answers for in-scope names, checks every address in every answer, and only then opens the address. A name that resolves to a private address stays closed unless `scope.networks` lists that address, so internal targets need both. An address stays open for ten minutes after its name stops resolving to it.
+
+Queries for other record types, such as TXT and MX, go to your DNS server unchanged when the name is in scope. With a wildcard such as `"*.example.com"` the sandbox can therefore send data in a name to whoever runs that zone, and read an answer. That zone is in scope itself; names outside of the scope are never passed on.
+
+### The testing window
+
+Three things end the scan when the window closes: AI-Raider stops the agents, the gateway process shuts down, and a time limit in the gateway's firewall drops all traffic. The firewall limit also works while the gateway process is busy or paused.
+
+- **Clock set back:** does not extend the window. AI-Raider and the gateway also measure elapsed time.
+- **Clock set forward:** ends the scan early.
+- **Sleep:** the window is checked again within seconds of waking up. On Docker Desktop the virtual machine's clock can lag for a moment after sleep, so a few packets may leave before the limit applies.
+
+### Logins of test identities
+
+With [`--auth-profile`](/usage/authenticated-testing), AI-Raider logs the test identities in from your machine, so these requests do not pass the gateway. AI-Raider applies the policy to them itself, before each request and each redirect:
+
+- **Hosts, ports and paths.** The `origin` of an identity must be in scope. A login that lives elsewhere (`auth_origin`) must be in scope or in `network.login_hosts`. Exclusions win over both. The sandbox cannot reach a login host, so `browser` logins, which run there, need theirs in scope.
+- **Addresses.** Every address behind the name is checked by the gateway's rules, and the connection goes to a checked address. The name is not looked up again. A login host may have a private address, because you named it.
+- **Testing window.** Outside of it nothing is sent: no login, no renewal, no session check, and no `otp_command` or `magic_link_command`.
+- **Commands.** AI-Raider cannot see what an `otp_command` or `magic_link_command` contacts. Under a policy the profile must therefore name it, for example `hosts: ["mail.example.com:993"]`, or `hosts: []` for none, and each host must be in scope or in `login_hosts`. This checks your declaration, not the command.
+
+A proxy from your environment is not used for these requests. `max_requests_per_second` does not count them. `ai-raider auth-check --engagement` applies the same rules.
+
+### When enforcement is lost
+
+The gateway is the sandbox's only way out. If it crashes or is killed, nothing gets out, and every target looks dead. So that this does not pass for a clean result, AI-Raider checks the gateway every two seconds and once more after the agents finish. If the gateway is gone, paused or restarted, or Docker has not answered for a minute:
+
+- The scan stops with an error, and the exit code is `1`.
+- `run.json` has the status `failed`, also if the agents had already finished, and `stop` gives the reason.
+- The report starts with a notice that the results are incomplete. Findings made before stay in it.
+
+| Event | What happens |
+| --- | --- |
+| The gateway process fails or is killed | Its container ends, and with it the sandbox's only route |
+| A firewall update fails | The gateway stops itself instead of going on with old rules |
+| Someone pauses the gateway | Its rules keep forwarding what they allowed. AI-Raider notices within seconds and stops the scan |
+| The Docker daemon restarts | The containers stop and have no restart policy, so they stay down. With Docker's `live-restore` they keep running under the same rules. The scan stops if Docker does not answer for a minute |
+| AI-Raider is killed | The gateway keeps enforcing the policy until the window closes or the next run removes it |
+
+Continue such a scan with `--resume`: it builds a new gateway. The run keeps the status `failed` and exit code `1`, and `ai-raider retest` and `ai-raider compare` never read it as proof of a fix, because part of what was recorded in it may come from dead connections. For a clean result start a new run. Do not start a stopped gateway container by hand.
+
+### What the boundary does not cover
+
+- **Your machine's own LAN address.** The addresses Docker uses for the host are closed, but if `scope.networks` covers the network your machine is in, its address there is in scope like any other. Add it to `exclusions.networks`.
+- **The host process.** Model calls, web search, cloning a listed repository and fetching a Postman collection happen on your machine. The sandbox never needs access to the model.
+- **Search queries.** `web_search` sends the agent's query to the search provider. The policy does not check its words.
+- **A break-out from Docker**, or a flaw in the Docker engine or kernel.
+- **In-scope systems that forward traffic.** If an in-scope server can be made to call another system, as in SSRF, that call comes from the server.
+- **The record itself.** The SHA-256 shows whether the recorded policy matches its hash. It is not a signature: someone who can edit `run.json` can change both.
+
+### Side effects
+
+Nothing outside scope is reachable, so installing packages, updating Nuclei templates and out-of-band callback services such as Interactsh do not work in the sandbox during a confined run.
+
+If Caido cannot start, a plain proxy inside the sandbox takes over its port so that traffic keeps working. The gateway confines it like everything else in the sandbox, but the proxy tools are unavailable for that scan.
+
+## Resuming
+
+`--resume` uses the policy recorded in `run.json`. It refuses to continue if you pass a different file, if the original file has been edited since, or if the recorded text does not match its hash. Start a new run to use a new policy. If the policy text contains a value that the auth profile declares as a secret, `run.json` has it masked, with `masked: true`; a resume or retest then needs the original file, at its old place or with `--engagement`. Targets and the testing window are checked again.
+
+## How the network is built
+
+```
+sandbox --(internal network)--> gateway --(uplink network)--> allowed targets
+AI-Raider --127.0.0.1--------------> gateway --> Caido in the sandbox
+```
+
+Each scan gets its own two networks and gateway. The internal network is a Docker `macvlan` without an uplink. Only the sandbox and the gateway are on it, and the Docker host has no interface there. The gateway forwards nothing by default. Only the Docker host can connect to Caido through it, other containers on the uplink network cannot. There is no extra token, because you also open that address in a browser.
+
+A target that has an address inside one of these two networks would be unreachable. If the range Docker picks overlaps `scope.networks`, AI-Raider takes another private range. If none is free, or an exact name in `scope.hosts` resolves into one of them, the scan does not start and says why. A name that moves there later is recorded in `egress-gateway.jsonl` as `address_refused`.
+
+If any part cannot be set up, or the runtime backend is not Docker, the scan does not start.
+
+Everything is removed when the scan ends. If AI-Raider is killed, the next run with `--engagement` removes what was left (on Windows, remove it by hand). If it cannot tell whether that run is still going, for example because it was started in another WSL distribution, it waits until the gateway has stopped and an hour has passed. To see leftovers:
+
+```bash
+docker ps -a --filter label=airaider.egress.stack
+docker network ls --filter label=airaider.egress.stack
+```
+
+| Variable | Purpose |
+| --- | --- |
+| `AIRAIDER_EGRESS_GATEWAY_IMAGE` | Use another gateway image instead of `ai-raider-egress-gateway:5`. It must already be on the machine; AI-Raider never pulls it |
+| `AIRAIDER_EGRESS_UPLINK_NETWORK` | Attach the gateway to an existing Docker network, to test containers on it. List their addresses in `scope.networks`. This network is not compared with the scope |
+
+`AIRAIDER_DOCKER_SANDBOX_NETWORK` cannot be combined with `--engagement`.

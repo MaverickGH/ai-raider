@@ -16,6 +16,7 @@ from airaider.core.paths import (
     run_record_path,
     runs_base_dir,
 )
+from airaider.core.runs_registry import warn_about_run
 from airaider.interface.viewer.server import authorized_url, bundle_is_built, serve
 from airaider.interface.viewer.transcript import read_run_summary
 
@@ -115,7 +116,7 @@ def _state_label(summary: dict[str, object]) -> str:
     status = summary.get("status")
     if status == "failed":
         return "[#ef4444]failed[/]"
-    if status in {"stopped", "interrupted"}:
+    if status in {"stopped", "interrupted", "paused"}:
         return f"[#eab308]{status}[/]"
     return "[#22c55e]finished[/]"
 
@@ -125,11 +126,13 @@ def _resolve_run_dir(run: str | None, console: Console) -> Path:
         run_dir = run_dir_for(run)
         if not run_record_path(run_dir).is_file():
             _fail_no_run(console, requested=run)
+        warn_about_run(run_dir)
         return run_dir
 
     latest = latest_run_dir()
     if latest is None:
         _fail_no_run(console, requested=None)
+    warn_about_run(latest)
     return latest
 
 

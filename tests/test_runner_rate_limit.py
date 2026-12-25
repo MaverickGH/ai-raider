@@ -13,6 +13,7 @@ from openai import RateLimitError
 
 import airaider.tools.notes.tools as notes_tools
 import airaider.tools.todo.tools as todo_tools
+from airaider.config.settings import ActionApprovalSettings
 from airaider.core import runner
 from airaider.core.agents import AgentCoordinator
 from airaider.runtime import session_manager
@@ -35,8 +36,10 @@ async def test_persistent_rate_limit_stops_gracefully(
     monkeypatch.setattr(runner, "set_scan_id", lambda _scan_id: None)
 
     settings = types.SimpleNamespace(
+        action_approvals=ActionApprovalSettings(),
         llm=types.SimpleNamespace(
             model="openai/gpt-4o",
+            effort_models=[],
             reasoning_effort="high",
             force_required_tool_choice=False,
             timeout=300,
@@ -64,7 +67,7 @@ async def test_persistent_rate_limit_stops_gracefully(
     monkeypatch.setattr(session_manager, "cleanup", _cleanup)
 
     monkeypatch.setattr(runner, "build_root_task", lambda _scan_config: "task")
-    monkeypatch.setattr(runner, "build_scope_context", lambda _scan_config: "")
+    monkeypatch.setattr(runner, "build_scope_context", lambda _scan_config: {})
     monkeypatch.setattr(runner, "make_model_settings", lambda *_args, **_kwargs: ModelSettings())
     monkeypatch.setattr(runner, "build_airaider_agent", lambda **_kwargs: object())
     monkeypatch.setattr(runner, "make_child_factory", lambda **_kwargs: lambda **_k: object())
@@ -90,5 +93,5 @@ async def test_persistent_rate_limit_stops_gracefully(
     assert len(root_ids) == 1
     assert coordinator.statuses[root_ids[0]] == "stopped"
     # the resume hint must carry the real scan id, not a literal placeholder
-    assert "airaider --resume scan-test" in caplog.text
+    assert "ai-raider --resume scan-test" in caplog.text
     assert "<run_name>" not in caplog.text

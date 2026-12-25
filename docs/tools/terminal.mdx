@@ -40,7 +40,7 @@ sg scan ./src
 
 # Secret detection
 gitleaks detect --source ./
-trufflehog filesystem ./
+trufflehog filesystem --no-update --no-verification ./
 
 # Supply-chain and misconfiguration checks
 trivy fs ./

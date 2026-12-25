@@ -9,6 +9,7 @@ from agents import ModelSettings
 
 import airaider.tools.notes.tools as notes_tools
 import airaider.tools.todo.tools as todo_tools
+from airaider.config.settings import ActionApprovalSettings
 from airaider.core import runner
 from airaider.core.agents import AgentCoordinator
 from airaider.runtime import session_manager
@@ -36,7 +37,7 @@ def _wire_runner(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     monkeypatch.setattr(session_manager, "create_or_reuse", _create_or_reuse)
     monkeypatch.setattr(session_manager, "cleanup", _cleanup)
     monkeypatch.setattr(runner, "build_root_task", lambda _c: "task")
-    monkeypatch.setattr(runner, "build_scope_context", lambda _c: "")
+    monkeypatch.setattr(runner, "build_scope_context", lambda _c: {})
     monkeypatch.setattr(runner, "make_model_settings", lambda *_a, **_k: ModelSettings())
     monkeypatch.setattr(runner, "build_airaider_agent", lambda **_k: object())
     monkeypatch.setattr(runner, "make_child_factory", lambda **_k: lambda **_kk: object())
@@ -45,8 +46,10 @@ def _wire_runner(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
 
 def _settings() -> Any:
     return types.SimpleNamespace(
+        action_approvals=ActionApprovalSettings(),
         llm=types.SimpleNamespace(
             model="openai/gpt-4o",
+            effort_models=[],
             reasoning_effort="high",
             force_required_tool_choice=False,
             timeout=300,

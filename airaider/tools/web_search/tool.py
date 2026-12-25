@@ -12,6 +12,7 @@ import requests
 from agents import RunContextWrapper, function_tool
 
 from airaider.config import load_settings
+from airaider.engagement.run import refuse_page_fetch
 
 
 if TYPE_CHECKING:
@@ -409,5 +410,7 @@ async def web_get_contents(ctx: RunContextWrapper, urls: list[str]) -> str:
         urls: The page URLs to fetch, at most 10 per call. Use complete,
             public URLs (for example the ones returned by ``web_search``).
     """
+    if refusal := refuse_page_fetch(urls):
+        return json.dumps({"success": False, "error": refusal}, ensure_ascii=False)
     result = await asyncio.to_thread(_do_get_contents, urls)
     return json.dumps(result, ensure_ascii=False, default=str)

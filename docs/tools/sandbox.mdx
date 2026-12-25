@@ -86,6 +86,43 @@ AiRaider runs inside a Kali Linux-based Docker container with a comprehensive se
 | ------------------------------------ | --------------------------- |
 | [Playwright](https://playwright.dev) | Headless browser automation |
 
+## Optional: internal network and cloud tools
+
+These tools are not in the default image. Build the larger variant and select it:
+
+```bash
+./containers/build-sandbox.sh --tools
+export AIRAIDER_IMAGE=ai-raider-sandbox:0.1.0-tools
+```
+
+| Area | Tools |
+| ---- | ----- |
+| Internal networks and Active Directory | NetExec, Impacket, Certipy, `bloodhound-ce-python`, `ldapdomaindump`, `enum4linux-ng`, and LDAP, SMB, Kerberos, SNMP, NFS and rsync clients |
+| Cloud accounts and Kubernetes | AWS CLI, Azure CLI, Google Cloud CLI, `kubectl`, Prowler |
+| Source code | Opengrep with its community rules in `/opt/opengrep-rules` |
+
+The variant is made for amd64 and arm64 and adds about 3.4 GB to the default image, of which
+Prowler takes 1.4 GB. Leave out a group with `--build-arg WITH_AD=0`, `WITH_CLOUD=0`,
+`WITH_GCLOUD=0`, `WITH_PROWLER=0` or `WITH_OPENGREP=0`, for example
+`./containers/build-sandbox.sh --tools --build-arg WITH_GCLOUD=0`. The build starts every tool once
+and fails if one does not run; the versions are in `/opt/tools/versions.txt` inside the image.
+
+Python tools and direct downloads have fixed versions and checksums. A few Python packages have no
+ready-made wheel and are built from source; they are named in `containers/Dockerfile.tools`, and the
+tools that build them are locked with checksums in `containers/tools/build.txt`. Any other package
+without a wheel, or a build tool that is not locked, stops the image build. The clients from Kali packages
+have the version Kali offers on the day of the build. To change a version, edit
+`containers/tools/*.in` and run `./containers/tools/update-locks.sh`, or edit
+`containers/Dockerfile.tools`.
+
+Some tools that skills mention are in neither image, among them `hashcat`, `john`, Responder,
+Coercer, `kerbrute`, `helm`, `kube-bench`, `checkov` and `tfsec`. When a tool is missing and an agent
+can neither install nor replace it, the agent is told to record the check as open, with the reason
+"not tested: tool unavailable". The coverage ledger refuses to close a check as clean when its
+evidence uses the usual English or Russian wording for a check that did not run or a tool that is
+missing. It cannot recognize every wording. A check that is closed as "no issue found" without any
+evidence is shown as "no evidence given" and does not count as tested.
+
 <Note>
-  All tools are pre-configured and ready to use. The agent selects the appropriate tool based on the vulnerability being tested.
+  The tools of the default image are pre-configured and ready to use. The agent selects the appropriate tool based on the vulnerability being tested.
 </Note>

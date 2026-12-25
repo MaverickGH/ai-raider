@@ -202,7 +202,11 @@ Confirm with a version/patch check before firing — these are destructive.
 
 ## Tooling
 
-**None of the AD tools below ship in the sandbox by default** (the image is Kali-rolling but installs only web-focused tooling). Install what the task needs — the sandbox has `pipx`, `pip`, `go`, `git`, and Kali's apt repos. AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
+The default sandbox image has none of the AD tools below. The `-tools` image has NetExec, impacket (both `secretsdump.py` and `impacket-secretsdump` names), Certipy, `bloodhound-ce-python`, `ldapdomaindump`, `enum4linux-ng` and the LDAP/SMB/Kerberos clients; it lists their versions in `/opt/tools/versions.txt`.
+
+Check first: `for t in nxc secretsdump.py certipy bloodhound-ce-python ldapsearch smbclient kinit; do command -v "$t" >/dev/null || echo "missing: $t"; done`. Install only what is missing and the task needs — the sandbox has `pipx`, `pip`, `go`, `git`, and Kali's apt repos. If a tool is missing and neither an installation nor another tool covers the check, record that check with `record_coverage` as `needs_follow_up` and the evidence `not tested: tool unavailable (<tool>)`. A check that did not run is not a clean result.
+
+AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
 
 ```
 # Python identity toolkit (impacket = GetUserSPNs/GetNPUsers/secretsdump/ntlmrelayx/getST/addcomputer/rbcd)

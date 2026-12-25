@@ -15,13 +15,16 @@ from typing import TYPE_CHECKING, Any
 
 from airaider.config import load_settings, persist_current
 from airaider.core.agents import AgentCoordinator
-from airaider.core.hooks import BudgetExceededError
+from airaider.core.hooks import UNPRICED_REQUEST_LIMIT, BudgetExceededError
 from airaider.core.runner import run_airaider_scan
+from airaider.engagement.restrictions import POLICY_REFUSAL
+from airaider.interface.budget_check import UnpricedModelError, check_budget_prices
 from airaider.interface.scan_setup import (
     build_targets_info,
     preflight_model_connection,
     prepare_run,
     telemetry_start,
+    unenforced_scope_warning,
 )
 from airaider.interface.tui.backend import TuiBackendServer, TuiController
 from airaider.interface.tui.backend.live_view import TuiLiveView
@@ -93,6 +96,7 @@ class GoTuiRuntime:
             "local_sources": self.args.local_sources or [],
             "workspace_files": getattr(self.args, "workspace_files", None) or [],
             "scope_mode": self.args.scope_mode,
+            "skills": list(getattr(self.args, "skills", None) or []),
             "diff_base": self.args.diff_base,
             "resume_instruction": self.args.user_explicit_instruction or "",
             "workspace_mount": getattr(self.args, "workspace_mount", None) or "",
@@ -112,6 +116,9 @@ class GoTuiRuntime:
             self.controller.notify_changed()
         )
         self.report_state.vulnerability_updated_callback = lambda _report: (
+            self.controller.notify_changed()
+        )
+        self.report_state.vulnerability_deleted_callback = lambda _report: (
             self.controller.notify_changed()
         )
         self.controller.notify_changed()
@@ -189,16 +196,34 @@ class GoTuiRuntime:
             candidate.target = list(self.controller.targets)
             candidate.target_list = []
             build_targets_info(candidate)
+            if warning := unenforced_scope_warning(candidate.targets_info):
+                self.controller.add_message(warning)
+        self._check_budget_prices(candidate)
         try:
             prepare_run(candidate)
         except Exception as exc:
             report_error("scan_preparation_failed", exc)
             raise
+        self._show_notices(candidate)
         telemetry_start(candidate)
 
         vars(self.args).update(vars(candidate))
         self.init_run_state()
         self.start_scan()
+
+    def _check_budget_prices(self, args: argparse.Namespace) -> None:
+        try:
+            notes = check_budget_prices(args)
+        except UnpricedModelError:
+            report_error("budget_not_enforceable")
+            raise
+        for note in notes:
+            self.controller.add_message(note)
+
+    def _show_notices(self, args: argparse.Namespace) -> None:
+        for notice in getattr(args, "notices", None) or []:
+            self.controller.add_message(notice)
+        args.notices = []
 
     async def prepare_and_start(self) -> None:
         """Prepare a directly-launched scan once the TUI is on screen.
@@ -216,8 +241,10 @@ class GoTuiRuntime:
             self.controller.fail_preparation(str(exc))
             return
         try:
+            self._check_budget_prices(self.args)
             persist_current()
             prepare_run(self.args)
+            self._show_notices(self.args)
             telemetry_start(self.args)
         except Exception as exc:
             logger.exception("Go TUI scan preparation failed")
@@ -233,7 +260,7 @@ class GoTuiRuntime:
             self.scan_task = asyncio.create_task(self._run_scan())
 
     async def _run_scan(self) -> None:
-        image = str(load_settings().runtime.image or "airaider-sandbox:latest")
+        image = load_settings().runtime.image
         try:
             await run_airaider_scan(
                 scan_config=self.scan_config,
@@ -245,12 +272,21 @@ class GoTuiRuntime:
                 interactive=True,
                 max_turns=self.args.max_turns,
                 max_budget_usd=self.args.max_budget_usd,
+                budget_policy=getattr(self.args, "budget_policy", "stop"),
+                allow_unpriced=getattr(self.args, "allow_unpriced", False),
                 event_sink=self.capture_event,
                 mcp_status_sink=self.capture_mcp_status,
+                action_approvals=getattr(self.args, "action_approvals", None),
+                approval_event_sink=self.capture_approval,
             )
             await self._sync_agent_state()
             if self.controller.scan_state == "running":
                 self.controller.scan_state = "stopped"
+            if (
+                self.report_state is not None
+                and self.report_state.scan_ended_exit_reason == "testing_window_closed"
+            ):
+                self.controller.add_message("The engagement's testing window has closed", "error")
         except (asyncio.CancelledError, BudgetExceededError):
             report_status = (
                 self.report_state.run_record.get("status")
@@ -275,6 +311,25 @@ class GoTuiRuntime:
         self.live_view.ingest_sdk_event(agent_id, event)
         self.controller.notify_changed()
 
+    def capture_approval(self, event: dict[str, Any]) -> None:
+        """Show what was asked and what was held back in the acting agent's transcript."""
+        category = str(event.get("category", "")).replace("_", " ")
+        decision = event.get("decision")
+        content = ""
+        if event["type"] == "requested":
+            content = f"Waiting for approval: {event['summary']} ({category})"
+        elif event["type"] == "decided" and decision != "allowed":
+            content = {
+                "approved": "Approved by you",
+                "denied": "Denied by you",
+                "refused": f"{POLICY_REFUSAL}: {event['reason']}",
+                "timed_out": "Blocked: nobody answered in time",
+                "blocked": f"Blocked automatically ({category}): {event['reason']}",
+            }.get(str(decision), "")
+        if content:
+            self.live_view.record_approval(str(event["agent_id"]), content)
+        self.controller.notify_changed()
+
     def capture_mcp_status(self, roster: list[dict[str, Any]]) -> None:
         """Receive the engine's MCP connection roster and hand it to the controller.
 
@@ -284,8 +339,34 @@ class GoTuiRuntime:
         safe. The controller renders it as the sidebar MCP connections panel."""
         self.controller.set_mcp_connections(roster)
 
+    def _with_provider_pause(
+        self, statuses: dict[str, Any], errors: dict[str, str]
+    ) -> dict[str, str]:
+        """Label agents the budget limit did not park, so the UI names the real cause."""
+        if self.coordinator.pause_reason is None:
+            if (
+                self.report_state is None
+                or getattr(self.args, "max_budget_usd", None) is None
+                or getattr(self.args, "allow_unpriced", False)
+            ):
+                return errors
+            unpriced = self.report_state.unpriced_llm_requests()
+            if unpriced < UNPRICED_REQUEST_LIMIT:
+                return errors
+            message = (
+                f"{unpriced} LLM calls came back without a cost, so the budget cannot be "
+                "enforced. Send a message to go on without counting them"
+            )
+            return {**errors, **{a: message for a, s in statuses.items() if s == "budget_paused"}}
+        detail = self.coordinator.pause_detail
+        message = "LLM provider account is out of quota or credits" + (
+            f": {detail[:300]}" if detail else ""
+        )
+        return {**errors, **{a: message for a, s in statuses.items() if s == "budget_paused"}}
+
     async def _sync_agent_state(self) -> bool:
         parent_of, statuses, names, errors = await self.coordinator.graph_snapshot()
+        errors = self._with_provider_pause(statuses, errors)
         changed = False
         for agent_id, status in statuses.items():
             error = errors.get(agent_id)

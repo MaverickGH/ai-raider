@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 import pytest
@@ -43,6 +44,31 @@ def test_a_declared_destination_is_taken_relative_to_the_workspace(
 def test_a_missing_file_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="not an existing file"):
         resolve_workspace_files([str(tmp_path / "nope.txt")])
+
+
+@pytest.mark.parametrize("tree", ["/proc", "/sys", "/dev"])
+def test_virtual_file_systems_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tree: str
+) -> None:
+    """/proc/self/environ holds the model key and looks like a regular file."""
+    with pytest.raises(ValueError, match="virtual file system"):
+        resolve_workspace_files([f"{tree}/self/environ:env.txt"])
+
+    fake = tmp_path / "proc"
+    fake.mkdir()
+    (fake / "environ").write_text("LLM_API_KEY=sk", encoding="utf-8")
+    link = tmp_path / "words.txt"
+    link.symlink_to(fake / "environ")
+    monkeypatch.setattr("airaider.interface.utils._VIRTUAL_TREES", (fake.resolve(),))
+    with pytest.raises(ValueError, match="virtual file system"):
+        resolve_workspace_files([str(link)])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_named_pipe_is_rejected(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(ValueError, match="not an existing file"):
+        resolve_workspace_files([str(tmp_path / "pipe")])
 
 
 def test_a_directory_is_rejected(tmp_path: Path) -> None:

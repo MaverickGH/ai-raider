@@ -5,11 +5,26 @@ from __future__ import annotations
 import sys
 from typing import Any
 
+from airaider.core.paths import run_record_path, runs_base_dir
 from airaider.interface.terminal_text import has_terminal_control, sanitize_terminal_text
 
 
-_ROOT_COMMANDS = ("auth", "view", "completions", "completion")
+_ROOT_COMMANDS = (
+    "auth",
+    "auth-check",
+    "view",
+    "findings",
+    "compare",
+    "retest",
+    "audit",
+    "report",
+    "completions",
+    "completion",
+)
 _AUTH_SUBCOMMANDS = ("login", "status", "logout")
+_FINDINGS_SUBCOMMANDS = ("list", "triage")
+_AUDIT_SUBCOMMANDS = ("verify", "export")
+_REPORT_SUBCOMMANDS = ("sign", "verify", "render")
 
 
 def run_completions(argv: list[str]) -> int:
@@ -46,10 +61,32 @@ def completion_candidates(words: list[str]) -> list[str]:
         candidates = _matching(_ROOT_COMMANDS, current)
     elif prior[0] == "auth" and len(prior) == 1:
         candidates = _matching(_AUTH_SUBCOMMANDS, current)
+    elif prior[0] == "findings" and len(prior) == 1:
+        candidates = _matching(_FINDINGS_SUBCOMMANDS, current)
+    elif prior[0] == "audit" and len(prior) == 1:
+        candidates = _matching(_AUDIT_SUBCOMMANDS, current)
+    elif prior[0] == "report" and len(prior) == 1:
+        candidates = _matching(_REPORT_SUBCOMMANDS, current)
+    elif (
+        (prior[0] == "audit" and len(prior) == 2)
+        or (prior[0] == "report" and len(prior) == 2 and prior[1] in _REPORT_SUBCOMMANDS)
+        or (prior[0] == "retest" and len(prior) == 1)
+        or (prior[0] == "compare" and len(prior) < 3)
+    ):
+        candidates = _matching(_run_names(), current)
     else:
         candidates = []
     # The line-oriented shell protocol cannot represent these names safely.
     return [candidate for candidate in candidates if not has_terminal_control(candidate)]
+
+
+def _run_names() -> list[str]:
+    try:
+        return [
+            child.name for child in runs_base_dir().iterdir() if run_record_path(child).is_file()
+        ]
+    except OSError:
+        return []
 
 
 def _split_cursor(words: list[str]) -> tuple[list[str], str]:
@@ -63,13 +100,13 @@ def _matching(candidates: Any, prefix: str) -> list[str]:
 
 
 def _zsh_script() -> str:
-    return r"""#compdef airaider
+    return r"""#compdef ai-raider
 _airaider() {
   local -a candidates
   candidates=("${(@f)$($words[1] completions --candidates "${words[@]:2}")}")
-  _describe 'airaider' candidates
+  _describe 'ai-raider' candidates
 }
-compdef _airaider airaider
+compdef _airaider ai-raider
 """
 
 
@@ -90,7 +127,7 @@ def _bash_script() -> str:
     fi
   done
 }
-complete -F _airaider_completion airaider
+complete -F _airaider_completion ai-raider
 """
 
 
@@ -100,5 +137,5 @@ def _fish_script() -> str:
   set -e words[1]
   command ai-raider completions --candidates $words (commandline -ct)
 end
-complete -c airaider -f -a '(__airaider_candidates)'
+complete -c ai-raider -f -a '(__airaider_candidates)'
 """

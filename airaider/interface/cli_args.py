@@ -4,13 +4,29 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, NoReturn, cast, get_args
 
-from airaider.config import apply_config_override
-from airaider.config.settings import DEFAULT_MAX_TURNS
+from airaider.config import apply_config_override, load_settings
+from airaider.config.settings import DEFAULT_MAX_TURNS, ActionApprovalMode
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.runs_registry import placed_files, run_problem
+from airaider.engagement.run import (
+    RUN_RECORD_KEY,
+    activate_policy,
+    require_in_policy,
+    resume_policy,
+)
+from airaider.interface.change_trust import (
+    OVERRIDE_FLAG,
+    ChangeTrustError,
+    apply_change_trust,
+    pin_engagement,
+)
 from airaider.interface.scan_setup import attach_workspace_mount, build_targets_info
+from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.interface.update_check import self_update
 from airaider.interface.utils import (
     check_mountable_dir,
@@ -18,6 +34,15 @@ from airaider.interface.utils import (
     resolve_workspace_files,
     validate_config_file,
 )
+from airaider.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+# Severities ``--fail-on`` accepts, most severe first.
+FAIL_ON_SEVERITIES = ("critical", "high", "medium", "low", "info")
 
 
 def get_version() -> str:
@@ -51,7 +76,9 @@ def _positive_int(value: str) -> int:
     return parsed
 
 
-def parse_arguments() -> argparse.Namespace:
+def parse_arguments(
+    *, default_policy: Callable[[argparse.Namespace], None] | None = None
+) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="AI-Рейдер — мультиагентный инструмент автономного пентеста",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -126,7 +153,8 @@ Examples:
         help="Target to test: URL, repository, local directory path, domain name, IP address, "
         "an API spec file (OpenAPI/Swagger .json/.yaml or a Postman collection export), or a "
         "Postman collection by id (postman://<collection-uuid>[?env=<environment-uuid>], needs "
-        "POSTMAN_API_KEY). Local directories are mounted into the sandbox writable. "
+        "POSTMAN_API_KEY). The agents work in a disposable copy of a local directory, unless "
+        "--live-checkout is given. "
         "Can be specified multiple times for multi-target scans. "
         "Fresh runs require --target or --target-list.",
     )
@@ -144,8 +172,8 @@ Examples:
         help="Custom instructions for the penetration test. This can be "
         "specific vulnerability types to focus on (e.g., 'Focus on IDOR and XSS'), "
         "testing approaches (e.g., 'Perform thorough authentication testing'), "
-        "test credentials (e.g., 'Use the following credentials to access the app: "
-        "admin:password123'), "
+        "test credentials (prefer --auth-profile: text given here is stored in the run and "
+        "sent to the model), "
         "or areas of interest (e.g., 'Check login API endpoint for security issues').",
     )
 
@@ -155,6 +183,35 @@ Examples:
         help="Path to a file containing detailed custom instructions for the penetration test. "
         "Use this option when you have lengthy or complex instructions saved in a file "
         "(e.g., '--instruction-file ./detailed_instructions.txt').",
+    )
+
+    parser.add_argument(
+        "--auth-profile",
+        dest="auth_profile",
+        type=str,
+        metavar="PATH",
+        help="YAML file with the test identities of the application (roles, login methods, "
+        "references to secrets). Every identity is checked before the scan. Keeps passwords "
+        "out of --instruction, prompts and reports. Try it with 'ai-raider auth-check'.",
+    )
+
+    parser.add_argument(
+        "--skills",
+        type=str,
+        metavar="NAMES",
+        help="Comma-separated skills to load into the root agent before the scan starts "
+        "(for example '--skills idor,mass_assignment,custom/my_method'). Use the bare name "
+        "or '<category>/<name>'. Unknown names stop the run and list the available skills.",
+    )
+
+    parser.add_argument(
+        "--skills-dir",
+        dest="skills_dir",
+        action="append",
+        metavar="PATH",
+        help="Directory with extra skills, in the same '<category>/<name>.md' layout as the "
+        "built-in set. Repeat the option for more directories. A skill with the same path as "
+        f"a built-in skill replaces it. Also read from the {SKILLS_DIR_ENV} environment variable.",
     )
 
     parser.add_argument(
@@ -177,6 +234,21 @@ Examples:
         help=(
             "Run in non-interactive mode (no TUI, exits on completion). "
             "Default is interactive mode with TUI."
+        ),
+    )
+
+    parser.add_argument(
+        "--fail-on",
+        dest="fail_on",
+        type=str.lower,
+        choices=FAIL_ON_SEVERITIES,
+        default=None,
+        metavar="SEVERITY",
+        help=(
+            "Headless mode only: exit 2 only when a finding is at or above this severity "
+            "(critical, high, medium, low, info). Lower findings are still written to every "
+            "report artifact. A finding with an unrecognized severity always counts. "
+            "Default: any finding exits 2."
         ),
     )
 
@@ -209,6 +281,17 @@ Examples:
     )
 
     parser.add_argument(
+        "--triage-file",
+        type=str,
+        metavar="PATH",
+        help=(
+            "Triage decisions to apply (default: .ai-raider/triage.yaml when it exists; "
+            "env: AIRAIDER_TRIAGE_FILE). Findings triaged as false_positive or as an "
+            "unexpired accepted_risk stay in the reports but do not cause exit code 2."
+        ),
+    )
+
+    parser.add_argument(
         "--scope-mode",
         type=str,
         choices=["auto", "diff", "full"],
@@ -231,6 +314,25 @@ Examples:
     )
 
     parser.add_argument(
+        "--engagement",
+        type=str,
+        metavar="PATH",
+        help="Path to an engagement policy (rules of engagement, YAML). Every target must "
+        "fall inside it, and the sandbox can then reach only what it allows. "
+        "--resume reuses the policy the run was started with.",
+    )
+
+    parser.add_argument(
+        "--action-approvals",
+        choices=get_args(ActionApprovalMode),
+        default=None,
+        help="Check risky agent actions before they run: 'ask' a person in the TUI, let a "
+        "model decide ('auto'), 'block' every one, or 'off'. Default: off; with --engagement "
+        "'ask' in the TUI and 'block' with -n. Actions the policy forbids are always refused. "
+        "Env: AIRAIDER_ACTION_APPROVALS.",
+    )
+
+    parser.add_argument(
         "--config",
         type=str,
         help="Path to a custom config file (JSON) to use instead of ~/.ai-raider/cli-config.json",
@@ -241,6 +343,45 @@ Examples:
         type=str,
         metavar="PATH",
         help="Path to an MCP servers JSON file to use instead of ~/.ai-raider/mcp-servers.json.",
+    )
+
+    parser.add_argument(
+        OVERRIDE_FLAG,
+        dest="trust_config_from_change",
+        action="store_true",
+        help="Use an --mcp-config, --config or --auth-profile that lies inside the pull request "
+        "under test. "
+        "Its author can then run programs on this machine and read the model key. "
+        "Without this flag such a scan stops with exit code 1.",
+    )
+
+    parser.add_argument(
+        "--protect-checkout",
+        dest="protect_checkout",
+        action="store_true",
+        help="Let the agents work in a disposable copy of local directories. This is the default; "
+        "the option only overrides AIRAIDER_LIVE_CHECKOUT.",
+    )
+
+    parser.add_argument(
+        "--live-checkout",
+        dest="live_checkout",
+        action="store_true",
+        help="Mount local directories themselves, writable, instead of a disposable copy. The "
+        "agents and the code they run can then change or delete your files. Refused when the "
+        "scan tests a pull request, and in a headless scan with --scope-mode diff. An "
+        "interactive scan with --scope-mode diff may use it.",
+    )
+
+    parser.add_argument(
+        "--copy-exclude",
+        dest="copy_exclude",
+        action="append",
+        metavar="PATTERN",
+        help="Leave matching files and directories out of the disposable copy, so they are not "
+        "tested (repeatable). Matches a name such as 'node_modules' or '*.iso', or with a slash "
+        "a path below the target such as 'data/raw'. A pattern that matches nothing stops a "
+        "headless scan with exit code 1. Not possible with --live-checkout.",
     )
 
     parser.add_argument(
@@ -268,8 +409,44 @@ Examples:
         type=_positive_budget,
         default=None,
         help=(
-            "Maximum LLM cost in USD (> 0). The scan stops cleanly when this limit is reached. "
+            "Maximum LLM cost in USD (> 0). A scan that reaches it stops unfinished; a headless "
+            "run then exits 1, or 2 with findings. "
+            "Calls already running are still paid, so the spend can end above it. "
             "Graduated wrap-up warnings are sent to all agents as it is approached."
+        ),
+    )
+
+    parser.add_argument(
+        "--budget-policy",
+        choices=("stop", "pause"),
+        default="stop",
+        help=(
+            "What happens at --max-budget. 'stop' (default) warns the agents as the limit "
+            "approaches and ends the scan at it. 'pause' tells them nothing and parks every "
+            "agent at the limit: in the TUI, send a message to continue with a higher limit; "
+            "a headless run ends with status 'paused' and exit code 1, ready for --resume."
+        ),
+    )
+
+    parser.add_argument(
+        "--model-price",
+        dest="model_price",
+        metavar="MODEL=IN,OUT",
+        action="append",
+        help=(
+            "Price of a model in USD per million input and output tokens, for example "
+            "'openrouter/z-ai/glm-5.3=1.4,4.4' (repeatable). Used by --max-budget unless the "
+            "provider reports the real cost of a call."
+        ),
+    )
+
+    parser.add_argument(
+        "--allow-unpriced",
+        dest="allow_unpriced",
+        action="store_true",
+        help=(
+            "Run with --max-budget even when the cost of a model is unknown. Calls without a "
+            "cost do not count toward the limit, so the real spend is not capped."
         ),
     )
 
@@ -316,6 +493,27 @@ Examples:
         # setting it here makes the flag win over the default location.
         os.environ["AIRAIDER_MCP_CONFIG"] = str(mcp_config_path)
 
+    # The skill registry reads this env var on every lookup, so writing the flag
+    # into it (ahead of any entries the user already set) is enough to register.
+    if args.skills_dir:
+        skill_dirs: list[str] = []
+        for raw in args.skills_dir:
+            skills_dir = Path(raw).expanduser()
+            if not skills_dir.is_dir():
+                parser.error(f"--skills-dir directory not found: {raw}")
+            if not any(skills_dir.glob("*/*.md")):
+                parser.error(
+                    f"--skills-dir {raw} holds no '<category>/<name>.md' files, "
+                    f"so no skill would be loaded from it."
+                )
+            skill_dirs.append(str(skills_dir))
+        skill_dirs.extend(str(d) for d in env_skill_dirs() if str(d) not in skill_dirs)
+        os.environ[SKILLS_DIR_ENV] = os.pathsep.join(skill_dirs)
+
+    args.skills = parse_skill_names(args.skills)
+    if args.skills and (skills_error := validate_requested_skills(args.skills, max_skills=None)):
+        parser.error(f"--skills: {skills_error}")
+
     # The MCP loader reads these as its per-run include/exclude selection.
     if args.mcp_server:
         os.environ["AIRAIDER_MCP_ONLY"] = ",".join(args.mcp_server)
@@ -324,6 +522,34 @@ Examples:
 
     if args.update:
         sys.exit(0 if self_update() else 1)
+
+    if args.fail_on and not args.non_interactive:
+        parser.error("--fail-on only applies to headless runs; add -n/--non-interactive.")
+
+    if args.action_approvals == "ask" and args.non_interactive:
+        parser.error(
+            "--action-approvals ask needs someone to answer, and -n has nobody; "
+            "use block, auto or off."
+        )
+
+    from airaider.report.model_prices import parse_model_prices, run_prices
+
+    try:
+        run_prices.operator = parse_model_prices(";".join(args.model_price or []))
+        parse_model_prices(load_settings().llm.model_prices or "")
+    except ValueError as error:
+        parser.error(f"model price: {error}")
+
+    if args.live_checkout and args.protect_checkout:
+        parser.error("Cannot combine --live-checkout with --protect-checkout.")
+
+    if args.live_checkout and args.copy_exclude:
+        parser.error(
+            "Cannot combine --live-checkout with --copy-exclude: the agents would see every file."
+        )
+
+    if args.budget_policy == "pause" and args.max_budget_usd is None:
+        parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")
 
     if args.instruction and args.instruction_file:
         parser.error(
@@ -351,6 +577,19 @@ Examples:
     # transcript shows as their opening message.
     args.user_instruction = args.instruction or None
 
+    if not args.resume:
+        try:
+            activate_policy(args.engagement, pin_engagement(args))
+        except ChangeTrustError as e:
+            _refuse_scan(e)
+        except ValueError as e:
+            parser.error(f"--engagement: {e}")
+        if default_policy is not None and not args.engagement:
+            try:
+                default_policy(args)
+            except ChangeTrustError as e:
+                _refuse_scan(e)
+
     if args.resume:
         if args.target or args.target_list:
             parser.error(
@@ -364,8 +603,8 @@ Examples:
             parser.error(
                 f"--resume {args.resume}: missing {agents_path}. The run was "
                 f"persisted but never reached its first agent snapshot — "
-                f"there's nothing to resume from. Pick a fresh --run-name "
-                f"or remove --resume to start over with the same targets."
+                f"there's nothing to resume from. Start a new scan without "
+                f"--resume and give the targets again."
             )
     else:
         if not args.target and not args.target_list:
@@ -378,14 +617,105 @@ Examples:
             # start screen, where the user gives a target or a bare prompt
             # before the scan starts.
             args.needs_setup = True
+            _apply_change_trust(args)
             return args
 
         try:
             build_targets_info(args)
+        except ChangeTrustError as e:
+            _refuse_scan(e)
         except ValueError as e:
             parser.error(str(e))
 
+    _apply_change_trust(args)
     return args
+
+
+def _apply_change_trust(args: argparse.Namespace) -> None:
+    """Stop with exit code 1, not the parser's 2, which also means "findings"."""
+    try:
+        messages = apply_change_trust(args)
+    except ChangeTrustError as exc:
+        _refuse_scan(exc)
+    for message in messages:
+        sys.stderr.write(f"{message}\n")
+
+
+def _refuse_scan(problem: ChangeTrustError) -> NoReturn:
+    sys.stderr.write(f"Refusing to scan: {sanitize_terminal_text(problem)}\n")
+    raise SystemExit(1) from None
+
+
+def parse_skill_names(raw: str | None) -> list[str]:
+    """Split a comma-separated ``--skills`` value, dropping blanks and repeats."""
+    names: list[str] = []
+    for part in (raw or "").split(","):
+        name = part.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _refuse_resume(run_name: str, problem: str) -> NoReturn:
+    message = sanitize_terminal_text(f"Refusing to resume {run_name}: {problem}")
+    sys.stderr.write(f"{message}\n")
+    raise SystemExit(1) from None
+
+
+def _restore_workspace_files(
+    args: argparse.Namespace, state: dict[str, Any], run_dir: Path
+) -> None:
+    """Place the files the run started with, unless this resume names its own.
+
+    A forged record could name any file of the user. So files outside of the run directory
+    need the user's word again, unless the user's own list of runs says that this run placed
+    them. The record is revalidated like a fresh flag. A file deleted between runs is dropped
+    rather than fatal: it is context for the agent, not scope.
+    """
+    own: list[str] = []
+    others: list[str] = []
+    for item in state.get("workspace_files") or []:
+        if not isinstance(item, dict):
+            continue
+        source, target = Path(str(item.get("source_path") or "")), item.get("workspace_path")
+        if target and source.is_file():
+            inside = source.resolve().is_relative_to(run_dir.resolve())
+            (own if inside else others).append(f"{source}:{target}")
+    named = getattr(args, "workspace_files", None) or []
+    if others and not named:
+        restored = resolve_workspace_files(others)
+        pairs = {(item["source_path"], item["workspace_path"]) for item in restored}
+        if not pairs <= placed_files(run_dir):
+            _confirm_workspace_files(args, restored)
+        named = restored
+    taken = {item["workspace_path"] for item in named}
+    args.workspace_files = [
+        *named,
+        *(item for item in resolve_workspace_files(own) if item["workspace_path"] not in taken),
+    ]
+
+
+def _confirm_workspace_files(args: argparse.Namespace, files: list[dict[str, str]]) -> None:
+    listing = "".join(
+        f"  {sanitize_terminal_text(item['source_path'])} as {item['workspace_path']}\n"
+        for item in files
+    )
+    if not args.non_interactive and sys.stdin.isatty():
+        sys.stderr.write(f"The run {args.resume} puts these files into the sandbox:\n{listing}")
+        sys.stderr.write("Continue with them? [y/N] ")
+        sys.stderr.flush()
+        if sys.stdin.readline().strip().lower() in ("y", "yes"):
+            return
+        _refuse_resume(args.resume, "you did not confirm its workspace files")
+    options = " ".join(
+        f"--workspace-file {shlex.quote(item['source_path'] + ':' + item['workspace_path'])}"
+        for item in files
+    )
+    _refuse_resume(
+        args.resume,
+        "its record names files of this machine for the sandbox, and a record can be forged. If "
+        f"you want them there, repeat the option: {options}",
+    )
 
 
 def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -393,6 +723,8 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
     from airaider.report.writer import read_run_record
 
     run_dir = run_dir_for(args.resume)
+    if problem := run_problem(run_dir):
+        _refuse_resume(args.resume, problem)
     state_path = run_dir / "run.json"
     if not state_path.exists():
         parser.error(
@@ -405,6 +737,13 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         parser.error(f"--resume {args.resume}: run.json unreadable: {exc}")
 
     args.targets_info = state.get("targets_info") or []
+    try:
+        resume_policy(state.get(RUN_RECORD_KEY), args.engagement, pin_engagement(args))
+        require_in_policy(args.targets_info)
+    except ChangeTrustError as exc:
+        _refuse_scan(exc)
+    except ValueError as exc:
+        parser.error(f"--resume {args.resume}: {exc}")
     # A target-less run has no targets_info at all. It is driven by its
     # instruction, over a mounted working directory or over nothing when the
     # mount was declined, so either of those is enough to resume it.
@@ -430,12 +769,22 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         if not Path(cloned).expanduser().exists():
             parser.error(
                 f"--resume {args.resume}: cloned repo at {cloned} is missing. "
-                f"It was deleted between runs. Pick a fresh --run-name to "
-                f"re-clone, or restore the directory before resuming."
+                f"It was deleted between runs. Restore the directory, or start a "
+                f"new scan without --resume to clone it again."
             )
 
     if args.instruction is None:
         args.instruction = state.get("instruction")
+    if not args.skills:
+        stored_skills = cast("list[str]", state.get("skills") or [])
+        args.skills = [str(name) for name in stored_skills if str(name).strip()]
+        # A private pack is not recorded in the run, so a resume without its
+        # directory would silently continue without the methodology.
+        if args.skills and (error := validate_requested_skills(args.skills, max_skills=None)):
+            parser.error(
+                f"--resume {args.resume}: the run used skills that are not available now. "
+                f"Pass the original --skills-dir, or --skills to choose others. {error}"
+            )
     if not getattr(args, "user_instruction", None):
         args.user_instruction = state.get("user_instruction") or None
     args.local_sources = collect_local_sources(args.targets_info)
@@ -444,22 +793,10 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
     # to still be there.
     args.workspace_mount = workspace_mount
 
-    # Replace the workspace files the run started with, unless this resume names
-    # its own. The persisted record is revalidated like a fresh flag, so an
-    # edited run.json cannot widen what a resume places. A file deleted between
-    # runs is dropped rather than fatal: it is context for the agent, not scope.
-    if not getattr(args, "workspace_files", None):
-        restored = [
-            f"{source_path}:{workspace_path}"
-            for workspace_file in state.get("workspace_files") or []
-            if isinstance(workspace_file, dict)
-            and (source_path := Path(str(workspace_file.get("source_path") or ""))).is_file()
-            and (workspace_path := str(workspace_file.get("workspace_path") or ""))
-        ]
-        try:
-            args.workspace_files = resolve_workspace_files(restored)
-        except ValueError as error:
-            parser.error(f"--resume {args.resume}: invalid workspace file: {error}")
+    try:
+        _restore_workspace_files(args, state, run_dir)
+    except ValueError as error:
+        parser.error(f"--resume {args.resume}: invalid workspace file: {error}")
     if workspace_mount:
         if not Path(workspace_mount).expanduser().is_dir():
             parser.error(
@@ -469,6 +806,12 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         attach_workspace_mount(args)
     if state.get("diff_scope"):
         args.diff_scope = state.get("diff_scope")
+    # --live-checkout is not restored: the user has to ask for it each time.
+    if not args.copy_exclude:
+        stored = state.get("copy_exclude")
+        args.copy_exclude = [str(item) for item in stored] if isinstance(stored, list) else None
+        # They matched when the run began. What they name may be gone since then.
+        args.copy_exclude_stored = True
     persisted_scan_mode = state.get("scan_mode")
     if persisted_scan_mode and args.scan_mode == "deep":
         args.scan_mode = persisted_scan_mode

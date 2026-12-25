@@ -44,6 +44,7 @@ def test_scan_ended_reports_resumed_usage_delta(
     initial.run_record["end_time"] = initial.end_time
     initial.save_run_data()
 
+    process_started = datetime.now(UTC)
     resumed = ReportState(run_name="resumed")
     resumed.hydrate_from_run_dir()
     resumed.record_sdk_usage(
@@ -56,13 +57,16 @@ def test_scan_ended_reports_resumed_usage_delta(
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(telemetry, "_send", lambda _event, props: _capture(sent, props))
     telemetry.end(resumed)
+    elapsed = (datetime.now(UTC) - process_started).total_seconds()
 
     assert sent[0]["llm_requests"] == 3
     assert sent[0]["llm_input_tokens"] == 300
     assert sent[0]["llm_output_tokens"] == 50
     assert sent[0]["llm_tokens"] == 350
     assert sent[0]["llm_cost"] == pytest.approx(0.75)
-    assert 0 <= sent[0]["duration_seconds"] <= 2
+    # This process only, not the hour since the first run. Compared with the time
+    # that really passed, because a busy machine can take seconds over this.
+    assert 0 <= sent[0]["duration_seconds"] <= round(elapsed)
 
 
 @pytest.mark.parametrize("telemetry", [posthog, scarf])

@@ -6,6 +6,7 @@ export interface IssueSeveritySummaryFindings {
   total: number;
   critical: number;
   high: number;
+  unknown?: number;
   medium: number;
   low: number;
 }
@@ -22,6 +23,7 @@ interface IssueSeveritySummaryProps {
 const SEVERITIES = [
   { key: "critical", label: "critical", dotClass: "bg-red-500", textClass: "text-red-500" },
   { key: "high", label: "high", dotClass: "bg-orange-500", textClass: "text-orange-500" },
+  { key: "unknown", label: "unknown", dotClass: "bg-purple-500", textClass: "text-purple-400" },
   { key: "medium", label: "medium", dotClass: "bg-yellow-500", textClass: "text-yellow-500" },
   { key: "low", label: "low", dotClass: "bg-blue-500", textClass: "text-blue-500" },
 ] as const;
@@ -43,7 +45,7 @@ export function IssueSeveritySummary({
         </div>
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           {SEVERITIES.map(({ key, label, dotClass, textClass }) => {
-            const count = findings[key];
+            const count = findings[key] ?? 0;
             if (count <= 0) return null;
 
             return (
@@ -60,7 +62,7 @@ export function IssueSeveritySummary({
 
       <div className="h-1.5 rounded-full bg-[#222] overflow-hidden flex">
         {SEVERITIES.map(({ key, dotClass }) => {
-          const count = findings[key];
+          const count = findings[key] ?? 0;
           if (count <= 0) return null;
 
           return (

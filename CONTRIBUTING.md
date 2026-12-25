@@ -17,7 +17,7 @@ Thank you for your interest in contributing to AiRaider! This guide will help yo
 1. **Clone the repository**
    ```bash
    git clone https://github.com/MaverickGH/ai-raider.git
-   cd airaider
+   cd ai-raider
    ```
 
 2. **Install development dependencies**
@@ -37,7 +37,7 @@ Thank you for your interest in contributing to AiRaider! This guide will help yo
 
 4. **Run AiRaider in development mode**
    ```bash
-   uv run airaider --target https://example.com
+   uv run ai-raider --target https://example.com
    ```
 
 ## 📚 Contributing Skills
@@ -102,7 +102,7 @@ We welcome feature ideas! Please:
 
 ## 🖥️ Local viewer SPA
 
-`airaider view` serves a prebuilt web UI whose source lives in
+`ai-raider view` serves a prebuilt web UI whose source lives in
 `airaider/interface/viewer/frontend/` (a Vite + React project) and whose built output is
 committed to `airaider/interface/viewer/static/` and shipped in the package. End users never
 run a JS build. If you change anything under `airaider/interface/viewer/frontend/`, rebuild
@@ -132,16 +132,14 @@ releases.
 
 ## 🤝 Community
 
-- **Discord**: [Join our community](https://discord.gg/airaider-ai)
 - **Issues**: [GitHub Issues](https://github.com/MaverickGH/ai-raider/issues)
 
 ## ✨ Recognition
 
 We value all contributions! Contributors will be:
 - Listed in release notes
-- Thanked in our Discord
 - Added to contributors list (coming soon)
 
 ---
 
-**Questions?** Reach out on [Discord](https://discord.gg/airaider-ai) or create an issue. We're here to help!
+**Questions?** Create an [issue](https://github.com/MaverickGH/ai-raider/issues). We're here to help!

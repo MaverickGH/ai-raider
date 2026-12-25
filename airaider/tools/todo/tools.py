@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
-import tempfile
 import threading
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
+
+from airaider.authn.redaction import redact_file_text
+from airaider.core.run_files import read_text, write_text
+from airaider.report.masking import mask_shared
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
@@ -46,7 +52,7 @@ def hydrate_todos_from_disk(state_dir: Path) -> None:
         if not _todos_path.exists():
             return
         try:
-            data = json.loads(_todos_path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(_todos_path))
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "todos.json at %s is unreadable; starting with empty todos",
@@ -81,21 +87,7 @@ def _persist() -> None:
         return
     try:
         payload = json.dumps(_todos_storage, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            _todos_io_lock,
-            tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=str(path.parent),
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp,
-        ):
-            tmp.write(payload)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        write_text(path, redact_file_text(path.name, payload))
     except Exception:
         logger.exception("todos persist to %s failed", path)
 
@@ -236,6 +228,7 @@ def _apply_single_update(
     priority: str | None = None,
     status: str | None = None,
 ) -> dict[str, Any] | None:
+    title, description = mask_shared([title, description])
     if todo_id not in agent_todos:
         return {"todo_id": todo_id, "error": f"Todo with ID '{todo_id}' not found"}
     todo = agent_todos[todo_id]
@@ -305,7 +298,7 @@ async def create_todo(ctx: RunContextWrapper, todos: str) -> str:
     """
     agent_id = _agent_id_from(ctx)
     try:
-        tasks = _normalize_bulk_todos(todos)
+        tasks = mask_shared(_normalize_bulk_todos(todos))
         if not tasks:
             return json.dumps(
                 {"success": False, "error": "Provide a non-empty 'todos' list to create"},

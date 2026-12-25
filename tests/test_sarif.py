@@ -159,6 +159,52 @@ def test_write_sarif_builds_fixes_from_code_location_fix_pairs(tmp_path: Path) -
     assert replacement["insertedContent"]["text"] == 'query = "SELECT * FROM u WHERE id=%s"'
 
 
+def test_write_sarif_preserves_leading_indentation_in_fix_replacement(tmp_path: Path) -> None:
+    # fix_after replaces whole lines verbatim; stripping the first line's
+    # indentation would break Python/YAML once the fix is applied.
+    fix_after = '    query = "SELECT * FROM u WHERE id=%s"\n    return db.execute(query, (uid,))'
+    write_sarif(
+        tmp_path,
+        [
+            _finding(
+                code_locations=[
+                    {
+                        "file": "app.py",
+                        "start_line": 4,
+                        "end_line": 5,
+                        "fix_before": '    query = "SELECT * FROM u WHERE id=" + uid\n    return 1',
+                        "fix_after": fix_after,
+                    }
+                ],
+            )
+        ],
+    )
+    result = _read(tmp_path)["runs"][0]["results"][0]
+    replacement = result["fixes"][0]["artifactChanges"][0]["replacements"][0]
+    assert replacement["insertedContent"]["text"] == fix_after
+
+
+def test_write_sarif_rejects_whitespace_only_fix_pairs(tmp_path: Path) -> None:
+    blank = "   \n  "
+    for before, after in ((blank, "    x = 1"), ("    x = 0", blank)):
+        write_sarif(
+            tmp_path,
+            [
+                _finding(
+                    code_locations=[
+                        {
+                            "file": "app.py",
+                            "start_line": 4,
+                            "fix_before": before,
+                            "fix_after": after,
+                        }
+                    ],
+                )
+            ],
+        )
+        assert "fixes" not in _read(tmp_path)["runs"][0]["results"][0]
+
+
 def test_write_sarif_omits_fixes_without_fix_pairs(tmp_path: Path) -> None:
     write_sarif(tmp_path, [_finding()])
     assert "fixes" not in _read(tmp_path)["runs"][0]["results"][0]
@@ -287,11 +333,12 @@ def test_coverage_outcomes_map_to_their_sarif_kinds(tmp_path: Path) -> None:
             _coverage_entry(outcome="ruled_out", risk_area="XSS"),
             _coverage_entry(outcome="not_applicable", risk_area="XXE"),
             _coverage_entry(outcome="needs_follow_up", risk_area="SSRF"),
+            _coverage_entry(outcome="no_issue_found", risk_area="CSRF", evidence=""),
         ),
     )
     kinds = [result["kind"] for result in _read(tmp_path)["runs"][0]["results"]]
 
-    assert kinds == ["pass", "notApplicable", "open"]
+    assert kinds == ["pass", "notApplicable", "open", "open"]
 
 
 def test_reported_coverage_is_not_duplicated_as_a_pass(tmp_path: Path) -> None:

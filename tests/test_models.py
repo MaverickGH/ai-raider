@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 import litellm
 import pytest
 from agents.extensions.models.litellm_model import LitellmModel
 from agents.model_settings import ModelSettings
 from agents.models import _openai_shared
+from agents.models.chatcmpl_converter import Converter
 from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from agents.models.openai_responses import OpenAIResponsesModel
+from litellm.types.utils import LlmProviders
+from litellm.utils import ProviderConfigManager
 
 from airaider.config.models import (
     RECOMMENDED_MODEL_NAMES,
@@ -177,6 +183,44 @@ def test_routes_through_litellm_matches_the_provider(
     assert isinstance(model, LitellmModel) is litellm
 
 
+@pytest.mark.parametrize(
+    ("model_name", "origin", "replayed"),
+    [
+        ("openrouter/z-ai/glm-5.4", "openrouter/z-ai/glm-5.4", True),
+        ("openrouter/moonshotai/kimi-k2", "openrouter/moonshotai/kimi-k2", True),
+        ("openrouter/z-ai/glm-5.4", "openrouter/moonshotai/kimi-k2", False),
+        ("ollama/llama3", "ollama/llama3", False),
+    ],
+)
+def test_models_on_openrouter_get_their_earlier_reasoning_back(
+    monkeypatch: pytest.MonkeyPatch, model_name: str, origin: str, replayed: bool
+) -> None:
+    """The SDK sends past reasoning back to DeepSeek only; on OpenRouter any model takes it."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    model = AiRaiderProvider().get_model(model_name)
+    while isinstance(model, _NonStreamingModel | _TurnGuardModel):
+        model = model._inner
+    assert isinstance(model, LitellmModel)
+    items: list[Any] = [
+        {"role": "user", "content": "hi"},
+        {
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [{"type": "summary_text", "text": "thinking"}],
+            "provider_data": {"model": origin},
+        },
+        {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+    ]
+    messages = Converter.items_to_messages(
+        items,
+        model=model_name,
+        should_replay_reasoning_content=model.should_replay_reasoning_content,
+    )
+    assistant = next(message for message in messages if message["role"] == "assistant")
+    assert assistant.get("reasoning_content") == ("thinking" if replayed else None)
+
+
 def test_api_type_override_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AIRAIDER_LLM", "gpt-4")
     monkeypatch.setenv("AIRAIDER_API_TYPE", "chat_completions")
@@ -218,3 +262,35 @@ def test_api_type_overrides_the_api_base_route(
     while isinstance(model, _NonStreamingModel | _TurnGuardModel):
         model = model._inner
     assert isinstance(model, expected)
+
+
+def test_ollama_stream_keeps_parallel_tool_calls_separate() -> None:
+    """LiteLLM < 1.111.0 gave every streamed Ollama tool call ``index=0``, so
+    parallel calls merged into one call with concatenated, invalid JSON."""
+    config = ProviderConfigManager.get_provider_chat_config(
+        model="llama3", provider=LlmProviders.OLLAMA_CHAT
+    )
+    assert config is not None
+    handler = config.get_model_response_iterator(streaming_response=iter([]), sync_stream=True)
+
+    calls: dict[int, dict[str, str]] = {}
+    for name, args in [("list_files", {"path": "/"}), ("exec_command", {"cmd": "id"})]:
+        chunk = {
+            "model": "llama3",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": name, "arguments": args}}],
+            },
+            "done": False,
+        }
+        for tc in handler.chunk_parser(chunk).choices[0].delta.tool_calls or []:
+            call = calls.setdefault(tc.index, {"name": "", "arguments": ""})
+            call["name"] = tc.function.name or call["name"]
+            call["arguments"] += tc.function.arguments or ""
+
+    assert sorted(calls) == [0, 1]
+    assert calls[0]["name"] == "list_files"
+    assert json.loads(calls[0]["arguments"]) == {"path": "/"}
+    assert calls[1]["name"] == "exec_command"
+    assert json.loads(calls[1]["arguments"]) == {"cmd": "id"}

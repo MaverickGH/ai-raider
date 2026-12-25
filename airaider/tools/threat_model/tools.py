@@ -21,7 +21,6 @@ import json
 import logging
 import re
 import subprocess
-import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,7 +29,11 @@ from urllib.parse import urlsplit
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn.redaction import redact_file_text
 from airaider.core.agents import AgentCoordinator
+from airaider.core.run_files import read_text, write_text
+from airaider.report.masking import mask_text
+from airaider.utils.git_command import run_git
 
 
 logger = logging.getLogger(__name__)
@@ -60,19 +63,13 @@ _REQUIRED_SECTIONS = (
 
 def _git(repo: Path, args: list[str]) -> str | None:
     try:
-        result = subprocess.run(  # noqa: S603
-            ["git", "-C", str(repo), *args],  # noqa: S607
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_GIT_TIMEOUT_SECONDS,
-        )
+        result = run_git(repo, *args, timeout=_GIT_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError):
         logger.debug("git %s failed in %s", args, repo, exc_info=True)
         return None
     if result.returncode != 0:
         return None
-    return result.stdout.strip() or None
+    return result.stdout.decode("utf-8", errors="replace").strip() or None
 
 
 def _local_directory(target: str) -> Path | None:
@@ -148,7 +145,7 @@ def _target_identity(target: str) -> str:
     directory = _local_directory(target)
     if directory is None:
         return _normalize_remote_target(target).removesuffix(".git")
-    remote = _git(directory, ["config", "--get", "remote.origin.url"])
+    remote = _git(directory, ["config", "--no-includes", "--get", "remote.origin.url"])
     if remote:
         return _normalize_git_remote(remote)
     toplevel = _git(directory, ["rev-parse", "--show-toplevel"])
@@ -219,7 +216,7 @@ def hydrate_threat_models_from_disk(state_dir: Path) -> None:
         if not _store_path.is_file():
             return
         try:
-            data = json.loads(_store_path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(_store_path))
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "threat_models.json at %s is unreadable; starting with no models",
@@ -250,18 +247,7 @@ def _persist_locked() -> None:
         return
     try:
         payload = json.dumps(_MODELS, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(payload)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        write_text(path, redact_file_text(path.name, payload))
     except OSError:
         logger.exception("threat model mirror to %s failed", path)
 
@@ -334,7 +320,7 @@ def _save_impl(
     if resolved is None:
         return {"success": False, "error": error}
 
-    body = (content or "").strip()
+    body = mask_text((content or "").strip())
     if len(body) < _MIN_MODEL_CHARS:
         return {
             "success": False,
@@ -425,7 +411,7 @@ def _amend_impl(
     if resolved is None:
         return {"success": False, "error": error}
 
-    body = (addendum or "").strip()
+    body = mask_text((addendum or "").strip())
     if len(body) < _MIN_AMENDMENT_CHARS:
         return {
             "success": False,

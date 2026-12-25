@@ -17,17 +17,29 @@ inputs:
     description: "LiteLLM model id for AIRAIDER_LLM (e.g. anthropic/claude-sonnet-5)."
     required: true
   max-budget:
-    description: "Hard cost cap in USD for the run."
+    description: "Cost limit in USD for the run. No new model call starts once it is reached; calls already running are still paid, so the spend can end slightly above it."
     required: false
     default: "10"
+  model-price:
+    description: "Price of a model as MODEL=INPUT,OUTPUT in USD per million tokens, for a model whose cost is unknown. Separate several with ';' or line breaks."
+    required: false
+    default: ""
+  allow-unpriced:
+    description: "Exact value true runs even when the cost of a model is unknown. max-budget then does not cap the calls to it."
+    required: false
+    default: "false"
   report-lang:
     description: "Report label language: en | ru."
     required: false
     default: "en"
   fail-on-findings:
-    description: "Fail the job (exit 2) when validated vulnerabilities are found."
+    description: "Fail the job (exit 2) when validated vulnerabilities are found. Only the exact value false turns this off; errors and scans that did not finish, for example at max-budget, always fail the job."
     required: false
     default: "true"
+  fail-on:
+    description: "Only findings at or above this severity fail the job: critical | high | medium | low | info. Empty means any finding does. Lower findings stay in the report."
+    required: false
+    default: ""
   python-version:
     description: "Python to use."
     required: false
@@ -35,28 +47,58 @@ inputs:
 
 outputs:
   sarif:
-    description: "Path to the SARIF 2.1.0 report for the run."
+    description: "Path to the SARIF 2.1.0 report of this run; empty if none was written."
     value: ${{ steps.scan.outputs.sarif }}
   run-dir:
-    description: "Path to the run directory with all artifacts."
+    description: "Path to this run's directory with all artifacts; empty if none was created."
     value: ${{ steps.scan.outputs.run_dir }}
 
 runs:
   using: "composite"
   steps:
     - name: Install uv
-      uses: astral-sh/setup-uv@v5
+      # A tag can be moved, and this step runs with the caller's secrets.
+      uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
       with:
-        python-version: ${{ inputs.python-version }}
+        version: "0.11.21"
+      env:
+        UV_NO_CONFIG: "1"
 
     - name: Install AI-Raider
       shell: bash
+      # Expressions reach the scripts below only through `env:`. Interpolating
+      # them into `run:` would let their text be executed as shell code.
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+        # This step starts in the checkout under test. uv would follow a uv.toml or
+        # pyproject.toml found there, for example to another package index, and so
+        # let the author of a pull request run code on the runner.
+        UV_NO_CONFIG: "1"
       # uv's managed Python is externally-managed, so `uv pip install --system`
-      # is refused on the runner. setup-uv already created a venv (VIRTUAL_ENV);
-      # install into it and put its bin on PATH so `ai-raider` resolves below.
+      # is refused on the runner. Install into a venv of our own, outside of the
+      # checkout, and put its bin on PATH so `ai-raider` resolves below.
       run: |
-        uv pip install -e "${{ github.action_path }}"
-        echo "${VIRTUAL_ENV}/bin" >> "$GITHUB_PATH"
+        UV_PROJECT_ENVIRONMENT="$(mktemp -d "${RUNNER_TEMP}/ai-raider.XXXXXX")/venv"
+        export UV_PROJECT_ENVIRONMENT
+        cd "$ACTION_PATH"
+        # Only what this version's own uv.lock names, checked against its hashes. The build
+        # backend comes first, because a build of its own environment has no lock.
+        locked=(--project "$ACTION_PATH" --frozen --no-dev --group build --python "$PYTHON_VERSION")
+        uv sync "${locked[@]}" --no-install-project
+        uv sync "${locked[@]}" --no-build-isolation
+        echo "${UV_PROJECT_ENVIRONMENT}/bin" >> "$GITHUB_PATH"
+
+    - name: Build the sandbox image
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      # No image is published, so a clean runner has none. Set AIRAIDER_IMAGE in the job
+      # to pull your own instead. Another image the action needs is one more name here.
+      run: |
+        if [ -z "${AIRAIDER_IMAGE:-}" ]; then
+          "$ACTION_PATH/containers/build-images.sh" --if-missing sandbox
+        fi
 
     - name: Run scan
       id: scan
@@ -64,20 +106,76 @@ runs:
       env:
         AIRAIDER_LLM: ${{ inputs.model }}
         AIRAIDER_REPORT_LANG: ${{ inputs.report-lang }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_SCAN_MODE: ${{ inputs.scan-mode }}
+        INPUT_MAX_BUDGET: ${{ inputs.max-budget }}
+        INPUT_MODEL_PRICE: ${{ inputs.model-price }}
+        INPUT_ALLOW_UNPRICED: ${{ inputs.allow-unpriced }}
+        INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+      # tests/test_action_yml.py runs this script as GitHub does. Keep it free of
+      # expressions and compatible with bash 3.2 (macOS runners).
       run: |
-        set -uo pipefail
+        # GitHub runs this with `bash -eo pipefail`, so a bare non-zero exit from
+        # ai-raider would end the script before the outputs are written.
+        set -u
+
+        # Runs that already exist (an earlier step, a cache, the checkout itself)
+        # are not ours. Remember them so only this step's run is reported.
+        before=$'\n'
+        for dir in ai-raider_runs/*/; do
+          before="${before}${dir}"$'\n'
+        done
+
         # The provider key (OPENAI_API_KEY / ANTHROPIC_API_KEY / ...) is inherited
         # from the job env — set it there from a secret. Docker is preinstalled on
         # GitHub-hosted Linux runners and powers the sandbox.
-        ai-raider -n -t "${{ inputs.target }}" \
-          --scan-mode "${{ inputs.scan-mode }}" \
-          --max-budget "${{ inputs.max-budget }}"
-        code=$?
-        run_dir="$(ls -1dt ai-raider_runs/*/ 2>/dev/null | head -1)"
-        echo "run_dir=${run_dir}" >> "$GITHUB_OUTPUT"
-        echo "sarif=${run_dir}findings.sarif" >> "$GITHUB_OUTPUT"
-        echo "AI-Raider exit code: ${code}"
-        if [ "${{ inputs.fail-on-findings }}" = "true" ]; then
-          exit "$code"      # 0 clean, 2 vulnerabilities found, 1 error
+        # The `--option=value` form keeps a value that starts with a dash a value.
+        args=(
+          "--target=${INPUT_TARGET}"
+          "--scan-mode=${INPUT_SCAN_MODE}"
+          "--max-budget=${INPUT_MAX_BUDGET}"
+        )
+        if [ -n "$INPUT_MODEL_PRICE" ]; then
+          args+=("--model-price=${INPUT_MODEL_PRICE}")
         fi
-        [ "$code" = "1" ] && exit 1 || exit 0
+        if [ "$INPUT_ALLOW_UNPRICED" = "true" ]; then
+          args+=("--allow-unpriced")
+        fi
+        if [ -n "$INPUT_FAIL_ON" ]; then
+          args+=("--fail-on=${INPUT_FAIL_ON}")
+        fi
+        code=0
+        ai-raider -n "${args[@]}" || code=$?
+
+        run_dir=""
+        for dir in ai-raider_runs/*/; do
+          [ -d "$dir" ] || continue
+          case "$before" in *$'\n'"$dir"$'\n'*) continue ;; esac
+          if [ -z "$run_dir" ] || [ "$dir" -nt "$run_dir" ]; then
+            run_dir="$dir"
+          fi
+        done
+
+        sarif=""
+        if [ -n "$run_dir" ] && [ -f "${run_dir}findings.sarif" ]; then
+          sarif="${run_dir}findings.sarif"
+        fi
+        echo "run_dir=${run_dir}" >> "$GITHUB_OUTPUT"
+        echo "sarif=${sarif}" >> "$GITHUB_OUTPUT"
+        echo "AI-Raider exit code: ${code}"
+
+        # 0 finished and clean, 2 vulnerabilities found, anything else is an error or a
+        # scan that did not finish (budget reached, model refusal, pause).
+        if [ "$code" -eq 2 ]; then
+          # The argument parser also exits 2, before any run exists. That is a
+          # broken configuration, and must not pass as "findings, but allowed".
+          if [ -z "$run_dir" ]; then
+            echo "::error::ai-raider exited 2 without creating a run; check the action inputs."
+            exit 1
+          fi
+          if [ "$INPUT_FAIL_ON_FINDINGS" = "false" ]; then
+            exit 0
+          fi
+        fi
+        exit "$code"

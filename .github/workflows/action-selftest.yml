@@ -10,6 +10,8 @@ on:
     paths:
       - "action.yml"
       - "pyproject.toml"
+      - "uv.lock"
+      - "containers/**"
       - ".github/workflows/action-selftest.yml"
   push:
     branches: [main]
@@ -31,17 +33,40 @@ jobs:
     # and that action.yml still declares the inputs/outputs the README documents.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
         with:
+          version: "0.11.21"
           python-version: "3.12"
 
       - name: Install the way the action does
+        # tests/test_action_yml.py checks that this is the script of action.yml.
+        env:
+          ACTION_PATH: ${{ github.workspace }}
+          PYTHON_VERSION: "3.12"
+          UV_NO_CONFIG: "1"
         run: |
-          uv pip install -e .
-          echo "${VIRTUAL_ENV}/bin" >> "$GITHUB_PATH"
+          UV_PROJECT_ENVIRONMENT="$(mktemp -d "${RUNNER_TEMP}/ai-raider.XXXXXX")/venv"
+          export UV_PROJECT_ENVIRONMENT
+          cd "$ACTION_PATH"
+          # Only what this version's own uv.lock names, checked against its hashes. The build
+          # backend comes first, because a build of its own environment has no lock.
+          locked=(--project "$ACTION_PATH" --frozen --no-dev --group build --python "$PYTHON_VERSION")
+          uv sync "${locked[@]}" --no-install-project
+          uv sync "${locked[@]}" --no-build-isolation
+          echo "${UV_PROJECT_ENVIRONMENT}/bin" >> "$GITHUB_PATH"
+
+      - name: Build the sandbox image the way the action does
+        run: |
+          ./containers/build-images.sh --if-missing sandbox
+          python - <<'PY'
+          import docker
+          from airaider.config.settings import RuntimeSettings
+
+          print(docker.from_env().images.get(RuntimeSettings().image).tags)
+          PY
 
       - name: CLI is usable
         run: |
@@ -52,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           grep -qE "using:\s*\"?composite" action.yml
-          for i in target scan-mode model max-budget fail-on-findings report-lang; do
+          for i in target scan-mode model max-budget model-price allow-unpriced fail-on-findings report-lang; do
             grep -qE "^  ${i}:" action.yml || { echo "missing input: ${i}"; exit 1; }
           done
           for o in sarif run-dir; do
@@ -66,7 +91,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Guard on an LLM key
         id: guard
@@ -95,4 +120,6 @@ jobs:
 
       - name: The action produced a SARIF file
         if: steps.guard.outputs.run == 'true'
-        run: test -f "${{ steps.scan.outputs.sarif }}"
+        env:
+          SARIF: ${{ steps.scan.outputs.sarif }}
+        run: test -f "$SARIF"

@@ -1,0 +1,170 @@
+---
+title: "Authenticated testing"
+description: "Test with several accounts, second factors and session checks, without passwords in prompts or reports"
+---
+
+An auth profile describes the test accounts of the application. AI-Raider logs in for the agents, checks that the login worked, keeps the sessions alive, and says so in the report when it could not.
+
+```bash
+ai-raider auth-check --auth-profile auth.yaml --target https://staging.example.com
+ai-raider -n --auth-profile auth.yaml --target https://staging.example.com
+```
+
+`auth-check` tries every identity without a scan, a sandbox or an LLM. It is not `ai-raider auth`, which signs in to a model provider.
+
+<Warning>
+Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test. In a [scan of a pull request](/usage/findings-lifecycle#what-else-a-pull-request-can-influence), `ai-raider` and `auth-check` refuse a profile or a secret file that lies inside the change, and every `otp_command` and `magic_link_command`: nobody can tell from outside which files a command will run. In other scans, keep the profile and its scripts outside a target that is scanned with `--live-checkout`: the agents can change files there, and a changed script runs on your machine at the next login. The scan therefore refuses an `otp_command` or `magic_link_command` whose program, or a file named in it, lies in such a target. Environment variables, `~`, joined options (`-C/path`) and `sh -c` scripts are taken into account, and `make`, `just`, `rake`, `npx` and the like are refused when the profile lies in the target. Of a password manager (`op`, `pass`, `bw`, `aws`, `vault` and others) only the program itself is checked, because its arguments name entries, not files. A variable whose value is not known gives a warning. Move the script, or the profile if there is no script, outside the target, or leave out `--live-checkout`; no flag accepts it as it is. A script outside the target that itself calls a script inside is **not detected**, and neither is a hard link to a script inside.
+</Warning>
+
+## The profile
+
+```yaml
+version: 1
+origin: https://staging.example.com   # default: the first --target
+check:                                # the logged-in indicator, required
+  url: /api/me
+  status: 200                         # default
+  text: '"email"'                     # optional; absent_text also exists
+  user: '"{username}"'                # optional, recommended: the page must name this user
+max_login_attempts: 2                 # default, per account
+health_interval: 120                  # seconds between session checks
+
+identities:
+  admin:
+    role: workspace administrator, may manage users and billing
+    auth:
+      method: form
+      login_url: /login
+      username: admin@example.com
+      password: env:STAGING_ADMIN_PASSWORD
+      totp: { secret: keychain:STAGING_ADMIN_TOTP }
+  user_a:
+    role: customer
+    owns: [order 1001, workspace acme]
+    auth: { method: form, login_url: /login, username: a@example.com, password: file:secrets/user_a }
+  user_b:
+    role: customer
+    owns: [order 2002]
+    required: false
+    auth: { method: json, login_url: /api/login, username: b@example.com, password: env:USER_B, token_path: data.token }
+  anonymous:
+    role: visitor without an account
+    auth: { method: none }
+```
+
+Unknown and duplicate keys are errors. Every identity can override `origin`, `check` and `max_login_attempts`. `anonymous` always exists for the agents; list it only to describe its role.
+
+Always set `check.user` or `check.text`, above all with `json`. Many sites give every visitor a session, some only in the answer to a refused login. If the check page answers `200` to such a session, a wrong password looks like a login, and all tests of this identity are those of a visitor. AI-Raider warns about a check that has neither: in `auth-check`, before the scan and in `run.json` (`authentication.warnings`). It does not stop.
+
+Prefer `check.user` whenever the check page shows who is logged in. `{username}` stands for the user name of each identity; an identity whose page shows another name gets its own `check`. Without it, a copied password reference can make `admin` and `user_a` the same account, and every access-control test then compares an account with itself. AI-Raider warns when two identities use the same user name or session value, before the scan, in `auth-check` and in the report, but it does not stop.
+
+Prefer an API address such as `/api/me` for `check.url`. An HTML page often logs in again on its own, with a "remember me" cookie, while the API of the same site refuses the session. The check would then pass although the requests of the agents failed. See [periods without a session](#periods-without-a-session).
+
+`role` and `owns` are shown to the agents and appear in `run.json`. Two identities with the same role make horizontal checks (IDOR) possible; different roles make vertical ones possible.
+
+### Secrets
+
+Secret fields take a reference, not a value:
+
+| Reference | Source |
+|---|---|
+| `env:NAME` | Environment variable |
+| `file:/path` | File, relative to the profile. It must belong to you and be closed to others (`chmod 600`) |
+| `keychain:NAME` | macOS Keychain, service `ai-raider.local.NAME`, account `$USER`, the same names as `scripts/keychain-env.sh` |
+
+`plain:value` works only with `allow_plaintext_secrets: true` in a profile with mode `600`. Secrets shorter than 4 characters, and secrets that are part of an identity name, are refused because they cannot be masked.
+
+### Login methods
+
+| `method` | Fields |
+|---|---|
+| `form` | `login_url`, `username`, `password`; optional `username_field`, `password_field`, `otp_field` (input names, found automatically), `extra_fields` |
+| `json` | `login_url`, `username`, `password`; optional `username_field`, `password_field`, `otp_field`, `extra_fields`, `token_path`, `header`, `prefix`. Without `token_path` the session is taken from cookies |
+| `browser` | `login_url`, `username`, `password`; optional `username_selector`, `password_selector`, `submit_selector`, `otp_selector`. The agent finds missing selectors, but only an `input type="password"` and the button of the same form. A page that is built differently needs `password_selector` and `submit_selector` in the profile. Selectors are CSS, or XPath as `xpath=//...` or `//...` |
+| `basic` | `username`, `password` |
+| `bearer` | `token` |
+| `api_key` | `header`, `value` |
+| `cookies` | `cookies`: a reference to `name=value; name2=value2` |
+| `storage_state` | `file`: a Playwright storage state, mode `600`. Only entries of the declared origin are used |
+| `oauth2_client_credentials` | `token_url`, `client_id`, `client_secret`; optional `scope`, `audience`, `client_auth` (`basic` or `body`) |
+| `oauth2_password` | `token_url`, `username`, `password`; optional `client_id`, `client_secret` and the fields above |
+| `none` | Only for `anonymous` |
+
+### Second factors
+
+`form`, `json` and `browser` accept one of:
+
+- `totp: { secret, digits, period, algorithm }` with the base32 seed (RFC 6238; defaults 6, 30, `SHA1`).
+- `otp_command: { command: [./get-code.sh, user_a], timeout: 120 }` for codes by email or SMS. The command runs on your machine, without a shell, in the directory of the profile, with the identity in `AIRAIDER_IDENTITY`. It starts after the site asked for the code and prints it on the first line of its output (at least 4 characters, 64 KB of output at most). After `timeout` seconds it is stopped together with every process it started. It receives your environment, because password manager tools need their session variables, but not the keys AI-Raider uses for models and web search. Under an engagement policy, add `hosts: ["mail.example.com:993"]` with everything the command contacts, or `hosts: []`. Commands do not run in a scan of a pull request unless you pass `--dangerously-trust-config-from-change`.
+
+For magic links use `method: form` without a password and `magic_link_command`, which prints the link. The link must be on the login origin.
+
+## Where credentials go
+
+Passwords, seeds and tokens are sent only to `origin`. If the login lives elsewhere, declare it as `auth_origin`; nothing else is accepted. A form that posts to another host, or a redirect to one, fails the login before anything is sent there.
+
+A `browser` login follows the same rule. The user name, the password and the one-time code are each typed in one step with a check of the page's origin, so a page that goes to another site in the meantime gets nothing. Right before the button is pressed, the origin and the address the form posts to (`action` and `formaction`) are checked again. The message names the other origin; declare it as `auth_origin` if it is your login page. Three things are not covered: a script that changes the address or leaves in the moment between this last check and the click, a script of the page that sends the password elsewhere itself, and a declared server that redirects the sent form to another site with status 307 or 308.
+
+A login on this machine (`localhost`) never goes through `http_proxy`. Session cookies are given to the agents for the host of `origin` only, even when the site set them for a parent domain; declare another identity to test a second subdomain. An [engagement policy](/usage/engagement#logins-of-test-identities) restricts this further: hosts, ports, addresses and the testing window count for logins too. With web targets every `origin` must be one of them or a subdomain.
+
+## Checks, refresh and lockout
+
+The check must fail without a login. If it also passes anonymously, the profile is refused, because such a check would hide every failed login. Many sites also give every visitor a session. For `form` and `browser`, the check is therefore asked with the cookies of the login page as well, before any password is sent. If it passes, add `check.user` or `check.text`. This costs no login attempt. If the page answers a visitor with a `5xx`, the login goes on.
+
+- **Before a scan** every identity is tried. A failed one stops the scan, unless it has `required: false`.
+- **During a scan** sessions in use are checked every `health_interval` seconds, and each time before an agent records a result. They are renewed when they expire. Tokens with a known lifetime are renewed early. Imported cookies and tokens cannot be renewed.
+- **Lockout safety:** after `max_login_attempts` failures in a row, no more logins are tried for that account in this run. An attempt counts as soon as credentials are sent, whatever goes wrong afterwards, and only a confirmed login resets the count. Identities with the same login origin and user name share it. A resumed run continues it: raise `max_login_attempts` after you corrected a password. Every new run and every `auth-check` starts at zero, so do not repeat them with a wrong password. When the first login with a TOTP fails, it is tried once more with the next code, because sites refuse a code that was used moments ago.
+- **Browser logins** have 20 seconds after the button is pressed. AI-Raider watches the page and asks the check as soon as something changed and the page rests, at most 10 times and at least a second apart. This is no login attempt. A field that is hidden or disabled is waited for up to 10 seconds. A page in two steps, which shows the password field only after a button such as "Next", is not supported: the login stops before the password is typed, says so, and uses no attempt. The one-time code is typed when its field is visible. If the login form comes back and the check refuses the session, the login ends early, and counts as a failed attempt.
+- Server errors and rate limits (`5xx`, `429`) are not treated as a logout, so they do not start new logins. After `429` nothing is sent for that account until the time in `Retry-After` has passed, 5 minutes at most.
+
+### Periods without a session
+
+A request without its session is refused, which looks like working access control. For every session in use, AI-Raider therefore records each period without a confirmed session. It starts at the last good check and ends when the agents have a working session again, not at the login itself. A session that is replaced, for whatever reason, is asked once more right before; if it does not answer as logged in, the time since its last good check is such a period. The same holds when the check gave no answer, when a new session could not be brought into the sandbox, and when a run was killed and resumed, also if the identity was renamed or removed in the profile before. The periods are in `run.json` (`authentication.gaps`) and in every report.
+
+A coverage entry from such a period is published as `needs_follow_up` until an agent repeats the test, and a retest verdict of `fixed` becomes `inconclusive`. An entry that names no identities counts as affected. Every agent is told once about each period, before it can record a result or report to the agent that started it, also when another agent did the work. A period that had not ended yet is told again with its end. After that, the agent is responsible for what it records. A headless run exits with `1` while affected results were not repeated. A period on which no result rests is a remark and does not change the exit code.
+
+If the check itself brings a new session cookie, the site logged in again without a word, and the time since the last good check counts as unverified. Some sites change this cookie although the session is alive. AI-Raider checks twice after each login, a little more than a second apart, to recognize them; some write the time into the cookie in whole seconds. For such a site it records no period for a changed cookie, and the report says that silent logins cannot be detected there. When a later check brings a new cookie, that is a period without a confirmed session, and the check is asked up to twice more, about a second apart. Only a cookie that changes both times counts as changing on its own from then on. A site that changes its cookie only from time to time is not recognized; its agents are asked to repeat work that may have been fine.
+
+The times come from a clock that never goes back during a run, even if the clock of your machine is set back.
+
+### Incomplete runs
+
+If an identity failed or was lost, or results from a period without a session were not repeated, `coverage.json`, the report and SARIF say that authenticated coverage is incomplete, and a headless run without a finding that counts exits with `1`, not `0`. The WSTG coverage matrix then shows no category as tested, and identity, authentication, authorization and session management not even as "not applicable". An identity no agent used is listed too, without changing the exit code. `run.json` has the details under `authentication`. To resume a run, pass `--auth-profile` again.
+
+### Retest
+
+`ai-raider retest <run> --auth-profile auth.yaml` uses the identities to repeat the recorded proofs of concept. The profile is required when the original run had one, because a refused request looks like a fix. If a required identity cannot log in, nothing is tested, every verdict is `inconclusive` and the exit code is `3`. If any identity is lost during the retest, no finding is called `fixed`; one that was reproduced stays `still_vulnerable`.
+
+`auth-check` exits with `0` when all identities work, `1` when one failed, `2` for wrong arguments and `3` when none failed but some use `browser` and were not checked. Add `--json` for scripts.
+
+## What the model can see
+
+What the design hides:
+
+- The agent asks for `get_session(identity)` and gets file paths. For every method except `browser` the login runs on your machine, so the password and the TOTP seed never enter the sandbox.
+- Known secrets are masked as `[REDACTED:user_a session]` in tool output before it reaches the model, and in every file of the run: prompts, history, logs, reports, SARIF, notes and `workspace-changes.patch`. This covers passwords, seeds, used codes, tokens and session cookies (see below), also when they are URL-encoded, base64, hex or escaped, once or several times.
+
+Of the cookies and the `localStorage` of a session, these values are masked: cookies marked `HttpOnly`, cookies and keys named like a session, a login, a ticket or a token (in JSON, an outer name counts for everything inside it), every value of 16 or more characters that looks random, and values of 8 to 15 characters that mix upper case, lower case and digits. A shorter or simpler token under a name that says nothing stays readable. Dates, times, plain paths, the declared origins and common words such as `customer` or `dark-mode` stay readable, whatever their name, because masking them everywhere would damage the report.
+
+Credentials in URLs that are not from the profile are masked by their form: user info, and query values such as `token=`. This applies to the reports and to notes, coverage, todos and threat models. Known secrets are masked first, so that both kinds are covered in one address.
+
+What it does not hide:
+
+- **Sessions are in the sandbox.** An agent can read the files and run any command with them. Masking works on known values, so a value that is reversed, hashed, encrypted, or split over two lines or two commands passes. So does a new cookie or token the application gives to a request made inside the sandbox. In these cases the session can reach the LLM provider.
+- **Your files are not masked.** With `--live-checkout`, agents write directly into a local target directory, so a session they save there stays there. In the disposable copy, which is the default, the patch is masked, and binary files that hold a known secret are left out of it. A compressed file is not recognized.
+- **Screenshots are not masked.** A page that shows a token shows it to the model.
+- **Personal data in responses** of the application (names, emails, orders) goes to the model as in any scan. User names from the profile are not treated as secrets, except for one given as a reference (`env:`), unless it is a plain word such as `admin`.
+- **`browser` logins** type the password inside the sandbox. It passes through a private file, deleted on every path, and never through a command line, and it stays in the sandbox proxy history until the sandbox is removed. The page can read it, as with any login. Use `form` or `json` when the site allows it.
+- **A session file can be sent anywhere by a command the agent writes.** The bundled helper refuses other hosts, and tools are told to, but only network rules enforce it. Use an engagement policy for that.
+- **Short values** (cookies under 8 characters) are not masked, because they are usually settings such as `theme=dark`. In JSON, a secret of fewer than 6 digits stored as a number is kept, because it could be any count.
+- **A container that stays behind.** The session files are deleted when the scan ends, also when the container is kept. If AI-Raider itself is killed, they remain in the container until you remove it.
+
+Invalidate the sessions and change the test passwords after the engagement.
+
+## Limits
+
+- Logins happen from your machine and requests come from the sandbox. A site that ties sessions to an IP address, a TLS fingerprint or a device will drop them.
+- A cookie that the site limits to a path (such as `/admin`) is not in the headers file, which has one `Cookie` line for every request. The bundled helper and the browser send it where it belongs, and the agent is told its name.
+- `form` reads HTML without JavaScript, and `json` sends the code together with the password. Captchas, passkeys and push approvals are not supported: log in by hand and import a `storage_state`.
+- The check sends the cookies of a browser login, but not a token from `localStorage`. If the application accepts only such a token, use `json` with `token_path`, or `bearer`.
+- Applications that rotate the session cookie on every request can log an identity out when several agents use it at once.

@@ -4,8 +4,9 @@
 
 AI-Raider is a fully self-hosted tool: it runs on your machine, in its own Docker
 sandbox, with **your** model and **your** key. No sign-up and no server of ours is
-needed. Data never leaves your machine (and with a local model it never leaves your
-computer at all).
+needed. Scan data goes only to your LLM provider and your targets; with a local model
+the provider drops out too. [What leaves your machine](docs/advanced/network.mdx) lists
+every connection and how to turn it off.
 
 > **Authorized testing only.** Only scan your own systems or targets you have written
 > permission to test.
@@ -24,14 +25,15 @@ git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
 ./setup.sh
 ```
 
-`setup.sh` checks Docker and Python, installs the tool into `.venv`, and creates `.env`
-from the template. All that is left is to fill in your model and key.
+`setup.sh` checks Docker and Python, installs the tool into `.venv`, builds the sandbox
+image (several GB the first time), and creates `.env` from the template. All that is left is to fill in your model and key.
 
 <details>
 <summary>Manual, without setup.sh</summary>
 
 ```bash
 uv venv && uv pip install -e .      # or: python3 -m venv .venv && ./.venv/bin/pip install -e .
+./containers/build-images.sh        # the sandbox image; none is published
 cp env.example .env
 ```
 </details>

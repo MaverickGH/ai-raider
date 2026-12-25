@@ -18,13 +18,15 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-_ENV_KEYS = ["AIRAIDER_LLM", "LLM_API_KEY", "LLM_API_BASE", "LLM_EXTRA_HEADERS"]
+_ENV_KEYS = ["AIRAIDER_LLM", "LLM_API_KEY", "LLM_API_BASE", "LLM_EXTRA_HEADERS", "OPENAI_BASE_URL"]
 
 
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for key in _ENV_KEYS:
-        monkeypatch.delenv(key, raising=False)
+        # Set first, so that a value the code itself exports is removed afterwards.
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
     monkeypatch.setattr(loader, "_cached", None)
     monkeypatch.setattr(loader, "_override", None)
 

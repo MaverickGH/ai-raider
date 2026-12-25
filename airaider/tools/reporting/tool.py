@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn.redaction import redact
+from airaider.report.severity import is_serious, peak_severity, severity_of
 from airaider.tools.nullish import clean_optional
 from airaider.tools.proxy.tools import existing_request_ids
 
@@ -222,9 +224,9 @@ def _normalize_http_exchange_ids(raw: Any) -> tuple[list[str] | None, list[str]]
     return normalized, errors
 
 
-_HTTP_EXCHANGE_DROPPED_WARNING = (
-    "http_exchange_ids were not stored: the proxy project could not be reached to verify "
-    "them. Attach them with update_vulnerability_report when the proxy responds again."
+_HTTP_EXCHANGE_UNVERIFIED_WARNING = (
+    "http_exchange_ids were stored without verification because the proxy project did "
+    "not respond in time. Ids that do not exist in the project will not render as evidence."
 )
 
 
@@ -235,9 +237,9 @@ async def _verify_http_exchange_ids(
     """Verify proxy exchange IDs against the current Caido project.
 
     IDs the project does not know are rejected. When the proxy itself cannot be
-    queried the IDs are dropped and a warning is returned instead, so a proxy
-    outage never blocks a finding and unverified IDs are never recorded as
-    evidence.
+    queried the IDs are kept and a warning is returned instead: a slow or
+    unreachable proxy must never strip evidence from a finding, and consumers
+    resolve each id against the recorded traffic before rendering it.
     """
     request_ids, errors = _normalize_http_exchange_ids(raw)
     if request_ids is None or errors or not request_ids:
@@ -250,7 +252,7 @@ async def _verify_http_exchange_ids(
             "Could not verify HTTP exchange IDs against the current Caido project",
             exc_info=True,
         )
-        return None, [], _HTTP_EXCHANGE_DROPPED_WARNING
+        return request_ids, [], _HTTP_EXCHANGE_UNVERIFIED_WARNING
 
     missing_ids = [request_id for request_id in request_ids if request_id not in existing_ids]
     if missing_ids:
@@ -620,26 +622,33 @@ def _read_revision(
     return changes, None
 
 
-def _do_update(
+def _is_author(report_state: ReportState, report_id: str, agent_id: str | None) -> bool:
+    report = next((r for r in report_state.vulnerability_reports if r.get("id") == report_id), {})
+    return bool(agent_id) and report.get("agent_id") == agent_id
+
+
+def _do_update(  # noqa: PLR0911
     *,
     report_id: str,
     update_reason: str,
     fields: dict[str, Any],
     agent_id: str | None = None,
     agent_name: str | None = None,
+    is_root: bool = False,
 ) -> dict[str, Any]:
     """Apply an agent's own revision to a report it can name.
 
     Editing a finding is its own operation and the only way a filed finding
     changes. Deduplication never reaches this path: it only decides whether a
-    new candidate is a finding already on file.
+    new candidate is a finding already on file. As with a withdrawal, only the
+    author or the root agent may take a serious report below high.
     """
     report_id = (report_id or "").strip()
     changes, rejection = _read_revision(report_id, update_reason, fields)
     if rejection is not None:
         return rejection
 
-    from airaider.report.state import get_global_report_state
+    from airaider.report.state import ReductionRefusedError, get_global_report_state
 
     report_state = get_global_report_state()
     if report_state is None:
@@ -659,7 +668,19 @@ def _do_update(
             update_reason=update_reason,
             updated_by_agent_id=agent_id,
             updated_by_agent_name=agent_name,
+            may_reduce=is_root or _is_author(report_state, report_id, agent_id),
         )
+    except ReductionRefusedError:
+        return {
+            "success": False,
+            "error": (
+                f"Report '{report_id}' was filed as high or critical, so only the agent that "
+                "filed it or the root agent can lower it, or change what identifies it so that "
+                "a triage decision covers it. Send your evidence to the root agent. Nothing was "
+                "changed; you can still revise the other fields."
+            ),
+            "report_id": report_id,
+        }
     except Exception as e:
         logger.exception("update_vulnerability_report persistence failed")
         return {
@@ -694,6 +715,146 @@ def _do_update(
         "severity": updated.get("severity"),
         "cvss_score": updated.get("cvss"),
     }
+
+
+def _do_delete(
+    *,
+    report_id: str,
+    delete_reason: str,
+    agent_id: str | None = None,
+    agent_name: str | None = None,
+    is_root: bool = False,
+) -> dict[str, Any]:
+    """Withdraw a report an agent filed and has since disproved.
+
+    Deletion is for a finding that is not a vulnerability at all. A finding
+    that is real but weaker than filed is revised, not deleted. A report that
+    was high or critical at any time is withdrawn only by the agent that filed
+    it or by the root agent: text from a target can steer a single agent.
+    """
+    report_id = (report_id or "").strip()
+    delete_reason = (delete_reason or "").strip()
+    if not report_id or not delete_reason:
+        missing = "report_id" if not report_id else "delete_reason"
+        return {
+            "success": False,
+            "error": (
+                f"{missing} cannot be empty - name the report you are withdrawing and state "
+                "what disproved it"
+            ),
+        }
+
+    from airaider.report.state import ReportRollbackError, get_global_report_state
+
+    report_state = get_global_report_state()
+    if report_state is None:
+        return {
+            "success": False,
+            "error": "Report state unavailable - no reports have been filed yet",
+        }
+
+    report = next((r for r in report_state.vulnerability_reports if r.get("id") == report_id), None)
+    may_withdraw = is_root or _is_author(report_state, report_id, agent_id)
+    if report is not None and is_serious(peak_severity(report)) and not may_withdraw:
+        return {
+            "success": False,
+            "error": (
+                f"Report '{report_id}' was filed as high or critical, so only the agent that "
+                "filed it or the root agent can withdraw it. Send your evidence to the root "
+                "agent. The report is still on file."
+            ),
+            "report_id": report_id,
+        }
+
+    try:
+        deleted = report_state.delete_vulnerability_report(
+            report_id,
+            delete_reason=delete_reason,
+            deleted_by_agent_id=agent_id,
+            deleted_by_agent_name=agent_name,
+        )
+    except Exception as e:
+        logger.exception("delete_vulnerability_report persistence failed")
+        if isinstance(e, ReportRollbackError):
+            outcome = (
+                f"{e.cause!s}. The report is still on file, but its on-disk indexes could "
+                "not be rewritten and may be stale until the next report is saved"
+            )
+        else:
+            outcome = f"{e!s}. The report is still on file"
+        return {
+            "success": False,
+            "error": f"Failed to delete report '{report_id}': {outcome}; retry the deletion.",
+            "report_id": report_id,
+        }
+    if deleted is None:
+        return {
+            "success": False,
+            "error": f"Report with id '{report_id}' not found",
+            "report_id": report_id,
+        }
+
+    logger.info(
+        "Vulnerability report %s deleted by %s: %s",
+        report_id,
+        agent_name or agent_id or "an agent",
+        delete_reason[:200],
+    )
+    return {
+        "success": True,
+        "action": "deleted",
+        "message": (
+            f"Report '{report_id}' ({deleted.get('title')}) is withdrawn and no longer "
+            "counts as a finding of this scan. Do not file it again unless new evidence "
+            "proves it."
+        ),
+        "report_id": report_id,
+        "title": deleted.get("title"),
+        "severity": deleted.get("severity"),
+    }
+
+
+async def _check_duplicate_of_filed(
+    report_state: ReportState, candidate: dict[str, Any]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The duplicate verdict against every filed report, and those reports.
+
+    Reports filed while a check ran are checked too. The caller must insert
+    before its next ``await``, or two agents filing the same finding at once
+    could both pass.
+    """
+    from airaider.report.dedupe import check_duplicate
+
+    checked: set[Any] = set()
+    dedupe: dict[str, Any] = {}
+    while True:
+        existing = report_state.get_existing_vulnerabilities()
+        unchecked = [r for r in existing if r.get("id") not in checked]
+        if not unchecked:
+            return dedupe, existing
+        dedupe = await check_duplicate(candidate, unchecked)
+        if dedupe.get("is_duplicate"):
+            return dedupe, existing
+        checked.update(r.get("id") for r in unchecked)
+
+
+def _is_covered_by(report_state: ReportState, candidate: dict[str, Any], duplicate_id: str) -> bool:
+    """Whether dropping *candidate* as a duplicate loses nothing that fails the build.
+
+    A model compares the texts, and text from a target can steer it. So a high or critical
+    finding is filed all the same when the report it resembles is rated lower, or is hidden
+    by a triage decision that does not cover the new one.
+    """
+    if not is_serious(severity_of(candidate)):
+        return True
+    from airaider.report.lifecycle import active_triage, annotate, is_suppressed
+
+    store = active_triage()
+    filed = annotate(report_state.get_existing_vulnerabilities(), store)
+    existing = next((r for r in filed if r.get("id") == duplicate_id), {})
+    if is_suppressed(existing):
+        return is_suppressed(annotate([candidate], store)[0])
+    return is_serious(severity_of(existing))
 
 
 async def _do_create(
@@ -789,9 +950,6 @@ async def _do_create(
                 "warning": "Report could not be persisted - report state unavailable",
             }
 
-        from airaider.report.dedupe import check_duplicate
-
-        existing = report_state.get_existing_vulnerabilities()
         candidate = {
             "title": title,
             "description": description,
@@ -832,9 +990,9 @@ async def _do_create(
             "http_exchange_ids": normalized_http_exchange_ids,
         }
 
-        dedupe = await check_duplicate(candidate, existing)
-        if dedupe.get("is_duplicate"):
-            duplicate_id = str(dedupe.get("duplicate_id") or "")
+        dedupe, existing = await _check_duplicate_of_filed(report_state, candidate)
+        duplicate_id = str(dedupe.get("duplicate_id") or "")
+        if dedupe.get("is_duplicate") and _is_covered_by(report_state, report_fields, duplicate_id):
             duplicate_title = next(
                 (r.get("title", "Unknown") for r in existing if r.get("id") == duplicate_id),
                 "",
@@ -879,7 +1037,26 @@ async def _do_create(
             "report_id": report_id,
             "severity": severity,
             "cvss_score": cvss_score,
+            **_similar_note(dedupe),
         }
+
+
+def _similar_note(dedupe: dict[str, Any]) -> dict[str, Any]:
+    if not dedupe.get("is_duplicate"):
+        return {}
+    similar = dedupe.get("duplicate_id")
+    return {
+        "similar_to": similar,
+        "note": (
+            f"It resembles {similar}, which is rated lower or triaged. Both stay on file. Tell the "
+            "root agent if they are one vulnerability."
+        ),
+    }
+
+
+def _is_root(ctx: RunContextWrapper) -> bool:
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    return bool(inner.get("agent_id")) and "parent_id" in inner and inner["parent_id"] is None
 
 
 def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
@@ -994,11 +1171,11 @@ async def create_vulnerability_report(
       "Techniques" that read like an engineering runbook rather than a
       client deliverable.
     - **Use markdown in every text field**: ``**bold**`` for emphasis,
-      ``inline code`` for identifiers/values/parameters, and fenced
-      code blocks (```` ```language ````) for any code/payload/HTTP
+      ``inline code`` for identifiers/values/parameters, and
+      language-tagged fenced code blocks for any code/payload/HTTP
       excerpt. Never leave code bare/unformatted. When referencing a
-      file, annotate the fence, e.g.
-      ```` ```python title=app.py startLineNumber=42 endLineNumber=50 ````.
+      file, annotate the opening fence with
+      ``title=app.py startLineNumber=42 endLineNumber=50`` after the language.
     - Field discipline: ``poc_description`` is steps only — NO code (all
       code goes in ``poc_script_code``); ``remediation_steps`` is prose
       only — NO code/diffs (code fixes go in ``code_locations``).
@@ -1109,6 +1286,57 @@ async def create_vulnerability_report(
     - **Crypto / Config**: CWE-798 Hard-coded Credentials, CWE-327
       Broken / Risky Crypto, CWE-311 Missing Encryption, CWE-916 Weak
       Password Hashing.
+
+    Example (abbreviated — mirror this structure)::
+
+        title: "Reflected XSS in /search q parameter"
+        description:
+            The **`q`** parameter of `/search` reflects user input into
+            the HTML response without encoding, allowing script
+            injection.
+        technical_analysis:
+            The handler interpolates `q` directly into the page body:
+
+            ```python title=views.py startLineNumber=42 endLineNumber=44
+            html = f"<h2>Results for {q}</h2>"
+            return HttpResponse(html)
+            ```
+
+            No output encoding is applied, so `<script>` executes.
+        poc_description:
+            1. Navigate to `/search?q=<payload>`.
+            2. Observe the payload executes in the victim's browser.
+        poc_script_code:
+            ```
+            GET /search?q=<script>alert(document.domain)</script>
+            ```
+        evidence:
+            Response echoes the payload verbatim:
+
+            ```html
+            <h2>Results for <script>alert(document.domain)</script></h2>
+            ```
+        assumptions:
+            Assumes a victim can be induced to open a crafted link.
+        remediation_steps:
+            Context-encode all user input rendered into HTML; prefer the
+            template engine's auto-escaping over string interpolation.
+        counterevidence:
+            No output encoding, CSP, or WAF observed on this response;
+            payload executed in a current browser. The parameter is
+            reflected on an unauthenticated route, so no privileged
+            position is required.
+        confidence: "high"
+        severity_change_conditions:
+            A restrictive CSP that blocks inline script execution would
+            reduce impact and lower the severity.
+        fix_effort: "low"
+
+    Nice to have: for code findings, if the checkout has git history, a quick
+    ``git blame`` (quote the paths) on the vulnerable line is worth weaving into
+    ``technical_analysis`` — who last touched it, when, and in which commit, as
+    part of the prose, not a separate section. Skip it if the line is
+    uncommitted or the command fails.
 
     Args:
         title: Specific finding title (e.g.
@@ -1278,57 +1506,6 @@ async def create_vulnerability_report(
             fix (summary + rationale). Prose/markdown only — the code
             change itself belongs in ``code_locations``. Omit for
             black-box findings.
-
-    Example (abbreviated — mirror this structure)::
-
-        title: "Reflected XSS in /search q parameter"
-        description:
-            The **`q`** parameter of `/search` reflects user input into
-            the HTML response without encoding, allowing script
-            injection.
-        technical_analysis:
-            The handler interpolates `q` directly into the page body:
-
-            ```python title=views.py startLineNumber=42 endLineNumber=44
-            html = f"<h2>Results for {q}</h2>"
-            return HttpResponse(html)
-            ```
-
-            No output encoding is applied, so `<script>` executes.
-        poc_description:
-            1. Navigate to `/search?q=<payload>`.
-            2. Observe the payload executes in the victim's browser.
-        poc_script_code:
-            ```
-            GET /search?q=<script>alert(document.domain)</script>
-            ```
-        evidence:
-            Response echoes the payload verbatim:
-
-            ```html
-            <h2>Results for <script>alert(document.domain)</script></h2>
-            ```
-        assumptions:
-            Assumes a victim can be induced to open a crafted link.
-        remediation_steps:
-            Context-encode all user input rendered into HTML; prefer the
-            template engine's auto-escaping over string interpolation.
-        counterevidence:
-            No output encoding, CSP, or WAF observed on this response;
-            payload executed in a current browser. The parameter is
-            reflected on an unauthenticated route, so no privileged
-            position is required.
-        confidence: "high"
-        severity_change_conditions:
-            A restrictive CSP that blocks inline script execution would
-            reduce impact and lower the severity.
-        fix_effort: "low"
-
-    Nice to have: for code findings, if the checkout has git history, a quick
-    ``git blame`` (quote the paths) on the vulnerable line is worth weaving into
-    ``technical_analysis`` — who last touched it, when, and in which commit, as
-    part of the prose, not a separate section. Skip it if the line is
-    uncommitted or the command fails.
     """
     (
         http_exchange_ids,
@@ -1427,6 +1604,12 @@ async def update_vulnerability_report(
     revise your own finding, and you must not file a second report for a
     finding you can revise. Call ``list_reports`` or ``get_report`` first
     to find the id and read what the report already says.
+
+    A report that was high or critical at any time can be taken below high
+    only by the agent that filed it or by the root agent. The same holds for
+    a change of target, location or weakness after which a triage decision
+    covers it. Otherwise send your evidence to the root agent. These changes
+    are listed in the final report.
 
     Pass only the fields you want to replace. Every other field stays as
     it is. Reporting rules of ``create_vulnerability_report`` apply to
@@ -1544,8 +1727,55 @@ async def update_vulnerability_report(
         fields=fields,
         agent_id=agent_id,
         agent_name=agent_name,
+        is_root=_is_root(ctx),
     )
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
+
+
+@function_tool(timeout=60)
+async def delete_vulnerability_report(
+    ctx: RunContextWrapper,
+    report_id: str,
+    delete_reason: str,
+) -> str:
+    """Withdraw a vulnerability report that later testing disproved.
+
+    Use this when a finding you filed turns out not to be a vulnerability
+    at all: the exploit only worked because of a mistake in your own test
+    setup (a mixed-up session, a self-inflicted state change, a misread
+    response), the behaviour is documented and intended, or the control
+    you believed was missing is in fact enforced. The report is removed
+    from the scan; it does not stay behind as a zero-severity entry.
+
+    Do NOT use this for a finding that is real but weaker than filed —
+    revise it with ``update_vulnerability_report`` so the severity, the
+    impact and the counterevidence come down together. Do NOT rewrite a
+    report into a "retracted" or "false positive" note either: delete it.
+
+    Only withdraw a report you have re-tested yourself. A report that was high
+    or critical at any time can be withdrawn only by the agent that filed it or
+    by the root agent; otherwise send your evidence to the root agent. These
+    withdrawals are listed in the final report.
+    Call ``get_report`` first to read what it claims, then state in
+    ``delete_reason`` exactly what disproved it, so the scan history shows
+    who withdrew the finding and why. A withdrawn report cannot be restored; if new
+    evidence later proves the issue, file it again.
+
+    Args:
+        report_id: Id of the report to withdraw (format ``vuln-NNNN``).
+        delete_reason: What disproved the finding, in one or two
+            sentences.
+    """
+    agent_id, agent_name = _caller_identity(ctx)
+    result = await asyncio.to_thread(
+        _do_delete,
+        report_id=report_id,
+        delete_reason=delete_reason,
+        agent_id=agent_id,
+        agent_name=agent_name,
+        is_root=_is_root(ctx),
+    )
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 _DEP_SEVERITY_FROM_CVSS = {
@@ -1891,9 +2121,6 @@ async def _do_create_dependency(  # noqa: PLR0912
                 "warning": "Report could not be persisted - report state unavailable",
             }
 
-        from airaider.report.dedupe import check_duplicate
-
-        existing = report_state.get_existing_vulnerabilities()
         candidate = {
             "title": title,
             "description": description,
@@ -1902,9 +2129,10 @@ async def _do_create_dependency(  # noqa: PLR0912
             "dependency_metadata": dependency_metadata,
             "technical_analysis": technical_analysis,
         }
-        dedupe = await check_duplicate(candidate, existing)
-        if dedupe.get("is_duplicate"):
-            duplicate_id = dedupe.get("duplicate_id", "")
+        dedupe, _ = await _check_duplicate_of_filed(report_state, candidate)
+        duplicate_id = str(dedupe.get("duplicate_id") or "")
+        rated = {**candidate, "severity": severity, "cwe": cwe}
+        if dedupe.get("is_duplicate") and _is_covered_by(report_state, rated, duplicate_id):
             return {
                 "success": False,
                 "error": (
@@ -1958,6 +2186,7 @@ async def _do_create_dependency(  # noqa: PLR0912
             "report_id": report_id,
             "severity": severity,
             "cve": parsed_cve,
+            **_similar_note(dedupe),
         }
 
 
@@ -2238,7 +2467,8 @@ def _to_report_summary_entry(
     entry = {
         field: report[field] for field in _REPORT_SUMMARY_FIELDS if report.get(field) is not None
     }
-    description = str(report.get("description", "")).strip()
+    # Masked before it is cut, or a part of a secret would remain.
+    description = redact(str(report.get("description", "")).strip())
     if description:
         if len(description) > _REPORT_DESCRIPTION_PREVIEW_CHARS:
             entry["description_preview"] = (

@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import cast
 
@@ -36,7 +37,14 @@ from airaider.telemetry._common import get_version
 logger = logging.getLogger(__name__)
 
 GITHUB_REPO = "MaverickGH/ai-raider"
-PYPI_PACKAGE = "ai-raider-agent"
+PACKAGE = "ai-raider-agent"
+_SOURCE_URL = f"git+https://github.com/{GITHUB_REPO}"
+# Same text as in scripts/install.sh.
+INTEL_MAC_MESSAGE = (
+    "There is no ready AiRaider package for Intel Macs any more.",
+    "The cryptography library it needs has no safe ready-made package for them.",
+    "An install from source may work, but is not supported:",
+)
 CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 REQUEST_TIMEOUT_SECONDS = 5
 
@@ -56,9 +64,20 @@ def is_binary_install() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _is_source_checkout() -> bool:
+    """True for an editable install, which is updated in its own checkout."""
+    try:
+        raw = distribution(PACKAGE).read_text("direct_url.json")
+        return bool(json.loads(raw or "{}").get("dir_info", {}).get("editable"))
+    except (PackageNotFoundError, json.JSONDecodeError, AttributeError):
+        return False
+
+
 def get_install_method() -> str:
     if is_binary_install():
         return "binary"
+    if _is_source_checkout():
+        return "source"
     prefix = str(Path(sys.prefix)).replace("\\", "/")
     if "/pipx/" in prefix or prefix.endswith("/pipx"):
         return "pipx"
@@ -67,13 +86,17 @@ def get_install_method() -> str:
     return "pip"
 
 
-def get_upgrade_command(method: str | None = None) -> str:
-    method = method or get_install_method()
+def get_upgrade_command(method: str, version: str) -> str:
+    """The command that installs release ``version``, not the current default branch."""
+    # The project publishes to GitHub only. Naming the package here would install
+    # whatever someone else registers under that name on PyPI.
+    source = f"{_SOURCE_URL}@v{version}"
     commands = {
         "binary": "ai-raider --update",
-        "pipx": "pipx upgrade ai-raider-agent",
-        "uv": "uv tool upgrade ai-raider-agent",
-        "pip": "pip install --upgrade ai-raider-agent",
+        "source": "git pull && uv pip install -e .",
+        "pipx": f"pipx install --force {source}",
+        "uv": f"uv tool install --force {source}",
+        "pip": f"pip install --upgrade {source}",
     }
     return commands[method]
 
@@ -96,21 +119,13 @@ def _is_newer(latest: str, current: str) -> bool:
 
 def _fetch_latest_version() -> str | None:
     try:
-        if is_binary_install():
-            with requests.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            ) as response:
-                response.raise_for_status()
-                tag = response.json().get("tag_name", "")
-            return tag.lstrip("v") or None
         with requests.get(
-            f"https://pypi.org/pypi/{PYPI_PACKAGE}/json",
+            f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
             timeout=REQUEST_TIMEOUT_SECONDS,
         ) as response:
             response.raise_for_status()
-            version = response.json().get("info", {}).get("version")
-        return str(version) if version else None
+            tag = str(response.json().get("tag_name") or "")
+        return tag.lstrip("v") or None
     except Exception:  # noqa: BLE001
         logger.debug("update check failed", exc_info=True)
         return None
@@ -209,16 +224,16 @@ def notify_update(console: Console) -> None:
     if not latest:
         return
     console.print(
-        f"[#eab308]A new version of airaider is available:[/] "
+        f"[#eab308]A new version of ai-raider is available:[/] "
         f"[dim]{get_version()}[/] [dim]→[/] [bold #22c55e]{latest}[/]"
-        f"  [dim]·[/]  [#60a5fa]{get_upgrade_command()}[/]"
+        f"  [dim]·[/]  [#60a5fa]{get_upgrade_command(get_install_method(), latest)}[/]"
     )
     console.print()
 
 
-def run_package_upgrade(console: Console, method: str) -> bool:
-    """Upgrade a package-manager install by running its upgrade command."""
-    command = get_upgrade_command(method).split()
+def run_package_upgrade(console: Console, method: str, version: str) -> bool:
+    """Upgrade a package-manager install to ``version`` by running its upgrade command."""
+    command = get_upgrade_command(method, version).split()
     console.print(f"[dim]Running[/] [#60a5fa]{' '.join(command)}[/]")
     try:
         result = subprocess.run(command, check=False)  # noqa: S603
@@ -228,10 +243,10 @@ def run_package_upgrade(console: Console, method: str) -> bool:
     if result.returncode != 0:
         console.print(
             f"[bold red]Update failed[/] [dim](exit code {result.returncode}).[/] "
-            f"Run it manually: [#60a5fa]{get_upgrade_command(method)}[/]"
+            f"Run it manually: [#60a5fa]{get_upgrade_command(method, version)}[/]"
         )
         return False
-    console.print("[#22c55e]✓ airaider updated — restart the scan to use the new version[/]")
+    console.print("[#22c55e]✓ ai-raider updated — restart the scan to use the new version[/]")
     return True
 
 
@@ -245,13 +260,13 @@ def prompt_update_if_available(console: Console) -> bool:
         return False
     console.print()
     console.print(
-        f"[#eab308]A new version of airaider is available:[/] "
+        f"[#eab308]A new version of ai-raider is available:[/] "
         f"[dim]{get_version()}[/] [dim]→[/] [bold #22c55e]{latest}[/]"
     )
     console.print(
         "[dim]  y — update now    n — not now (ask again next run)    s — skip this version[/]"
     )
-    choice = Prompt.ask("Update airaider?", choices=["y", "n", "s"], default="n")
+    choice = Prompt.ask("Update ai-raider?", choices=["y", "n", "s"], default="n")
     console.print()
     if choice == "s":
         skip_version(latest)
@@ -261,7 +276,10 @@ def prompt_update_if_available(console: Console) -> bool:
     method = get_install_method()
     if method == "binary":
         return self_update(console, version=latest)
-    return run_package_upgrade(console, method)
+    if method == "source":
+        console.print(f"Update your checkout: [#60a5fa]{get_upgrade_command(method, latest)}[/]\n")
+        return False
+    return run_package_upgrade(console, method, latest)
 
 
 def restart_env() -> dict[str, str]:
@@ -294,6 +312,23 @@ def restart_after_update() -> None:
     os.execve(sys.executable, sys.argv, restart_env())  # noqa: S606  # nosec B606
 
 
+def _is_intel_mac() -> bool:
+    """True on a real Intel Mac, False for an x86_64 program under Rosetta."""
+    if platform.system() != "Darwin" or platform.machine() != "x86_64":
+        return False
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return result.stdout.strip() != "1"
+
+
 def _release_target() -> str | None:
     raw_os = platform.system().lower()
     os_name = {"darwin": "macos", "linux": "linux", "windows": "windows"}.get(raw_os)
@@ -301,15 +336,33 @@ def _release_target() -> str | None:
     arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(arch, arch)
     if os_name is None:
         return None
+    if os_name == "macos" and arch == "x86_64" and not _is_intel_mac():
+        arch = "arm64"
     target = f"{os_name}-{arch}"
     supported = {
         "linux-x86_64",
         "linux-arm64",
-        "macos-x86_64",
         "macos-arm64",
         "windows-x86_64",
     }
     return target if target in supported else None
+
+
+def _print_no_package(console: Console) -> None:
+    if not _is_intel_mac():
+        console.print(
+            f"[bold red]No prebuilt binary for this platform "
+            f"({platform.system()}/{platform.machine()}).[/]"
+        )
+        return
+    console.print(f"[bold red]{INTEL_MAC_MESSAGE[0]}[/]")
+    for line in INTEL_MAC_MESSAGE[1:]:
+        console.print(line)
+    console.print(
+        f"  git clone https://github.com/{GITHUB_REPO} && cd ai-raider && uv pip install -e .",
+        style="#60a5fa",
+        soft_wrap=True,
+    )
 
 
 def _download_and_replace(version: str, target: str, console: Console) -> bool:
@@ -319,6 +372,11 @@ def _download_and_replace(version: str, target: str, console: Console) -> bool:
     url = f"https://github.com/{GITHUB_REPO}/releases/download/v{version}/{filename}"
     binary_name = f"airaider-{version}-{target}" + (".exe" if is_windows else "")
     current_exe = Path(sys.executable).resolve()
+
+    # An archive that nothing vouches for is not installed.
+    expected_digest = _fetch_asset_digest(version, filename)
+    if not expected_digest:
+        raise RuntimeError(f"release v{version} lists no sha256 checksum for {filename}")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -334,16 +392,12 @@ def _download_and_replace(version: str, target: str, console: Console) -> bool:
                 for chunk in response.iter_content(chunk_size=1 << 20):
                     f.write(chunk)
 
-        expected_digest = _fetch_asset_digest(version, filename)
-        if expected_digest:
-            actual_digest = _sha256_file(archive_path)
-            if actual_digest != expected_digest:
-                raise RuntimeError(
-                    f"checksum mismatch for {filename}: "
-                    f"expected sha256 {expected_digest}, got {actual_digest}"
-                )
-        else:
-            console.print("[dim yellow]No published checksum available; skipping verification[/]")
+        actual_digest = _sha256_file(archive_path)
+        if actual_digest != expected_digest:
+            raise RuntimeError(
+                f"checksum mismatch for {filename}: "
+                f"expected sha256 {expected_digest}, got {actual_digest}"
+            )
 
         if is_windows:
             with zipfile.ZipFile(archive_path) as zf:
@@ -384,30 +438,27 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
     """
     console = console or Console()
 
-    if not is_binary_install():
-        method = get_install_method()
-        console.print(
-            f"[#eab308]This airaider was installed via {method};[/] "
-            f"upgrade it with: [#60a5fa]{get_upgrade_command(method)}[/]"
-        )
-        return False
-
     latest = version or _fetch_latest_version()
-    if not latest:
-        console.print("[bold red]Could not determine the latest airaider version.[/]")
+    if not latest or _parse_version(latest) is None:
+        console.print("[bold red]Could not determine the latest ai-raider version.[/]")
         return False
 
     current = get_version()
     if current != "unknown" and not _is_newer(latest, current):
-        console.print(f"[#22c55e]airaider {current} is already the latest version.[/]")
+        console.print(f"[#22c55e]ai-raider {current} is already the latest version.[/]")
         return True
+
+    if not is_binary_install():
+        method = get_install_method()
+        console.print(
+            f"[#eab308]This ai-raider was installed via {method};[/] "
+            f"upgrade it with: [#60a5fa]{get_upgrade_command(method, latest)}[/]"
+        )
+        return False
 
     target = _release_target()
     if not target:
-        console.print(
-            f"[bold red]No prebuilt binary for this platform "
-            f"({platform.system()}/{platform.machine()}).[/]"
-        )
+        _print_no_package(console)
         return False
 
     try:
@@ -423,5 +474,5 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
         return False
 
     _write_cache(latest_version=latest, checked_at=time.time())
-    console.print(f"[#22c55e]✓ Updated airaider to {latest}[/]")
+    console.print(f"[#22c55e]✓ Updated ai-raider to {latest}[/]")
     return True

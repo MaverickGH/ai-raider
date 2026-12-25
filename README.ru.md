@@ -8,7 +8,7 @@ AI-Рейдер — это команда автономных AI-агентов
 
 **Только для авторизованного тестирования.** Запускайте AI-Рейдер исключительно против собственных систем или целей, на которые у вас есть письменное разрешение.
 
-**Развернуть у себя за пару минут** (свой ключ, любой LLM, ничего не уходит наружу) — см. **[SELF-HOST.md](SELF-HOST.md)**:
+**Развернуть у себя за пару минут** (свой ключ, любой LLM; данные скана видят только ваш LLM-провайдер и ваши цели, см. [What leaves your machine](docs/advanced/network.mdx)) — см. **[SELF-HOST.md](SELF-HOST.md)**:
 
 ```bash
 git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
@@ -29,6 +29,8 @@ git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
 
 - Python 3.12+
 - Запущенный Docker (песочница для агентов)
+- Linux, Windows или Mac с Apple Silicon. Готового пакета для Mac на Intel больше нет: для них нет
+  безопасного пакета `cryptography`. Установка из исходников может сработать, но не поддерживается.
 - API-ключ LLM (OpenAI, Anthropic, Google, OpenRouter и др. через LiteLLM)
 
 ## Установка (из исходников)
@@ -49,6 +51,10 @@ export LLM_API_KEY="<ваш ключ>"
 ai-raider -n -t ./путь-к-приложению --scan-mode quick
 ```
 
+> **Изменилось поведение по умолчанию:** агенты работают в одноразовой копии локального каталога. Ваши
+> файлы не меняются, а правки агентов сохраняются как патч. Раньше агенты меняли сами файлы. Прежнее
+> поведение включает `--live-checkout`. Подробнее: [одноразовая копия](docs/usage/cli.mdx#the-disposable-copy).
+
 > Интерактивный TUI требует Go-тулчейна для сборки; headless-режим работает без него.
 
 ## Отличия от upstream (Strix)
@@ -56,7 +62,7 @@ ai-raider -n -t ./путь-к-приложению --scan-mode quick
 - Ребрендинг в «AI-Рейдер», CLI-команда `ai-raider`, каталог конфигурации `~/.ai-raider`.
 - Телеметрия выключена по умолчанию; апселл облака убран из подсказок.
 - **Двуязычные отчёты**: подписи/заголовки отчёта — английский по умолчанию или русский через `--report-lang ru` (либо `AIRAIDER_REPORT_LANG`); содержимое от модели — как есть.
-- **Свой sandbox-образ** `ai-raider-sandbox:0.1.0` (см. `containers/build-sandbox.sh`), не зависит от тега upstream при запуске.
+- **Свой sandbox-образ** `ai-raider-sandbox:0.1.0` (см. `containers/build-sandbox.sh`), собирается на вашей машине через `./setup.sh`. Готовый образ не публикуется.
 - **Локальные модели**: пресет `run-scan-local.sh` для Ollama/LM Studio без облачного ключа.
 
 ## Быстрые команды
@@ -66,8 +72,9 @@ ai-raider -n -t ./путь-к-приложению --scan-mode quick
 ./run-scan-local.sh https://staging.твой-домен      # локальная модель (Ollama), без облака
 
 # свой sandbox-образ:
-./containers/build-sandbox.sh          # быстрый брендированный (на базе upstream)
+./containers/build-sandbox.sh          # быстрая сборка на базе upstream-образа, закреплённого по дайджесту
 ./containers/build-sandbox.sh --full   # полностью независимый из Kali-Dockerfile (долго)
+./containers/build-sandbox.sh --tools  # образ побольше: инструменты для внутренних сетей и облаков
 ```
 
 ## Ключ через Keychain (macOS)
@@ -102,7 +109,7 @@ Job падает на подтверждённых находках (`fail-on-fi
 
 ```yaml
 - uses: github/codeql-action/upload-sarif@v3
-  if: always()                       # загрузить даже если скан упал на находках
+  if: always() && steps.airaider.outputs.sarif != ''   # в том числе если скан упал на находках
   with:
     sarif_file: ${{ steps.airaider.outputs.sarif }}
 ```

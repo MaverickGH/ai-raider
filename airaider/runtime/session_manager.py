@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
 import io
 import logging
 import os
+import re
+import shutil
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -15,15 +20,23 @@ from typing import TYPE_CHECKING, Any
 from agents.sandbox.entries import BaseEntry, LocalDir
 from agents.sandbox.manifest import Environment, Manifest
 
+from airaider.audit import AuditLogError
+from airaider.audit.calls import record_gateway_events
 from airaider.config import load_settings
-from airaider.runtime.backends import backend_supports_bind_mounts, get_backend
-from airaider.runtime.caido_bootstrap import bootstrap_caido
+from airaider.core.paths import run_dir_for, runs_base_dir
+from airaider.core.run_files import pin_runs_dir
+from airaider.engagement import get_active_policy
+from airaider.runtime.backends import backend_supports_bind_mounts, create_egress, get_backend
+from airaider.runtime.caido_bootstrap import bootstrap_caido, start_proxy_fallback
 from airaider.runtime.caido_handle import CaidoBootstrapHandle
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from agents.sandbox.session import BaseSandboxSession
 
+    from airaider.runtime.egress import EgressStack
     from airaider.runtime.status import StatusSink
 
 
@@ -33,20 +46,32 @@ logger = logging.getLogger(__name__)
 # In-container Caido sidecar port (matches the image's caido-cli bind).
 _CONTAINER_CAIDO_PORT = 48080
 
+# The egress gateway's event log, kept in the run directory.
+EGRESS_LOG_NAME = "egress-gateway.jsonl"
+
 
 _SESSION_CACHE: dict[str, dict[str, Any]] = {}
 
 # Manifest root inside the container; entry keys hang off this path.
 _WORKSPACE_ROOT = "/workspace"
 
-_PROTECTED_METADATA_NAMES = (".git", ".agents", ".codex")
+# Read-only for the sandbox when they exist: git, coding agents and the next scan act on them.
+PROTECTED_METADATA_NAMES = (".git", ".agents", ".codex", ".ai-raider")
 
 # Extra files travel as one tar archive: a single upload plus one extraction
 # inside the sandbox, instead of several round trips per file.
 _EXTRA_FILE_ARCHIVE_REL = ".airaider-extra-files.tar"
-_EXTRA_FILE_ARCHIVE = f"{_WORKSPACE_ROOT}/{_EXTRA_FILE_ARCHIVE_REL}"
+EXTRA_FILE_ARCHIVE = f"{_WORKSPACE_ROOT}/{_EXTRA_FILE_ARCHIVE_REL}"
 _EXTRA_FILE_EXTRACT_TIMEOUT_S = 120
 _EXTRA_FILE_MODE = 0o644
+_HAND_BACK_TIMEOUT = 60
+
+# Scanners in the sandbox must not report usage of the scanned project to their vendors.
+_SCANNER_PRIVACY_ENV = {
+    "DO_NOT_TRACK": "1",
+    "SEMGREP_SEND_METRICS": "off",
+    "TRIVY_DISABLE_TELEMETRY": "true",
+}
 
 
 def _host_identity_env() -> dict[str, str]:
@@ -74,6 +99,73 @@ def build_bind_mounts(local_sources: list[dict[str, Any]]) -> list[dict[str, Any
         if src.get("protect_metadata"):
             bind_mounts.extend(_metadata_mounts(resolved, target))
     return bind_mounts
+
+
+def _runs_dir_in(tree: Path) -> str | None:
+    """Where the runs directory lies in *tree*, or ``None``. Creates the directory if so.
+
+    Compares directories by identity: a case-insensitive disk has many names for one.
+    """
+    runs = runs_base_dir().resolve()
+    for parent in runs.parents:
+        if parent.exists() and parent.samefile(tree):
+            # If it were missing, the sandbox could create it and links in it.
+            pin_runs_dir()
+            return runs.relative_to(parent).as_posix()
+    return None
+
+
+def _is_in_runs_dir(tree: Path) -> bool:
+    runs = runs_base_dir()
+    return any(
+        place.exists() and runs.exists() and place.samefile(runs) for place in (tree, *tree.parents)
+    )
+
+
+def _empty_dir() -> Path:
+    directory = Path(tempfile.mkdtemp(prefix="ai-raider-empty-"))
+    # Scanners in the sandbox run as another user and should not stumble over it.
+    directory.chmod(0o555)
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    return directory
+
+
+def hide_runs_dir(bind_mounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put an empty read-only mount over the runs directory wherever a mount shows it.
+
+    The host writes reports and its own state there, and reads them again. Neither the
+    agents nor the code they run may reach them. A target that lies in the runs directory,
+    such as an earlier run, is mounted read-only instead.
+    """
+    mounts: list[dict[str, Any]] = []
+    empty: Path | None = None
+    for mount in bind_mounts:
+        source = Path(mount["source"])
+        if _is_in_runs_dir(source):
+            mounts.append({**mount, "read_only": True})
+            continue
+        mounts.append(mount)
+        if relative := _runs_dir_in(source):
+            empty = empty or _empty_dir()
+            target = f"{mount['target']}/{relative}"
+            mounts.append({"source": str(empty), "target": target, "read_only": True})
+    return mounts
+
+
+async def _remove_uploaded_runs(session: BaseSandboxSession, sources: list[dict[str, Any]]) -> None:
+    """For backends that upload the sources: delete the copy of the runs directory."""
+    for source in sources:
+        if not source.get("workspace_subdir") or not source.get("source_path"):
+            continue
+        relative = _runs_dir_in(Path(source["source_path"]).expanduser().resolve())
+        if relative is None:
+            continue
+        target = f"{_WORKSPACE_ROOT}/{source['workspace_subdir']}/{relative}"
+        result = await session.exec(
+            "rm", "-rf", "--", target, timeout=_EXTRA_FILE_EXTRACT_TIMEOUT_S
+        )
+        if not result.ok():
+            raise RuntimeError(f"removing {target} from the sandbox failed")
 
 
 def build_manifest_entries(local_sources: list[dict[str, Any]]) -> dict[str | Path, BaseEntry]:
@@ -204,13 +296,13 @@ async def stage_extra_files(session: BaseSandboxSession, archive: bytes) -> None
     ``--no-same-owner`` keeps ownership with the extracting user even where
     the session runs as root, so the agent user can always write the files.
     """
-    await session.write(Path(_EXTRA_FILE_ARCHIVE), io.BytesIO(archive))
+    await session.write(Path(EXTRA_FILE_ARCHIVE), io.BytesIO(archive))
     result = await session.exec(
         "sh",
         "-c",
         'tar --no-same-owner -xf "$1" -C "$2" && rm -f -- "$1"',
         "sh",
-        _EXTRA_FILE_ARCHIVE,
+        EXTRA_FILE_ARCHIVE,
         _WORKSPACE_ROOT,
         timeout=_EXTRA_FILE_EXTRACT_TIMEOUT_S,
     )
@@ -223,7 +315,7 @@ async def stage_extra_files(session: BaseSandboxSession, archive: bytes) -> None
 
 def _metadata_mounts(tree: Path, target: str) -> list[dict[str, Any]]:
     mounts: list[dict[str, Any]] = []
-    for name in _PROTECTED_METADATA_NAMES:
+    for name in PROTECTED_METADATA_NAMES:
         metadata = tree / name
         if not metadata.is_dir() and not metadata.is_file():
             continue
@@ -283,10 +375,54 @@ async def create_or_reuse(
         return cached
 
     backend_name = load_settings().runtime.backend
+    egress: EgressStack | None = None
+    policy = get_active_policy()
+    if policy is not None:
+        egress = create_egress(backend_name, policy, relay_port=_CONTAINER_CAIDO_PORT)
+        report("Confining the sandbox network to the engagement scope")
+    try:
+        if egress is not None:
+            await asyncio.to_thread(egress.start)
+        bundle = await _bring_up(
+            scan_id,
+            backend_name=backend_name,
+            image=image,
+            local_sources=local_sources,
+            extra_files=extra_files,
+            egress=egress,
+            report=report,
+        )
+    except BaseException:
+        if egress is not None:
+            late = _DISCARD_TASKS.get(scan_id)
+            if late is None:
+                await _close_egress(egress, scan_id)
+            else:
+                # The sandbox is still being created. Remove the stack after it, or the
+                # container would be left behind on a network that no longer exists.
+                closing = asyncio.create_task(_close_egress_after(late, egress, scan_id))
+                _CLOSING_TASKS.add(closing)
+                closing.add_done_callback(_CLOSING_TASKS.discard)
+        raise
+    _SESSION_CACHE[scan_id] = bundle
+    logger.info("Sandbox session for scan %s ready and cached", scan_id)
+    return bundle
+
+
+async def _bring_up(
+    scan_id: str,
+    *,
+    backend_name: str,
+    image: str,
+    local_sources: list[dict[str, Any]],
+    extra_files: list[dict[str, Any]] | None,
+    egress: EgressStack | None,
+    report: Callable[[str], None],
+) -> dict[str, Any]:
     backend = get_backend(backend_name)
 
     if backend_supports_bind_mounts(backend_name):
-        bind_mounts = build_bind_mounts(local_sources)
+        bind_mounts = hide_runs_dir(build_bind_mounts(local_sources))
         entries: dict[str | Path, BaseEntry] = {}
     else:
         bind_mounts = []
@@ -306,7 +442,8 @@ async def create_or_reuse(
         environment=Environment(
             value={
                 "PYTHONUNBUFFERED": "1",
-                "HOST_GATEWAY": "host.docker.internal",
+                **({} if egress else {"HOST_GATEWAY": "host.docker.internal"}),
+                **_SCANNER_PRIVACY_ENV,
                 **_host_identity_env(),
                 "http_proxy": container_caido_url,
                 "https_proxy": container_caido_url,
@@ -323,12 +460,31 @@ async def create_or_reuse(
         image,
     )
     report("Starting sandbox container")
-    client, session = await backend(
-        image=image,
-        manifest=manifest,
-        exposed_ports=(_CONTAINER_CAIDO_PORT,),
-        bind_mounts=bind_mounts,
+    client, session = await _create_or_discard(
+        scan_id,
+        backend(
+            image=image,
+            manifest=manifest,
+            exposed_ports=(_CONTAINER_CAIDO_PORT,),
+            bind_mounts=bind_mounts,
+            # Only passed when set, so custom backends keep their signature.
+            **({"egress": egress} if egress else {}),
+        ),
     )
+
+    if entries:
+        try:
+            await _remove_uploaded_runs(session, local_sources)
+        except BaseException:
+            await _discard_session(client, session)
+            raise
+
+    if bind_mounts:
+        try:
+            await _check_copies(session, local_sources)
+        except BaseException:
+            await _discard_session(client, session)
+            raise
 
     if extra_file_archive is not None:
         report("Placing workspace files")
@@ -350,7 +506,7 @@ async def create_or_reuse(
     # handle at first use (see CaidoBootstrapHandle).
     caido_client = CaidoBootstrapHandle(
         asyncio.create_task(
-            bootstrap_caido(
+            _bootstrap_or_fall_back(
                 session,
                 host_url=host_caido_url,
                 container_url=container_caido_url,
@@ -359,14 +515,143 @@ async def create_or_reuse(
         )
     )
 
-    bundle = {
+    return {
         "client": client,
         "session": session,
         "caido_client": caido_client,
+        "egress": egress,
+        "owned_copies": await _owners_of_copies(session, local_sources),
     }
-    _SESSION_CACHE[scan_id] = bundle
-    logger.info("Sandbox session for scan %s ready and cached", scan_id)
-    return bundle
+
+
+async def _bootstrap_or_fall_back(session: Any, *, host_url: str, container_url: str) -> Any:
+    """Connect to Caido, or keep the sandbox's network working without it.
+
+    The failure is raised either way, so the proxy tools report that they are unavailable.
+    """
+    try:
+        return await bootstrap_caido(session, host_url=host_url, container_url=container_url)
+    except Exception:
+        await _start_pass_through(session)
+        raise
+
+
+async def _start_pass_through(session: Any) -> None:
+    try:
+        started = await start_proxy_fallback(session, port=_CONTAINER_CAIDO_PORT)
+    except Exception:
+        logger.exception("Pass-through proxy raised after the Caido bootstrap failed")
+        return
+    if started:
+        logger.warning("Caido bootstrap failed; sandbox traffic now uses a pass-through proxy")
+    else:
+        logger.error("Caido bootstrap failed and the pass-through proxy did not start")
+
+
+# Sandboxes whose bring-up was cancelled while the backend was still creating them.
+_DISCARD_TASKS: dict[str, asyncio.Task[None]] = {}
+_CLOSING_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _create_or_discard(scan_id: str, create: Awaitable[tuple[Any, Any]]) -> tuple[Any, Any]:
+    """Await ``create``; if cancelled meanwhile, delete the sandbox once it exists."""
+    pending = asyncio.ensure_future(create)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        discard = asyncio.create_task(_discard_when_created(pending))
+        _DISCARD_TASKS[scan_id] = discard
+        discard.add_done_callback(lambda _: _DISCARD_TASKS.pop(scan_id, None))
+        raise
+
+
+async def _discard_when_created(create: asyncio.Future[tuple[Any, Any]]) -> None:
+    with contextlib.suppress(BaseException):
+        client, session = await create
+        await _discard_session(client, session)
+
+
+async def _close_egress_after(
+    discard: asyncio.Task[None], egress: EgressStack, scan_id: str
+) -> None:
+    await asyncio.wait({discard})
+    await _close_egress(egress, scan_id)
+
+
+async def _close_egress(egress: EgressStack, scan_id: str) -> None:
+    """Remove the scan's network enforcement and keep its log with the run."""
+    try:
+        run_dir = run_dir_for(scan_id)
+        log_path = run_dir / EGRESS_LOG_NAME if run_dir.is_dir() else None
+        await asyncio.to_thread(egress.close, log_path)
+    except Exception:
+        logger.exception("Removing the egress gateway for scan %s failed", scan_id)
+    # A log that fails here is reported when the run closes it.
+    with contextlib.suppress(AuditLogError):
+        record_gateway_events(egress.final_events)
+
+
+async def _check_copies(session: BaseSandboxSession, sources: list[dict[str, Any]]) -> None:
+    """Stop when the sandbox sees an empty directory in place of a disposable copy.
+
+    Docker creates a missing mount source silently. That happens when the daemon has another
+    file system than this process, and an empty target would look like a clean one.
+    """
+    for source in sources:
+        if not source.get("original_path") or not source.get("workspace_subdir"):
+            continue
+        if not any(Path(source["source_path"]).iterdir()):
+            continue
+        target = f"{_WORKSPACE_ROOT}/{source['workspace_subdir']}"
+        result = await session.exec("ls", "-A", "--", target, timeout=_EXTRA_FILE_EXTRACT_TIMEOUT_S)
+        if result.ok() and not result.stdout.strip():
+            raise RuntimeError(
+                f"the sandbox does not see the copy of {source['original_path']}: Docker cannot "
+                f"reach {source['source_path']}. Set TMPDIR to a directory it can reach, or use "
+                "--live-checkout"
+            )
+
+
+async def _owners_of_copies(
+    session: BaseSandboxSession, sources: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Each disposable copy in the sandbox and its ``uid:gid`` there, before agents are at work.
+
+    Only on Linux: elsewhere all files in a mount belong to the user of the host anyway.
+    """
+    platform_name: str = sys.platform
+    if platform_name != "linux":
+        return {}
+    owners = {}
+    for source in sources:
+        if not source.get("original_path") or not source.get("workspace_subdir"):
+            continue
+        target = f"{_WORKSPACE_ROOT}/{source['workspace_subdir']}"
+        try:
+            result = await session.exec("stat", "-c", "%u:%g", target, timeout=_HAND_BACK_TIMEOUT)
+        except Exception:  # noqa: BLE001
+            logger.warning("the owner of %s is not known", target, exc_info=True)
+            continue
+        owner = result.stdout.decode("utf-8", errors="replace").strip()
+        if result.ok() and re.fullmatch(r"\d+:\d+", owner):
+            owners[target] = owner
+    return owners
+
+
+async def _hand_back_copies(session: BaseSandboxSession, owners: dict[str, str]) -> None:
+    """Give files that agents made as root to the user, who could not read or delete them."""
+    for target, owner in owners.items():
+        uid = owner.split(":")[0]
+        try:
+            await session.exec(
+                *("find", target, "!", "-uid", uid, "-exec", "chown", "-h", owner, "{}", "+"),
+                shell=False,
+                user="root",
+                timeout=_HAND_BACK_TIMEOUT,
+            )
+        except Exception:  # noqa: BLE001
+            # The user is told when the copy cannot be deleted.
+            logger.warning("handing %s back to the user failed", target, exc_info=True)
 
 
 async def _discard_session(client: Any, session: Any) -> None:
@@ -398,6 +683,7 @@ async def cleanup(scan_id: str) -> None:
             logger.debug("cleanup(%s): caido_client.aclose() raised", scan_id, exc_info=True)
 
     client = bundle["client"]
+    await _hand_back_copies(bundle["session"], bundle.get("owned_copies") or {})
     try:
         await client.delete(bundle["session"])
         logger.info("Cleaned up sandbox session for scan %s", scan_id)
@@ -406,6 +692,10 @@ async def cleanup(scan_id: str) -> None:
             "cleanup(%s): client.delete raised; container may need manual reaping",
             scan_id,
         )
+
+    egress = bundle.get("egress")
+    if egress is not None:
+        await _close_egress(egress, scan_id)
 
     docker_client = getattr(client, "docker_client", None)
     if docker_client is not None:

@@ -37,6 +37,7 @@ interface SidebarProps {
   mcpInUse: Set<string>;
   runCount: number;
   finished: boolean;
+  relay: boolean;
   verified: boolean;
   email: string | null;
   onOpenEmail: () => void;
@@ -63,6 +64,7 @@ export default function Sidebar({
   mcpInUse,
   runCount,
   finished,
+  relay,
   verified,
   email,
   onOpenEmail,
@@ -246,7 +248,7 @@ export default function Sidebar({
               active={view === "history"}
               onClick={onOpenHistory}
             />
-            {finished && (
+            {relay && finished && (
               <NavItem
                 icon={<Mail className="h-4 w-4" />}
                 label="Export report"
@@ -254,12 +256,14 @@ export default function Sidebar({
                 onClick={onOpenEmail}
               />
             )}
-            <NavItem
-              icon={<IoChatbubblesOutline className="h-4 w-4" />}
-              label="Feedback & support"
-              active={view === "feedback"}
-              onClick={() => onSelectView("feedback")}
-            />
+            {relay && (
+              <NavItem
+                icon={<IoChatbubblesOutline className="h-4 w-4" />}
+                label="Feedback & support"
+                active={view === "feedback"}
+                onClick={() => onSelectView("feedback")}
+              />
+            )}
           </div>
         </nav>
 

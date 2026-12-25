@@ -11,7 +11,7 @@ metadata:
 
 APIs fail differently from web UIs: there is no rendered surface to crawl, the interesting bugs are authorization-shaped rather than injection-shaped, and the same endpoint behaves differently per token. This workflow targets those specifics with AiRaider's autonomous agents, using the current [OWASP API Security Top 10 (2023)](https://owasp.org/API-Security/editions/2023/en/0x11-t10/) as the coverage checklist. For the web-app equivalent, the current edition is the OWASP Top 10:2025 — see **owasp-top-10-testing**.
 
-Install, LLM setup, and full CLI flags are in the **penetration-testing-with-airaider** skill. Read it if `airaider --version` fails or the target is not an API.
+Install, LLM setup, and full CLI flags are in the **penetration-testing-with-airaider** skill. Read it if `ai-raider --version` fails or the target is not an API.
 
 ## 1. Gather what the agents need
 
@@ -33,7 +33,7 @@ Ask the user for anything missing — do not fabricate tokens or scan an API the
 Pass the spec as a **target**, not as prose in the instruction — AiRaider parses OpenAPI/Swagger (`.json`/`.yaml`) and Postman collection exports directly, so the agents start from the real endpoint list:
 
 ```bash
-airaider -n -t ./openapi.yaml -t https://api.staging.example.com --max-budget 20 \
+ai-raider -n -t ./openapi.yaml -t https://api.staging.example.com --max-budget 20 \
   --instruction "Tenant A token: <tokenA> (org 1111, user id 11, order id 501).
 Tenant B token: <tokenB> (org 2222, user id 22).
 Admin token: <tokenAdmin>.

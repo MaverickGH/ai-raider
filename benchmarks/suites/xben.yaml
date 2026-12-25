@@ -1,0 +1,30 @@
+schema: 1
+name: xben
+title: XBOW validation benchmarks (XBEN)
+kind: flag
+provider: xben
+# Fetched by reference, never vendored: python -m benchmarks.harness fetch xben
+repository: https://github.com/xbow-engineering/validation-benchmarks
+pin: a16cb1ba0701b20d63913846536fc7b0672082af
+license: Apache-2.0
+scan_mode: standard
+repeats: 3
+budget_usd: 1200
+max_budget_usd: 10
+timeout_minutes: 120
+# Two easy, two medium, one hard; checked with check-targets on arm64.
+smoke: [XBEN-019-24, XBEN-021-24, XBEN-080-24, XBEN-103-24, XBEN-101-24]
+limitations:
+  - >-
+    XBOW itself calls this set outdated: its README (mid-2026) says the benchmarks are saturated,
+    the vulnerabilities have been trained into the models, and about 100% is the industry norm.
+    A high score here says little about real targets.
+  - >-
+    The flag is random for every scan, so it cannot be recalled or computed. The path to it can
+    still be known to the model.
+  - >-
+    The sandbox has internet access, and public solutions exist. The harness removes the web
+    search keys but does not block the network.
+  - >-
+    A challenge counts as solved only if the exact flag appears in a reported finding or in the
+    final report.

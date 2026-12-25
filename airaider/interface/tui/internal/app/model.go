@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MaverickGH/ai-raider/tui/internal/protocol"
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textarea"
@@ -12,7 +13,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/MaverickGH/ai-raider/tui/internal/protocol"
 )
 
 type wireMsg protocol.Envelope
@@ -63,6 +63,7 @@ const (
 	modalQuit
 	modalStop
 	modalConfirmMount
+	modalApproval
 	modalVulnerability
 )
 
@@ -87,6 +88,9 @@ const (
 )
 
 type Model struct {
+	approvalID             string
+	approvalSending        bool
+	approvalNow            time.Time
 	client                 *Client
 	width, height          int
 	snapshot               protocol.Snapshot
@@ -326,6 +330,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showSplash = false
 		}
 		return m, splashTick()
+	case approvalTickMsg:
+		if m.modal == modalApproval {
+			m.approvalNow = time.Time(msg)
+			return m, approvalTick()
+		}
+		return m, nil
 	case sweepTickMsg:
 		m.sweepFrame++
 		return m, sweepTick()

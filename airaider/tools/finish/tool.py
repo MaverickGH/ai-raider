@@ -94,6 +94,7 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     letting the report imply it was clean.
     """
     from airaider.report.coverage import agents_from_graph, skill_coverage_gaps
+    from airaider.report.coverage_evidence import lacks_evidence
     from airaider.tools.coverage.tools import get_coverage_entries, outcome_counts
 
     entries = get_coverage_entries()
@@ -123,6 +124,16 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
             {"surface": e.get("surface", ""), "risk_area": e.get("risk_area", "")}
             for e in unresolved
         ]
+
+    unproven = [e for e in entries if lacks_evidence(e)]
+    if unproven:
+        summary["coverage_without_evidence"] = [
+            {"surface": e.get("surface", ""), "risk_area": e.get("risk_area", "")} for e in unproven
+        ]
+        summary["coverage_evidence_warning"] = (
+            f"{len(unproven)} surface(s) closed as 'no_issue_found' without evidence. The report "
+            "shows them as 'no evidence given', not as tested."
+        )
 
     gaps = skill_coverage_gaps(entries, agents_from_graph(agent_graph))
     if gaps:
@@ -238,12 +249,17 @@ async def finish_scan(
           remediation steps. End with retest/validation guidance.
 
     - **Formatting — use markdown in every field.** These fields may be
-      rendered into generated reports, so structure them clearly: lead
-      each section with a short ``# Heading``, use ``**bold**`` for labels/emphasis,
-      ``inline code`` for identifiers/paths/parameters, bullet or
-      numbered lists for enumerations, and fenced code blocks
-      (```` ```language ````) for any code/payload excerpts. Never emit
-      one flat wall of prose or leave code unformatted.
+      rendered into generated reports, so structure them clearly: use
+      ``**bold**`` for labels/emphasis, ``inline code`` for
+      identifiers/paths/parameters, bullet or numbered lists for
+      enumerations, and fenced code blocks (```` ```language ````) for
+      any code/payload excerpts. Never emit one flat wall of prose or
+      leave code unformatted.
+    - **Each field is a section body, not a document.** The report adds
+      the section title ("Executive Summary", "Methodology", ...) itself,
+      so do NOT start a field with a heading such as ``# Executive
+      Summary`` — it would print twice. Sub-headings (``##``) inside a
+      field are fine.
     - If **zero** vulnerabilities were found, say so plainly and
       characterize the posture positively; ``technical_analysis`` should
       summarize the areas tested and confirm no issues, and
@@ -252,8 +268,6 @@ async def finish_scan(
     Example (abbreviated — mirror this structure, not the wording)::
 
         executive_summary:
-            # Executive Summary
-
             An external assessment of the **Acme Customer Portal**
             identified multiple weaknesses that could lead to
             unauthorized access to customer data.
@@ -269,8 +283,6 @@ async def finish_scan(
             - Potential exposure of customer records across tenants.
 
         methodology:
-            # Methodology
-
             Conducted per the **OWASP WSTG**.
 
             **Engagement type:** Gray-box external test.
@@ -280,8 +292,6 @@ async def finish_scan(
             and tenant-isolation testing, input/SSRF testing.
 
         technical_analysis:
-            # Technical Analysis
-
             **Severity model** reflects exploitability x impact.
 
             1. **SSRF in URL preview** (Critical) — insufficient
@@ -293,8 +303,6 @@ async def finish_scan(
             no deny-by-default egress policy.
 
         recommendations:
-            # Recommendations
-
             **Immediate**
             1. Remediate SSRF: enforce a destination allowlist,
                deny-by-default, re-validate on every redirect hop.

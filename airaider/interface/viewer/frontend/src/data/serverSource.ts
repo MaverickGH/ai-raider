@@ -148,6 +148,8 @@ export async function fetchAll(runName?: string | null): Promise<LoadedRun> {
 export interface RunSeverityCounts {
   critical: number;
   high: number;
+  // Only sent when it occurs.
+  unknown?: number;
   medium: number;
   low: number;
 }
@@ -213,6 +215,8 @@ export async function fetchRuns(): Promise<RunsPayload> {
 
 export interface Capabilities {
   can_steer: boolean;
+  /** True only when the operator set a relay; without one no email feature exists. */
+  relay: boolean;
 }
 
 export type SteerResult = { ok: true } | { ok: false; error: string };
@@ -220,7 +224,7 @@ export type SteerResult = { ok: true } | { ok: false; error: string };
 /** GET /api/capabilities. can_steer is true only inside a live in-TUI scan. */
 export async function fetchCapabilities(): Promise<Capabilities> {
   const obj = (await getJson("/api/capabilities")) as Partial<Capabilities>;
-  return { can_steer: obj?.can_steer === true };
+  return { can_steer: obj?.can_steer === true, relay: obj?.relay === true };
 }
 
 /** POST /api/agents/steer. Sends a steering instruction to a running agent. */
@@ -237,7 +241,7 @@ export type SubmitFeedbackResult = { ok: true } | { ok: false; error: string };
 
 /**
  * POST /api/feedback. Sends a feedback message plus a work email (no
- * verification) to the local server, which relays it to AiRaider.
+ * verification) to the local server, which passes it to the configured relay.
  */
 export async function submitFeedback(
   message: string,

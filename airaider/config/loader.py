@@ -33,6 +33,11 @@ _cached: Settings | None = None
 _LINKED_LLM_FIELDS = ("model", "api_key", "api_base")
 
 
+def default_config_path() -> Path:
+    """The settings file used when no other one is named."""
+    return _DEFAULT_PATH
+
+
 def load_settings() -> Settings:
     """Resolve settings from env + JSON file + defaults. Memoized.
 
@@ -60,6 +65,11 @@ def apply_config_override(path: Path) -> None:
     logger.info("config override applied: %s", path)
 
 
+# Meant for one scan when it comes from the environment. Saved, it would silently let the
+# agents of every later scan write to the user's files. Set in the file, it does stay.
+_NOT_SAVED = frozenset({"AIRAIDER_LIVE_CHECKOUT"})
+
+
 def persist_current() -> None:
     """Merge currently-set env vars into the active config file (0o600).
 
@@ -80,7 +90,7 @@ def persist_current() -> None:
         for finfo in type(sub_model).model_fields.values():
             aliases = [alias.upper() for alias in _aliases_for(finfo)]
             active = next((alias for alias in aliases if alias in os.environ), None)
-            if active is None:
+            if active is None or active in _NOT_SAVED:
                 continue
             for alias in aliases:
                 env_block.pop(alias, None)
@@ -151,6 +161,8 @@ def _drop_stale_llm_connection(env_block: dict[str, Any]) -> dict[str, Any]:
     if not changed:
         return env_block
     stale = {alias for aliases in linked_aliases for alias in aliases}
+    # The saved effort models belonged to the old connection; the reverse does not hold.
+    stale.update(a.upper() for a in _aliases_for(LlmSettings.model_fields["effort_models"]))
     return {k: v for k, v in env_block.items() if k not in stale}
 
 

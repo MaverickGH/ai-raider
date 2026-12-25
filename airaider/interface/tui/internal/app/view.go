@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/MaverickGH/ai-raider/tui/internal/protocol"
 	"github.com/MaverickGH/ai-raider/tui/internal/render"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // eventSpan records which content lines of the chat trace belong to an
@@ -259,7 +259,7 @@ func (m Model) viewInner() string {
 	if m.snapshot.SetupMode {
 		main = m.setupView()
 	}
-	if m.modal == modalConfirmMount {
+	if m.modal == modalConfirmMount || m.modal == modalApproval {
 		// A corner prompt, not a dialog: it sits out of the way in the live view
 		// while the scan waits on the answer.
 		main = m.cornerOverlay(main, m.modalView())
@@ -810,6 +810,9 @@ func (m Model) statusView(width int) string {
 		case "budget_paused":
 			left = lipgloss.NewStyle().Foreground(amber).Render("Budget limit reached") +
 				lipgloss.NewStyle().Foreground(dim).Render(" · Send a message to continue")
+			if msg := agent.ErrorMessage; msg != "" {
+				left = statusMessage(msg, amber, " · Restore it, then send a message", width)
+			}
 			right = quitHint
 		case "completed":
 			left = lipgloss.NewStyle().Foreground(mid).Render("Agent completed")

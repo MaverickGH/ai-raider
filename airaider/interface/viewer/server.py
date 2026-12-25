@@ -78,15 +78,11 @@ def run_list_entry(run_dir: Path) -> dict[str, Any]:
     }
 
 
-def build_runs_payload(base_dir: Path, *, verified: bool) -> dict[str, Any]:
-    """The /api/runs payload. Gates the run list behind email verification.
-
-    The count is always advertised so the UI can tease the history, but the
-    entries only appear once the viewer is verified.
-    """
+def build_runs_payload(base_dir: Path, *, unlocked: bool) -> dict[str, Any]:
+    """The /api/runs payload. A locked caller gets the count but no entries."""
     run_dirs = _iter_run_dirs(base_dir)
     count = len(run_dirs)
-    if not verified:
+    if not unlocked:
         return {"locked": True, "count": count, "runs": []}
     return {"locked": False, "count": count, "runs": [run_list_entry(d) for d in run_dirs]}
 
@@ -105,6 +101,31 @@ def resolve_run_dir(base_dir: Path, run_param: str | None, default_run_dir: Path
     if candidate.parent != base or not run_record_path(candidate).is_file():
         return None
     return candidate
+
+
+# The page loads only what this server sends. Scan output is attacker-controlled
+# text, so a remote image in a finding must not make the browser call out either.
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+# POST endpoints that exist only while a relay is configured.
+_RELAY_ENDPOINTS = frozenset(
+    {
+        "/api/auth/otp/start",
+        "/api/auth/otp/verify",
+        "/api/auth/forget",
+        "/api/report/send",
+        "/api/feedback",
+    }
+)
 
 
 # Prefix of the cookie carrying the per-process session capability. The bound
@@ -148,6 +169,14 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
     class ViewerHandler(BaseHTTPRequestHandler):
         server_version = "AiRaiderViewer/1.0"
 
+        def end_headers(self) -> None:
+            # The viewer holds controls that act on a click, so no other page may frame it.
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", _CONTENT_SECURITY_POLICY)
+            # Links to a target or a repository must not carry the viewer address.
+            self.send_header("Referrer-Policy", "no-referrer")
+            super().end_headers()
+
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             logger.debug("viewer %s - %s", self.address_string(), format % args)
 
@@ -171,7 +200,9 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
             try:
-                if path == "/api/event":
+                if path in _RELAY_ENDPOINTS and not auth.relay_configured():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "relay_disabled"})
+                elif path == "/api/event":
                     self._handle_event()
                 elif path == "/api/auth/otp/start":
                     self._handle_otp_start()
@@ -236,19 +267,25 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
 
         def _handle_api(self, path: str, query: dict[str, list[str]]) -> None:
             # The cross-run history list (/api/runs) unlocks its entries only for
-            # a caller that holds this process's session capability *and* is
-            # email verified, so merely reaching an exposed --host port never
-            # leaks the run list (the payload still advertises the count as a
-            # teaser).
+            # a caller that holds this process's session capability, so merely
+            # reaching an exposed --host port never leaks the run list. With a
+            # relay configured the caller must also be email verified.
             if path == "/api/runs":
-                unlocked = self._has_session() and auth.is_verified()
-                payload = build_runs_payload(state.base_dir, verified=unlocked)
+                unlocked = self._has_session() and auth.history_unlocked()
+                payload = build_runs_payload(state.base_dir, unlocked=unlocked)
                 self._send_json(HTTPStatus.OK, payload)
                 return
             if path == "/api/capabilities":
                 # Steering is only possible when the viewer shares a live scan's
                 # coordinator + event loop (the TUI launcher wires a handler).
-                self._send_json(HTTPStatus.OK, {"can_steer": state.steer_handler is not None})
+                # Email features exist only when the operator configured a relay.
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "can_steer": state.steer_handler is not None,
+                        "relay": auth.relay_configured(),
+                    },
+                )
                 return
             if path == "/api/auth/status":
                 self._handle_auth_status()
@@ -268,10 +305,10 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown run"})
                 return
 
-            # Any run other than the one used to launch the viewer is part of the
-            # email-gated history. The session check above applies to both paths;
-            # verification adds a second gate for historical run data.
-            if run_dir.resolve() != state.run_dir.resolve() and not auth.is_verified():
+            # With a relay, any run other than the one used to launch the viewer
+            # is part of the email-gated history. The session check above applies
+            # to both paths; verification adds a second gate.
+            if run_dir.resolve() != state.run_dir.resolve() and not auth.history_unlocked():
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unverified"})
                 return
 
@@ -293,7 +330,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             # Verification is reported through is_verified() so an expired record
             # is advertised as unverified -- otherwise the SPA would suppress
             # re-verification while history stays locked, stranding the user.
-            if not self._has_session():
+            if not self._has_session() or not auth.relay_configured():
                 self._send_json(HTTPStatus.OK, {"verified": False, "email": None})
                 return
             record = auth.read_auth()
@@ -463,6 +500,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 "invalid_code": HTTPStatus.FORBIDDEN,
                 "reverify": HTTPStatus.UNAUTHORIZED,
                 "forbidden": HTTPStatus.FORBIDDEN,
+                "relay_disabled": HTTPStatus.NOT_FOUND,
                 "too_large": HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 "unavailable": HTTPStatus.BAD_GATEWAY,
             }

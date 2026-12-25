@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------------------
 # Builder stage: compile the Go tools here so the Go toolchain (~225MB) and the
 # module/build caches never reach the runtime image. The resulting binaries are
-# statically linked and copied into the final stage.
+# statically linked and copied into the final stage. Katana is built from its
+# source with a newer pgx, and gitleaks is compiled here as well.
 # ---------------------------------------------------------------------------
 FROM kalilinux/kali-rolling:latest AS gobuilder
 
@@ -11,13 +12,21 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends golang-go git ca-certificates
 
 ENV GOBIN=/out/bin
+ENV CGO_ENABLED=0
 RUN mkdir -p /out/bin && \
-    go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest && \
-    go install -v github.com/projectdiscovery/katana/cmd/katana@latest && \
-    go install -v github.com/projectdiscovery/cvemap/cmd/vulnx@latest && \
-    go install -v github.com/jaeles-project/gospider@latest && \
-    go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@latest && \
-    go install -v golang.org/x/vuln/cmd/govulncheck@latest
+    go install -v github.com/projectdiscovery/httpx/cmd/httpx@v1.13.1 && \
+    go install -v github.com/projectdiscovery/cvemap/cmd/vulnx@v1.0.0 && \
+    go install -v github.com/jaeles-project/gospider@v1.1.6 && \
+    go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.4.1 && \
+    go install -v golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+RUN git clone --depth 1 --branch v1.8.0 https://github.com/projectdiscovery/katana.git /tmp/katana && \
+    cd /tmp/katana && \
+    go get github.com/jackc/pgx/v5@v5.9.0 && \
+    go mod tidy && \
+    go build -o /out/bin/katana ./cmd/katana
+
+RUN GOBIN=/out/gitleaks go install -v -ldflags "-X github.com/zricethezav/gitleaks/v8/version.Version=8.30.1" github.com/zricethezav/gitleaks/v8@v8.30.1
 
 # ---------------------------------------------------------------------------
 # Runtime stage
@@ -85,7 +94,20 @@ USER root
 RUN cp /app/certs/ca.crt /usr/local/share/ca-certificates/ca.crt && \
     update-ca-certificates
 
-RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+ARG UV_VERSION=0.12.2
+ARG UV_SHA256_X86=d66e96b5f1ca3b99806eee283a8125d33a0bd669e6e6d9bc4ab7ffda63c41bf4
+ARG UV_SHA256_AARCH64=19b7f1f66895261fbaa07f8ea91da0f86337ad4e47efa594e87641c1718ffc52
+RUN set -eux; \
+    case "$(uname -m)" in \
+        x86_64) UV_ARCH="x86_64"; UV_SHA256="${UV_SHA256_X86}" ;; \
+        aarch64|arm64) UV_ARCH="aarch64"; UV_SHA256="${UV_SHA256_AARCH64}" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${UV_ARCH}-unknown-linux-gnu.tar.gz" -o /tmp/uv.tgz; \
+    echo "${UV_SHA256}  /tmp/uv.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 --no-same-owner; \
+    rm -f /tmp/uv.tgz; \
+    uv --version
 
 USER pentester
 WORKDIR /tmp
@@ -95,19 +117,19 @@ COPY --from=gobuilder --chown=pentester:pentester /out/bin/ /home/pentester/go/b
 
 RUN nuclei -update-templates
 
-RUN pipx install arjun && \
-    pipx install dirsearch && \
+RUN pipx install arjun==2.2.7 && \
+    pipx install dirsearch==0.4.3.post1 && \
     pipx inject dirsearch 'setuptools<81' && \
-    pipx install wafw00f
+    pipx install wafw00f==2.4.2
 
 ENV NPM_CONFIG_PREFIX=/home/pentester/.npm-global
 RUN mkdir -p /home/pentester/.npm-global
 
-RUN npm install -g retire@latest && \
-    npm install -g eslint@latest && \
-    npm install -g js-beautify@latest && \
-    npm install -g @ast-grep/cli@latest && \
-    npm install -g tree-sitter-cli@latest && \
+RUN npm install -g retire@5.4.3 && \
+    npm install -g eslint@10.8.0 && \
+    npm install -g js-beautify@2.0.3 && \
+    npm install -g @ast-grep/cli@0.45.0 && \
+    npm install -g tree-sitter-cli@0.26.11 && \
     npm install -g agent-browser@0.26.0 && \
     npm cache clean --force && \
     # ast-grep ships two identical binaries (`ast-grep` and `sg`); dedupe (~52MB)
@@ -137,14 +159,25 @@ RUN /home/pentester/.npm-global/bin/agent-browser doctor --offline --quick
 RUN set -eux; \
     TS_PARSER_DIR="/home/pentester/.tree-sitter/parsers"; \
     mkdir -p "${TS_PARSER_DIR}"; \
-    for repo in tree-sitter-java tree-sitter-javascript tree-sitter-python tree-sitter-go tree-sitter-bash tree-sitter-json tree-sitter-yaml tree-sitter-typescript; do \
+    for pin in \
+        tree-sitter-java@e10607b45ff745f5f876bfa3e94fbcc6b44bdc11 \
+        tree-sitter-javascript@58404d8cf191d69f2674a8fd507bd5776f46cb11 \
+        tree-sitter-python@26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64 \
+        tree-sitter-go@2346a3ab1bb3857b48b29d779a1ef9799a248cd7 \
+        tree-sitter-bash@a06c2e4415e9bc0346c6b86d401879ffb44058f7 \
+        tree-sitter-json@001c28d7a29832b06b0e831ec77845553c89b56d \
+        tree-sitter-yaml@a1c4812a73ec5e089de8e441fdea3a921e8d5079 \
+        tree-sitter-typescript@75b3874edb2dc714fb1fd77a32013d0f8699989f; do \
+        repo="${pin%@*}"; \
         if [ "$repo" = "tree-sitter-yaml" ]; then \
             repo_url="https://github.com/tree-sitter-grammars/${repo}.git"; \
         else \
             repo_url="https://github.com/tree-sitter/${repo}.git"; \
         fi; \
         if [ ! -d "${TS_PARSER_DIR}/${repo}" ]; then \
-            git clone --depth 1 "${repo_url}" "${TS_PARSER_DIR}/${repo}"; \
+            git init -q "${TS_PARSER_DIR}/${repo}"; \
+            git -C "${TS_PARSER_DIR}/${repo}" fetch -q --depth 1 "${repo_url}" "${pin#*@}"; \
+            git -C "${TS_PARSER_DIR}/${repo}" checkout -q FETCH_HEAD; \
         fi; \
     done; \
     if [ -d "${TS_PARSER_DIR}/tree-sitter-typescript/typescript" ]; then \
@@ -163,10 +196,13 @@ RUN set -eux; \
 
 WORKDIR /home/pentester/tools
 RUN git clone https://github.com/aravind0x7/JS-Snooper.git && \
+    git -C JS-Snooper checkout -q 932704cbce1a04ebe89a558f395a6e474e01b15b && \
     chmod +x JS-Snooper/js_snooper.sh && \
     git clone https://github.com/xchopath/jsniper.sh.git && \
+    git -C jsniper.sh checkout -q 65d0b508dc88e6de3dfe6ac60e6d89eca22be686 && \
     chmod +x jsniper.sh/jsniper.sh && \
     git clone https://github.com/ticarpi/jwt_tool.git && \
+    git -C jwt_tool checkout -q 3bc7407cf2222d6a821dcc19c776e5a1b1cb9a9b && \
     chmod +x jwt_tool/jwt_tool.py
 
 USER root
@@ -176,32 +212,60 @@ USER root
 # overwrite a root-owned binary under /usr/local/bin, which otherwise fails with
 # "cannot move binary" and aborts the scan. Pin the initial version for
 # reproducible builds; self-update then pulls fresh detectors at runtime.
-ARG TRUFFLEHOG_VERSION=3.95.9
-RUN curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /home/pentester/.local/bin "v${TRUFFLEHOG_VERSION}" && \
-    chown -R pentester:pentester /home/pentester/.local
+ARG TRUFFLEHOG_VERSION=3.99.2
+ARG TRUFFLEHOG_SHA256_X86=3c7b0d1dc4278294269bfdd7594bca8bb28c78da0a4a06ad202ded37b48deca4
+ARG TRUFFLEHOG_SHA256_AARCH64=929b81efffca752eafd58bf6f17bf725d354f338636a7bbbee65c086d2f9ddf3
 RUN set -eux; \
-    ARCH="$(uname -m)"; \
-    case "$ARCH" in \
-        x86_64) GITLEAKS_ARCH="x64" ;; \
-        aarch64|arm64) GITLEAKS_ARCH="arm64" ;; \
-        *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+    case "$(uname -m)" in \
+        x86_64) TH_ARCH="amd64"; TH_SHA256="${TRUFFLEHOG_SHA256_X86}" ;; \
+        aarch64|arm64) TH_ARCH="arm64"; TH_SHA256="${TRUFFLEHOG_SHA256_AARCH64}" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    TAG="$(curl -fsSL https://api.github.com/repos/gitleaks/gitleaks/releases/latest | jq -r .tag_name)"; \
-    curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/${TAG}/gitleaks_${TAG#v}_linux_${GITLEAKS_ARCH}.tar.gz" -o /tmp/gitleaks.tgz; \
-    tar -xzf /tmp/gitleaks.tgz -C /tmp; \
-    install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks; \
-    rm -f /tmp/gitleaks /tmp/gitleaks.tgz
+    curl -fsSL "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_${TH_ARCH}.tar.gz" -o /tmp/trufflehog.tgz; \
+    echo "${TH_SHA256}  /tmp/trufflehog.tgz" | sha256sum -c -; \
+    mkdir -p /home/pentester/.local/bin; \
+    tar -xzf /tmp/trufflehog.tgz -C /home/pentester/.local/bin trufflehog; \
+    rm -f /tmp/trufflehog.tgz; \
+    chown -R pentester:pentester /home/pentester/.local; \
+    /home/pentester/.local/bin/trufflehog --no-update --version
 
-RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+COPY --from=gobuilder /out/gitleaks/gitleaks /usr/local/bin/gitleaks
+
+ARG TRIVY_VERSION=0.76.1
+ARG TRIVY_SHA256_X86=c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+ARG TRIVY_SHA256_AARCH64=e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16a1f
+RUN set -eux; \
+    case "$(uname -m)" in \
+        x86_64) TRIVY_ARCH="64bit"; TRIVY_SHA256="${TRIVY_SHA256_X86}" ;; \
+        aarch64|arm64) TRIVY_ARCH="ARM64"; TRIVY_SHA256="${TRIVY_SHA256_AARCH64}" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TRIVY_ARCH}.tar.gz" -o /tmp/trivy.tgz; \
+    echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/trivy.tgz -C /tmp trivy; \
+    install -m 0755 /tmp/trivy /usr/local/bin/trivy; \
+    rm -f /tmp/trivy /tmp/trivy.tgz; \
+    trivy --version
 
 RUN apt-get install -y wapiti
 
+# CVE-2026-111497: out-of-bounds write in the brotli decoder, fixed in brotli 1.2.1.
+# node and curl load the shared library, python3-brotli brings its own copy. The build
+# fails if Kali's packages are older than the fix.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends libbrotli1 python3-brotli; \
+    for pkg in libbrotli1 python3-brotli; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge 1.2.1; \
+    done; \
+    node -e 'const z=require("zlib");z.brotliDecompressSync(z.brotliCompressSync(Buffer.from("ok")))'
+
 USER pentester
 
-RUN pipx install semgrep && \
-    pipx install bandit
+RUN pipx install semgrep==1.172.0 && \
+    pipx install bandit==1.9.4
 
-RUN npm install -g jshint
+RUN npm install -g jshint@2.13.6
 
 USER root
 
@@ -220,19 +284,21 @@ ENV VIRTUAL_ENV="/app/.venv"
 WORKDIR /app
 
 ARG CAIDO_VERSION=0.56.0
-RUN ARCH=$(uname -m) && \
-    if [ "$ARCH" = "x86_64" ]; then \
-        CAIDO_ARCH="x86_64"; \
-    elif [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
-        CAIDO_ARCH="aarch64"; \
-    else \
-        echo "Unsupported architecture: $ARCH" && exit 1; \
-    fi && \
-    wget -O caido-cli.tar.gz "https://caido.download/releases/v${CAIDO_VERSION}/caido-cli-v${CAIDO_VERSION}-linux-${CAIDO_ARCH}.tar.gz" && \
-    tar -xzf caido-cli.tar.gz && \
-    chmod +x caido-cli && \
-    rm caido-cli.tar.gz && \
-    mv caido-cli /usr/local/bin/
+ARG CAIDO_SHA256_X86=1bc13f1ad558cd333924890d9d09b73f1cdf6726b7855265cd4c4ddece0211d3
+ARG CAIDO_SHA256_AARCH64=5fe8c37ac0435ce5924014cf035902686051be86831824744e435636a62d3689
+RUN set -eux; \
+    case "$(uname -m)" in \
+        x86_64) CAIDO_ARCH="x86_64"; CAIDO_SHA256="${CAIDO_SHA256_X86}" ;; \
+        aarch64|arm64) CAIDO_ARCH="aarch64"; CAIDO_SHA256="${CAIDO_SHA256_AARCH64}" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://caido.download/releases/v${CAIDO_VERSION}/caido-cli-v${CAIDO_VERSION}-linux-${CAIDO_ARCH}.tar.gz" -o /tmp/caido.tgz; \
+    echo "${CAIDO_SHA256}  /tmp/caido.tgz" | sha256sum -c -; \
+    mkdir /tmp/caido; \
+    tar -xzf /tmp/caido.tgz -C /tmp/caido; \
+    install -m 0755 /tmp/caido/caido-cli /usr/local/bin/caido-cli; \
+    rm -rf /tmp/caido /tmp/caido.tgz; \
+    caido-cli --version
 
 ENV REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
@@ -241,9 +307,10 @@ RUN mkdir -p /workspace && chown -R pentester:pentester /workspace /app
 
 USER pentester
 RUN python3 -m venv /app/.venv && \
-    /app/.venv/bin/pip install --no-cache-dir caido-sdk-client && \
+    /app/.venv/bin/pip install --no-cache-dir caido-sdk-client==0.3.0 && \
     /app/.venv/bin/pip install --no-cache-dir \
-        requests httpx beautifulsoup4 lxml pyjwt cryptography && \
+        requests==2.34.2 httpx==0.28.1 beautifulsoup4==4.15.0 lxml==6.1.1 \
+        pyjwt==2.13.0 cryptography==50.0.0 && \
     /app/.venv/bin/pip install --no-cache-dir -r /home/pentester/tools/jwt_tool/requirements.txt && \
     printf '%s\n' \
         '#!/bin/bash' \

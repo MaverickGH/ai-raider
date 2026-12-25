@@ -15,10 +15,10 @@ AiRaider runs autonomous AI pentesting agents that dynamically exploit a target 
 
 ## Prerequisites
 
-1. **Docker running** — check with `docker info`. The first scan pulls the sandbox image automatically.
-2. **AiRaider installed** — check with `airaider --version`. Install if missing:
+1. **Docker running** — check with `docker info`. The sandbox image is built once, by `./containers/build-sandbox.sh` in the checkout; without it the scan stops and names that command.
+2. **AiRaider installed** — check with `ai-raider --version`. Install if missing:
    ```bash
-   git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .   # or: pipx install airaider-agent
+   git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e . && ./containers/build-sandbox.sh
    ```
 3. **LLM configured** — two environment variables:
    ```bash
@@ -33,29 +33,29 @@ Always use `-n` (non-interactive/headless) — the default TUI blocks agents. Al
 
 ```bash
 # Local code (white-box)
-airaider -n -t ./ --scan-mode standard --max-budget 10
+ai-raider -n -t ./ --scan-mode standard --max-budget 10
 
 # Deployed app / API (black-box)
-airaider -n -t https://staging.example.com --max-budget 20
+ai-raider -n -t https://staging.example.com --max-budget 20
 
 # Repo + deployed app together (best coverage)
-airaider -n -t https://github.com/org/app -t https://staging.example.com
+ai-raider -n -t https://github.com/org/app -t https://staging.example.com
 
 # Focused testing with credentials or scope hints
-airaider -n -t https://app.example.com \
+ai-raider -n -t https://app.example.com \
   --instruction "Use credentials user@example.com:pass123. Focus on IDOR and auth bypass."
 
 # API spec as a first-class target (OpenAPI/Swagger or a Postman collection export)
-airaider -n -t ./openapi.yaml -t https://api.staging.example.com
+ai-raider -n -t ./openapi.yaml -t https://api.staging.example.com
 
 # Many targets from a file, one per line
-airaider -n --target-list ./targets.txt --max-budget 30
+ai-raider -n --target-list ./targets.txt --max-budget 30
 
 # Give the agents a file to work with (wordlist, spec, notes) without making it a target
-airaider -n -t https://staging.example.com --workspace-file ./wordlist.txt --max-budget 20
+ai-raider -n -t https://staging.example.com --workspace-file ./wordlist.txt --max-budget 20
 ```
 
-A local path passed with `-t` is mounted into the sandbox **writable** — the agents can read and modify it, so point at a clean checkout, not uncommitted work you care about.
+The agents work in a disposable copy of a local path passed with `-t`, so your files stay unchanged. This default changed: older versions mounted the path writable. The copy includes uncommitted, untracked and ignored files, such as `.env`. If it does not fit on the disk, leave large directories out with `--copy-exclude PATTERN`; they are then not tested. Do not add `--live-checkout` unless the user asks for it: it lets the agents change the real files.
 
 Key flags:
 
@@ -67,8 +67,9 @@ Key flags:
 | `-m, --scan-mode` | `quick` (minutes) / `standard` (~30 min) / `deep` (hours, default). |
 | `--instruction` / `--instruction-file` | Credentials, focus areas, scope rules. |
 | `--workspace-file PATH[:DEST]` | Copy a file from this machine into `/workspace` before the scan, for a wordlist, a spec, or notes. Repeatable. |
-| `--max-budget USD` | Hard LLM spend cap; scan wraps up cleanly at the limit. |
+| `--max-budget USD` | LLM spend limit. No new call starts once it is reached, but calls already running are still paid, so the spend can end slightly above it. The agents are warned before it; a scan that reaches it stops unfinished and exits `1` (`2` with findings). |
 | `--max-turns N` | Per-agent turn cap (default 500). |
+| `--fail-on SEVERITY` | Headless only: exit `2` only for findings at or above `critical`/`high`/`medium`/`low`/`info`. Default: any finding. |
 | `--resume RUN_NAME` | Resume a prior run from `ai-raider_runs/`, with its agent history and targets. Cannot be combined with `-t`. |
 | `--scope-mode` | For code targets: `auto` (diff-scope in CI/headless), `diff` (force changed files only), `full` (whole tree). |
 | `--diff-base REF` | Branch or commit that `diff` scope compares against. Defaults to the repo's default branch. |
@@ -77,11 +78,11 @@ Scans take minutes (`quick`) to hours (`deep`). Run them in the background and p
 
 ### Exit codes (headless)
 
-- `0` — finished with no validated vulnerabilities **in what was analyzed**
-- `1` — fatal error (missing env vars, Docker down, bad config)
-- `2` — vulnerabilities found
+- `0` — finished with no validated vulnerabilities **in what was analyzed** (with `--fail-on`, none at or above the threshold; lower ones are still in the artifacts)
+- `1` — fatal error (missing env vars, Docker down, bad config), or the scan did not finish (budget reached, model refusal, pause)
+- `2` — vulnerabilities found (with `--fail-on`, at least one at or above that severity)
 
-A `0` is not proof of full coverage: if `--max-budget`/`--max-turns` is reached before the scan completes, it wraps up early and still exits `0`. When you need assurance the scan finished, give it enough budget and check `ai-raider_runs/<run>/run.json`: a hard budget stop leaves `status: "stopped"`, but an agent that wrapped up early on a budget *warning* still calls `finish_scan` and records `"completed"` — so also sanity-check the run's cost against `--max-budget` and the report's stated coverage before treating a clean result as full coverage.
+A `0` is not proof of full coverage: an agent that wrapped up early on a budget *warning* still calls `finish_scan`, so the run is `"completed"` with partial coverage. Give it enough budget, compare the cost in `run.json` with `--max-budget`, and read the coverage in the report before treating a clean result as full coverage. A run cut off by the budget itself exits `1` (or `2` with findings) and has `status: "stopped"`.
 
 ### Reading results
 

@@ -48,6 +48,23 @@ def test_resolves_common_bare_model_names() -> None:
         resolve_litellm_model.cache_clear()
 
 
+def test_resolver_never_picks_a_provider_that_logs_in_interactively() -> None:
+    # Pricing through github_copilot/ makes LiteLLM open a device login and
+    # block until someone approves it, which froze the scan's event loop.
+    price = {"input_cost_per_token": 3.0, "output_cost_per_token": 4.0}
+    catalog = {
+        "github_copilot/claude-x": {},
+        "chatgpt/claude-x": {},
+        "github_copilot/only-here": {},
+        "vercel/claude-x": price,
+    }
+    with patch.object(litellm, "model_cost", catalog):
+        resolve_litellm_model.cache_clear()
+        assert resolve_litellm_model("openrouter/anthropic/claude-x") == "vercel/claude-x"
+        assert resolve_litellm_model("only-here") is None
+    resolve_litellm_model.cache_clear()
+
+
 def test_resolver_returns_none_for_unresolvable_model() -> None:
     resolve_litellm_model.cache_clear()
     assert resolve_litellm_model("provider/not-a-real-model") is None
@@ -76,7 +93,7 @@ def test_ledger_prefers_observed_cost_over_estimate() -> None:
     ledger = LLMUsageLedger()
 
     with patch("litellm.completion_cost", return_value=0.42):
-        ledger.record(agent_id="a", usage=usage, model="openai/deepseek-v4-flash")
+        ledger.record(agent_id="a", usage=usage, model="deepseek/deepseek-v4-flash")
     ledger.record_observed_cost(0.17)
 
     assert ledger.total_cost == 0.17

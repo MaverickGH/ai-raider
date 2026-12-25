@@ -2,22 +2,31 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import inspect
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from agents.agent import ToolsToFinalOutputResult
 from agents.sandbox import SandboxAgent
 from agents.sandbox.capabilities import Filesystem, Shell
 from agents.sandbox.errors import InvalidManifestPathError
+from agents.sandbox.session.pty_types import PTY_YIELD_TIME_MS_MAX
+from agents.sandbox.util.token_truncation import formatted_truncate_text_with_token_count
 from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
 from airaider.agents.prompt import render_system_prompt
+from airaider.audit.calls import audited
+from airaider.authn.redaction import redact, redact_data
 from airaider.config import load_settings
+from airaider.config.tool_call_arguments import describe_malformed_arguments
+from airaider.core.action_approvals import check_action, separate_tool_timeout
+from airaider.core.untrusted import add_notice, sandbox_base_instructions, with_boundaries
+from airaider.engagement.run import refuse_text
 from airaider.tools.agents_graph.tools import (
     agent_finish,
     create_agent,
@@ -50,11 +59,13 @@ from airaider.tools.proxy.tools import (
 from airaider.tools.reporting.tool import (
     create_dependency_report,
     create_vulnerability_report,
+    delete_vulnerability_report,
     get_report,
     list_reports,
     update_vulnerability_report,
 )
 from airaider.tools.respond.tool import respond_to_user
+from airaider.tools.test_objects.tools import register_test_object, with_registration_reminder
 from airaider.tools.thinking.tool import think
 from airaider.tools.threat_model.tools import (
     amend_threat_model,
@@ -127,6 +138,8 @@ def _tool_output_limits() -> tuple[int, int]:
 
 
 async def _bound_result(result: Any) -> Any:
+    # Every tool result passes here on its way to the model and the run's history.
+    result = redact_data(result)
     if not isinstance(result, str):
         return result
     max_lines, max_bytes = _tool_output_limits()
@@ -134,7 +147,7 @@ async def _bound_result(result: Any) -> Any:
 
 
 def _format_tool_error(exc: Exception) -> str:
-    message = str(exc) or exc.__class__.__name__
+    message = redact(str(exc)) or exc.__class__.__name__
     max_lines, max_bytes = _tool_output_limits()
     return bound_text(message, max_lines=max_lines, max_bytes=max_bytes)
 
@@ -260,6 +273,10 @@ def _with_coerced_arguments(tool: FunctionTool) -> FunctionTool:
     nullish = tool.name.startswith(_QUERY_TOOL_PREFIXES)
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
+        malformed = describe_malformed_arguments(tool.name, raw_input)
+        if malformed is not None:
+            logger.debug("Tool %s got malformed arguments; asking the model to re-issue", tool.name)
+            return malformed
         return await invoke_tool(ctx, _coerce_arguments(raw_input, schema, nullish=nullish))
 
     tool.on_invoke_tool = invoke
@@ -341,10 +358,24 @@ def _bound_custom_tool(tool: CustomTool) -> CustomTool:
     return tool
 
 
+def _wrap_apply_patch(tool: CustomTool | FunctionTool) -> None:
+    invoke_tool = (
+        separate_tool_timeout(tool) if isinstance(tool, FunctionTool) else tool.on_invoke_tool
+    )
+
+    async def invoke(ctx: Any, raw_input: str) -> Any:
+        blocked = await check_action(ctx, "apply_patch", {"input": raw_input})
+        return blocked if blocked is not None else await invoke_tool(ctx, raw_input)
+
+    tool.on_invoke_tool = invoke
+
+
 def _configure_filesystem_tools(
     toolset: Any, *, chat_completions: bool, strict_schemas: bool = True
 ) -> None:
-    for name, tool in vars(toolset).items():
+    for name, tool in list(vars(toolset).items()):
+        if isinstance(tool, CustomTool | FunctionTool) and tool.name == "apply_patch":
+            _wrap_apply_patch(tool)
         if chat_completions:
             if isinstance(tool, CustomTool):
                 setattr(toolset, name, _custom_tool_as_function_tool(tool))
@@ -362,10 +393,18 @@ def _configure_filesystem_tools(
             setattr(
                 toolset,
                 name,
-                _with_bounded_result(
+                _function_tool_with_error_result(
                     _with_strictness(_with_coerced_arguments(tool), strict_schemas)
                 ),
             )
+    _finish_toolset(toolset)
+
+
+def _finish_toolset(toolset: Any) -> None:
+    """Record every call, then mark foreign text, outside all other wrappers of a tool."""
+    for name, tool in list(vars(toolset).items()):
+        if isinstance(tool, CustomTool | FunctionTool):
+            setattr(toolset, name, with_boundaries(audited(tool)))
 
 
 def _make_filesystem_configurator(*, chat_completions: bool, strict_schemas: bool) -> Any:
@@ -415,31 +454,110 @@ def _format_validation_error(tool_name: str, exc: ValidationError) -> str:
     return f"{tool_name}: invalid arguments — " + "; ".join(parts)
 
 
-def _apply_shell_output_cap(parsed: dict[str, Any]) -> None:
-    """Clamp the SDK shell tools' ``max_output_tokens`` to the configured
-    ceiling; a smaller explicit value is respected."""
+def _take_shell_output_cap(parsed: dict[str, Any]) -> int:
+    """Remove ``max_output_tokens`` from a shell call and return the limit to apply.
+
+    The SDK would cut the output before it is masked, and a half of a secret is not
+    recognized any more. A smaller explicit value than the configured one is respected.
+    """
     ceiling = load_settings().context.tool_output_max_tokens
-    requested = parsed.get("max_output_tokens")
-    parsed["max_output_tokens"] = (
-        ceiling if not isinstance(requested, int) or requested > ceiling else requested
-    )
+    requested = parsed.pop("max_output_tokens", None)
+    if not isinstance(requested, int) or isinstance(requested, bool):
+        return ceiling
+    return min(max(requested, 1), ceiling)
+
+
+def _mask_then_cap(result: Any, max_tokens: int) -> Any:
+    """What the SDK does with ``max_output_tokens``, but after masking."""
+    if not isinstance(result, str):
+        return result
+    result = redact(result)
+    header = _OUTPUT_HEADER_RE.search(result)
+    if header is None:
+        return result
+    output, original = formatted_truncate_text_with_token_count(result[header.end() :], max_tokens)
+    count = f"Original token count: {original}\n" if original is not None else ""
+    return f"{result[: header.start()]}{count}{header.group(0)}{output}"
+
+
+_EXEC_YIELD_CAP_S = PTY_YIELD_TIME_MS_MAX // 1000
+
+_EXEC_COMMAND_DESCRIPTION_NOTE = (
+    f"The wait for output is capped at {_EXEC_YIELD_CAP_S} s whatever yield_time_ms says. "
+    "A non-TTY command still running at the yield cannot be read later (write_stdin fails "
+    "on it and its output is lost): run anything longer in the background with its output "
+    "redirected to a file (`cmd > /tmp/out.log 2>&1 & echo $!`, then read the log and stop "
+    "the PID and any child processes when done), or start it with tty=true and poll with "
+    'write_stdin(session_id=<id>, chars="").'
+)
+
+_RUNNING_NON_TTY_NOTICE = (
+    "Note: this non-TTY process cannot be polled and its later output is lost. Wait for it "
+    "to finish or stop it before rerunning in the background (`cmd > /tmp/out.log 2>&1 & "
+    "echo $!`, then read the log and stop the PID and any child processes when done) or with "
+    "tty=true."
+)
+
+_PROCESS_RUNNING_RE = re.compile(r"^Process running with session ID \d+$", re.MULTILINE)
+_OUTPUT_HEADER_RE = re.compile(r"^Output:\n", re.MULTILINE)
+
+
+def _annotate_running_non_tty(parsed: dict[str, Any], result: Any) -> Any:
+    if parsed.get("tty") or not isinstance(result, str):
+        return result
+    header = _OUTPUT_HEADER_RE.search(result)
+    head_end = len(result) if header is None else header.start()
+    if _PROCESS_RUNNING_RE.search(result, 0, head_end) is None:
+        return result
+    notice = _RUNNING_NON_TTY_NOTICE
+    requested = parsed.get("yield_time_ms")
+    if isinstance(requested, int | float) and requested > PTY_YIELD_TIME_MS_MAX:
+        notice = (
+            f"Note: yield_time_ms={int(requested)} was capped at {PTY_YIELD_TIME_MS_MAX} "
+            f"({_EXEC_YIELD_CAP_S} s). " + notice.removeprefix("Note: ")
+        )
+    if add_notice(notice):
+        return result
+    if header is None:
+        return f"{result}\n{notice}"
+    return f"{result[: header.end()]}{notice}\n{result[header.end() :]}"
+
+
+# Linux PATH_MAX. A longer workdir is a runaway model turn spilling into the
+# argument, which would otherwise overflow the sandbox's argument-size limit.
+_WORKDIR_MAX_CHARS = 4096
 
 
 def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
-    invoke_tool = tool.on_invoke_tool
+    invoke_tool = separate_tool_timeout(tool)
+    tool.description = f"{tool.description.rstrip()} {_EXEC_COMMAND_DESCRIPTION_NOTE}"
 
-    async def invoke(ctx: Any, raw_input: str) -> Any:
+    async def invoke(  # noqa: PLR0911 - one return per reason not to run
+        ctx: Any, raw_input: str
+    ) -> Any:
         try:
             parsed = json.loads(raw_input)
         except (json.JSONDecodeError, TypeError):
             parsed = None
         if isinstance(parsed, dict):
+            if refusal := refuse_text(str(parsed.get("cmd") or "")):
+                return refusal
             if "shell" not in parsed:
                 parsed["shell"] = "bash"
-            _apply_shell_output_cap(parsed)
+            max_tokens = _take_shell_output_cap(parsed)
+            workdir = parsed.get("workdir")
+            if isinstance(workdir, str) and len(workdir) > _WORKDIR_MAX_CHARS:
+                return (
+                    "exec_command: the call was not executed because workdir is "
+                    f"{len(workdir)} characters long, so the arguments were malformed. "
+                    "Re-issue the call with workdir set to a directory path only."
+                )
             raw_input = json.dumps(parsed)
+            blocked = await check_action(ctx, "exec_command", cast("dict[str, Any]", parsed))
+            if blocked is not None:
+                return blocked
         try:
-            return await invoke_tool(ctx, raw_input)
+            result = await invoke_tool(ctx, raw_input)
         except ValidationError as exc:
             return _format_validation_error(tool.name, exc)
         except InvalidManifestPathError as exc:
@@ -449,13 +567,17 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                 "(or omitted to use the turn's cwd). "
                 f"Got: {rel!r}."
             )
+        result = with_registration_reminder(ctx, result)
+        if isinstance(parsed, dict):
+            return _annotate_running_non_tty(parsed, _mask_then_cap(result, max_tokens))
+        return result
 
     tool.on_invoke_tool = invoke
     return tool
 
 
 def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
-    invoke_tool = tool.on_invoke_tool
+    invoke_tool = separate_tool_timeout(tool)
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
         try:
@@ -463,22 +585,27 @@ def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, dict):
+            if refusal := refuse_text(str(parsed.get("chars") or "")):
+                return refusal
             if isinstance(parsed.get("chars"), str):
                 parsed["chars"] = _decode_chars_escape(parsed["chars"])
-            _apply_shell_output_cap(parsed)
+            max_tokens = _take_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
+            if parsed.get("chars"):
+                blocked = await check_action(ctx, "write_stdin", cast("dict[str, Any]", parsed))
+                if blocked is not None:
+                    return blocked
         try:
-            return await invoke_tool(ctx, raw_input)
+            result = with_registration_reminder(ctx, await invoke_tool(ctx, raw_input))
         except ValidationError as exc:
             return _format_validation_error(tool.name, exc)
+        return _mask_then_cap(result, max_tokens) if isinstance(parsed, dict) else result
 
     tool.on_invoke_tool = invoke
     return tool
 
 
-def _configure_shell_tools(
-    toolset: Any, *, chat_completions: bool, strict_schemas: bool = True
-) -> None:
+def _configure_shell_tools(toolset: Any, *, strict_schemas: bool = True) -> None:
     for name, tool in vars(toolset).items():
         if not isinstance(tool, FunctionTool):
             continue
@@ -487,16 +614,13 @@ def _configure_shell_tools(
             wrapped = _wrap_exec_command(wrapped)
         elif tool.name == "write_stdin":
             wrapped = _wrap_write_stdin(wrapped)
-        if chat_completions:
-            wrapped = _function_tool_with_error_result(wrapped)
-        setattr(toolset, name, wrapped)
+        setattr(toolset, name, _function_tool_with_error_result(wrapped))
+    _finish_toolset(toolset)
 
 
-def _make_shell_configurator(*, chat_completions: bool, strict_schemas: bool) -> Any:
+def _make_shell_configurator(*, strict_schemas: bool) -> Any:
     def configure(toolset: Any) -> None:
-        _configure_shell_tools(
-            toolset, chat_completions=chat_completions, strict_schemas=strict_schemas
-        )
+        _configure_shell_tools(toolset, strict_schemas=strict_schemas)
 
     return configure
 
@@ -558,6 +682,22 @@ def _finish_tool_use_behavior(
     return ToolsToFinalOutputResult(is_final_output=False, final_output=None)
 
 
+def _with_effort_scale(tool: FunctionTool, levels: int) -> FunctionTool:
+    """Require ``effort`` from 1 to ``levels``, or drop it when the scan has no scale."""
+    schema = copy.deepcopy(tool.params_json_schema)
+    required = [name for name in schema.get("required", []) if name != "effort"]
+    effort = schema["properties"].pop("effort")
+    if levels:
+        schema["properties"]["effort"] = {
+            "type": "integer",
+            "enum": list(range(1, levels + 1)),
+            "description": effort["description"],
+        }
+        required.append("effort")
+    schema["required"] = required
+    return dataclasses.replace(tool, params_json_schema=schema)
+
+
 _BASE_TOOLS: tuple[Tool, ...] = (
     think,
     load_skill,
@@ -583,6 +723,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     create_vulnerability_report,
     create_dependency_report,
     update_vulnerability_report,
+    delete_vulnerability_report,
     list_reports,
     get_report,
     list_requests,
@@ -658,6 +799,8 @@ def build_airaider_agent(
     system_prompt_context: dict[str, Any] | None = None,
     extra_tools: Sequence[Tool] | None = None,
     instructions_override: str | None = None,
+    effort_levels: int = 0,
+    action_approvals: bool = False,
 ) -> SandboxAgent[Any]:
     """Build a SandboxAgent for either root or child use.
 
@@ -670,6 +813,11 @@ def build_airaider_agent(
             registered via ``register_agent_tools``.
         instructions_override: Use this verbatim as the system prompt instead
             of rendering the built-in scan prompt.
+        effort_levels: When above zero, ``create_agent`` requires an effort
+            from 1 to this number for each child it spawns; otherwise it
+            takes none. Root and child agents get the same value.
+        action_approvals: Risky actions of this scan are checked, so agents get the
+            tool that registers what the test itself created.
     """
     if instructions_override is not None:
         instructions = instructions_override
@@ -685,16 +833,26 @@ def build_airaider_agent(
         )
 
     agent_tools = [*_EXTRA_TOOLS, *(extra_tools or [])]
+    if action_approvals:
+        agent_tools.append(register_test_object)
     if interactive:
         # Yielding to the user is only meaningful when one is attached.
         agent_tools.append(respond_to_user)
+    spawn_tool = _with_effort_scale(create_agent, effort_levels)
+    base_tools = [spawn_tool if t is create_agent else t for t in _BASE_TOOLS]
     if is_root:
-        tools: list[Tool] = [*_BASE_TOOLS, *agent_tools, finish_scan]
+        tools: list[Tool] = [*base_tools, *agent_tools, finish_scan]
     else:
-        tools = [*_BASE_TOOLS, *agent_tools, agent_finish]
+        tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [
-        _with_bounded_result(_with_strictness(_with_coerced_arguments(tool), strict_tool_schemas))
+        with_boundaries(
+            audited(
+                _with_bounded_result(
+                    _with_strictness(_with_coerced_arguments(tool), strict_tool_schemas)
+                )
+            )
+        )
         if isinstance(tool, FunctionTool)
         else tool
         for tool in tools
@@ -712,6 +870,7 @@ def build_airaider_agent(
 
     return SandboxAgent(
         name=name,
+        base_instructions=sandbox_base_instructions(),
         instructions=instructions,
         tools=tools,
         tool_use_behavior=_finish_tool_use_behavior,
@@ -725,7 +884,6 @@ def build_airaider_agent(
             ),
             Shell(
                 configure_tools=_make_shell_configurator(
-                    chat_completions=chat_completions_tools,
                     strict_schemas=strict_tool_schemas,
                 ),
             ),
@@ -742,6 +900,8 @@ def make_child_factory(
     chat_completions_tools: bool = False,
     strict_tool_schemas: bool = True,
     system_prompt_context: dict[str, Any] | None = None,
+    effort_levels: int = 0,
+    action_approvals: bool = False,
 ) -> Any:
     """Return the runner-owned builder used by ``spawn_child_agent``.
 
@@ -762,6 +922,8 @@ def make_child_factory(
             chat_completions_tools=chat_completions_tools,
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=system_prompt_context,
+            effort_levels=effort_levels,
+            action_approvals=action_approvals,
         )
 
     return _factory

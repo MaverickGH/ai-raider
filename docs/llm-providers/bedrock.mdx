@@ -5,16 +5,16 @@ description: "Configure AiRaider with models via AWS Bedrock"
 
 ## Installation
 
-Bedrock requires the AWS SDK dependency. Install AiRaider with the bedrock extra:
+Bedrock requires the AWS SDK dependency. In your AiRaider checkout, install the bedrock extra:
 
 ```bash
-pipx install "airaider-agent[bedrock]"
+uv pip install -e ".[bedrock]"
 ```
 
 ## Setup
 
 ```bash
-export AIRAIDER_LLM="bedrock/anthropic.claude-4-5-sonnet-20251022-v1:0"
+export AIRAIDER_LLM="bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0"
 ```
 
 No API key required—uses AWS credentials from environment.
@@ -44,10 +44,10 @@ Automatically uses instance role credentials.
 
 | Model | Description |
 |-------|-------------|
-| `bedrock/anthropic.claude-4-5-sonnet-20251022-v1:0` | Claude 4.5 Sonnet |
-| `bedrock/anthropic.claude-4-5-opus-20251022-v1:0` | Claude 4.5 Opus |
-| `bedrock/anthropic.claude-4-5-haiku-20251022-v1:0` | Claude 4.5 Haiku |
-| `bedrock/amazon.titan-text-premier-v2:0` | Amazon Titan Premier v2 |
+| `bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0` | Claude 4.5 Sonnet |
+| `bedrock/anthropic.claude-opus-4-5-20251101-v1:0` | Claude 4.5 Opus |
+| `bedrock/anthropic.claude-haiku-4-5-20251001-v1:0` | Claude 4.5 Haiku |
+| `bedrock/amazon.titan-text-premier-v1:0` | Amazon Titan Text Premier |
 
 ## Prerequisites
 

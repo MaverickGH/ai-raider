@@ -513,6 +513,16 @@ func (m Model) updateModalMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.modalChoice = 1
 			return m.updateModal(tea.KeyMsg{Type: tea.KeyEnter})
 		}
+	case modalApproval:
+		left, top, panel := m.mountPromptBounds()
+		if labelHitAt(panel, "Allow", left, top, msg.X, msg.Y) {
+			cmd := m.answerApproval(true)
+			return m, cmd
+		}
+		if labelHitAt(panel, "Block", left, top, msg.X, msg.Y) {
+			cmd := m.answerApproval(false)
+			return m, cmd
+		}
 	case modalConfirmMount:
 		left, top, panel := m.mountPromptBounds()
 		if labelHitAt(panel, mountConfirmLabel, left, top, msg.X, msg.Y) {
@@ -652,6 +662,10 @@ func (m Model) updateModal(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key.String() {
 	case "esc":
+		if m.modal == modalApproval {
+			cmd := m.answerApproval(false)
+			return m, cmd
+		}
 		if m.modal == modalConfirmMount {
 			// The backend is waiting on an answer; escape declines it.
 			cmd := m.answerMountConfirmation(false)
@@ -664,6 +678,10 @@ func (m Model) updateModal(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		modal, choice := m.modal, m.modalChoice
+		if modal == modalApproval {
+			cmd := m.answerApproval(choice == 0)
+			return m, cmd
+		}
 		if modal == modalConfirmMount {
 			// The snapshot closes this prompt once the backend has the answer.
 			// Bound to a variable first: the call restores the held prompt into

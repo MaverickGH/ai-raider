@@ -33,6 +33,12 @@ class _FakeLedger:
     def get_total_llm_cost(self) -> float:
         return self.cost
 
+    def unpriced_llm_requests(self) -> int:
+        return 0
+
+    def acknowledge_unpriced_llm_requests(self) -> None:
+        return
+
 
 class _FakeStream:
     def __init__(

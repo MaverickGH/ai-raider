@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +25,7 @@ def _make_hooks(max_budget: float | None) -> ReportUsageHooks:
 def _make_report_state(cost: float) -> MagicMock:
     state = MagicMock()
     state.get_total_llm_cost.return_value = cost
+    state.unpriced_llm_requests.return_value = 0
     state.record_sdk_usage = MagicMock()
     return state
 
@@ -228,6 +231,49 @@ async def test_budget_enforcement_decision_table(
             with pytest.raises(expected):
                 await hooks.on_llm_end(_make_context(parent_id=parent_id), MagicMock(), MagicMock())
     state.record_sdk_usage.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("interactive", "parent_id", "cost", "expected"),
+    [
+        (False, None, 9.9999, None),
+        (False, None, 10.0, BudgetExceededError),
+        (False, "root-1", 8.9999, None),
+        (False, "root-1", 9.0, SubagentBudgetReservedError),
+        (False, "root-1", 10.0, BudgetExceededError),
+        (True, None, 9.9999, None),
+        (True, None, 10.0, BudgetPausedError),
+        (True, "root-1", 9.5, None),
+        (True, "root-1", 10.0, BudgetPausedError),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_reached_limit_refuses_the_next_call(
+    interactive: bool, parent_id: str | None, cost: float, expected: type[Exception] | None
+) -> None:
+    """A resume with a limit below the spend must not pay for one more call."""
+    hooks = ReportUsageHooks(model="m", max_budget_usd=10.0, interactive=interactive)
+    context = _make_warn_context(requests=0, parent_id=parent_id)
+    with patch(
+        "airaider.core.hooks.get_global_report_state", return_value=_make_report_state(cost)
+    ):
+        if expected is None:
+            await hooks.on_llm_start(context, MagicMock(), None, [])
+            assert context.context["llm_turn"] == 1
+        else:
+            with pytest.raises(expected):
+                await hooks.on_llm_start(context, MagicMock(), None, [])
+            assert "llm_turn" not in context.context
+
+
+def test_no_text_promises_a_cap_the_program_cannot_keep() -> None:
+    """Calls that are running when the limit is reached are paid for."""
+    root = Path(__file__).resolve().parents[1]
+    files = [root / "action.yml", root / "README.md", root / "airaider/interface/cli_args.py"]
+    for folder in ("docs", "skills"):
+        files += [p for p in (root / folder).rglob("*") if p.suffix in {".md", ".mdx"}]
+    promise = re.compile(r"hard\s+(?:[\w/]+\s+){0,3}(?:cap|limit)s?\b", re.IGNORECASE)
+    assert [str(p) for p in files if promise.search(p.read_text(encoding="utf-8"))] == []
 
 
 @pytest.mark.asyncio

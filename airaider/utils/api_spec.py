@@ -103,6 +103,9 @@ def _absolute_urls(candidates: list[str]) -> list[str]:
     """Keep absolute http(s) URLs, without trailing slashes, in declared order."""
     urls: list[str] = []
     for candidate in candidates:
+        # A base URL is copied into the agents' task, so it must not carry more than a URL.
+        if re.search(r"\s|[^\x21-\x7e\u00a1-\U0010ffff]", candidate.strip()):
+            continue
         split = urlsplit(candidate.strip())
         if split.scheme in ("http", "https") and split.netloc:
             urls.append(candidate.strip().rstrip("/"))

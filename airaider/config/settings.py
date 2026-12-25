@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+from typing import Annotated, Literal
 
-from pydantic import AliasChoices, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AliasChoices, Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -24,6 +25,11 @@ class LlmSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
     model: str | None = Field(default=None, validation_alias=AliasChoices("AIRAIDER_LLM"))
+    # Sub-agent models from lowest to highest effort, on the same connection as
+    # ``AIRAIDER_LLM``. An agent picks an effort level per sub-agent, never a model.
+    effort_models: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, alias="AIRAIDER_EFFORT_LLMS"
+    )
     api_type: ApiType | None = Field(
         default=None,
         validation_alias=AliasChoices("AIRAIDER_API_TYPE", "AIRAIDER_FORCE_API"),
@@ -44,6 +50,8 @@ class LlmSettings(BaseSettings):
             "OLLAMA_API_BASE",
         ),
     )
+    # ``MODEL=INPUT,OUTPUT`` in USD per million tokens, several separated by ``;``.
+    model_prices: str | None = Field(default=None, alias="AIRAIDER_MODEL_PRICES")
     extra_headers: dict[str, str] | None = Field(
         default=None,
         alias="LLM_EXTRA_HEADERS",
@@ -61,6 +69,12 @@ class LlmSettings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("AIRAIDER_PROMPT_CACHE"),
     )
+    # Park the scan instead of failing it when the provider account runs out of
+    # quota or credits. A headless run then ends as ``paused`` and can be resumed.
+    pause_on_provider_quota: bool = Field(
+        default=True,
+        alias="AIRAIDER_PAUSE_ON_PROVIDER_QUOTA",
+    )
     disable_streaming: bool = Field(
         default=False,
         alias="LLM_DISABLE_STREAMING",
@@ -72,6 +86,19 @@ class LlmSettings(BaseSettings):
         ge=0,
         alias="LLM_MAX_TOOL_CALLS_PER_TURN",
     )
+
+    @field_validator("effort_models", mode="before")
+    @classmethod
+    def _split_effort_models(cls, value: object) -> object:
+        """Accept a comma-separated list or a JSON array of model names."""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            text = value.strip()
+            value = json.loads(text) if text.startswith("[") else text.split(",")
+        if isinstance(value, list):
+            return [name.strip() for name in value if isinstance(name, str) and name.strip()]
+        return value
 
 
 class DedupeSettings(BaseSettings):
@@ -89,6 +116,31 @@ class DedupeSettings(BaseSettings):
         alias="DEDUPE_LLM_EXTRA_HEADERS",
         repr=False,
     )
+
+
+ActionApprovalMode = Literal["off", "ask", "auto", "block"]
+
+
+class ActionApprovalSettings(BaseSettings):
+    """Checks of risky agent actions. Without a mode an engagement policy turns them on."""
+
+    model_config = _BASE_CONFIG
+
+    mode: ActionApprovalMode | None = Field(default=None, alias="AIRAIDER_ACTION_APPROVALS")
+    model: str | None = Field(default=None, alias="AIRAIDER_ACTION_APPROVAL_MODEL")
+    timeout_seconds: float = Field(
+        default=300, gt=0, allow_inf_nan=False, alias="AIRAIDER_ACTION_APPROVAL_TIMEOUT_SECONDS"
+    )
+    judge_timeout_seconds: float = Field(
+        default=120, gt=0, allow_inf_nan=False, alias="AIRAIDER_ACTION_APPROVAL_JUDGE_TIMEOUT"
+    )
+    api_key: str | None = Field(default=None, alias="ACTION_APPROVAL_API_KEY", repr=False)
+    api_base: str | None = Field(default=None, alias="ACTION_APPROVAL_API_BASE")
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, value: object) -> object:
+        return (value.strip().lower() or None) if isinstance(value, str) else value
 
 
 class ContextSettings(BaseSettings):
@@ -151,6 +203,11 @@ class RuntimeSettings(BaseSettings):
         ge=0,
         validation_alias=AliasChoices("AIRAIDER_MAX_CONTEXT_IMAGES"),
     )
+    # Let agents write to local targets themselves instead of a disposable copy.
+    live_checkout: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("AIRAIDER_LIVE_CHECKOUT"),
+    )
 
 
 class TelemetrySettings(BaseSettings):
@@ -160,6 +217,21 @@ class TelemetrySettings(BaseSettings):
     enabled: bool = Field(
         default=False,
         validation_alias=AliasChoices("AIRAIDER_TELEMETRY"),
+    )
+    # No destination is built in: an event leaves the machine only when telemetry
+    # is on and the operator names where it goes.
+    posthog_host: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AIRAIDER_POSTHOG_HOST"),
+    )
+    posthog_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AIRAIDER_POSTHOG_API_KEY"),
+        repr=False,
+    )
+    scarf_endpoint: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AIRAIDER_SCARF_ENDPOINT"),
     )
 
 
@@ -204,12 +276,23 @@ class IntegrationSettings(BaseSettings):
 class ViewerSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
-    # Base URL of the AiRaider relay the local viewer proxies to for email
-    # verification and encrypted report delivery. The browser never talks to
-    # the relay directly; the local server is the only caller.
-    app_url: str = Field(
-        default="https://app.strix.ai",
+    # Base URL of an operator's own relay for email verification and encrypted
+    # report delivery. Unset, the viewer has no such features and contacts no
+    # server. The browser never talks to the relay directly; the local server is
+    # the only caller.
+    app_url: str | None = Field(
+        default=None,
         validation_alias=AliasChoices("AIRAIDER_APP_URL"),
+    )
+
+
+class ReportSettings(BaseSettings):
+    model_config = _BASE_CONFIG
+
+    # Reports go to clients. What the scan cost, and on which models, is the operator's.
+    show_cost: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("AIRAIDER_REPORT_SHOW_COST"),
     )
 
 
@@ -218,8 +301,10 @@ class Settings(BaseSettings):
 
     llm: LlmSettings = Field(default_factory=LlmSettings)
     dedupe: DedupeSettings = Field(default_factory=DedupeSettings)
+    action_approvals: ActionApprovalSettings = Field(default_factory=ActionApprovalSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
     integrations: IntegrationSettings = Field(default_factory=IntegrationSettings)
     viewer: ViewerSettings = Field(default_factory=ViewerSettings)
+    report: ReportSettings = Field(default_factory=ReportSettings)

@@ -107,7 +107,9 @@ gets a `record_coverage` entry:
   `evidence`. If you cannot name it, this is not `ruled_out`.
 - `open_proof_gap` → outcome `needs_follow_up`, with the specific gap in
   `evidence`.
-- Tested thoroughly with nothing to show for it → `no_issue_found`.
+- Tested thoroughly with nothing to show for it → `no_issue_found`, with
+  what you tested in `evidence`. Without it the area does not count as
+  tested.
 - The risk cannot apply to this surface at all → `not_applicable`, with
   the reason.
 

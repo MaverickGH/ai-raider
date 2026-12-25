@@ -32,12 +32,35 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
+from airaider.engagement.restrictions import (
+    HELD_BACK,
+    HELD_BACK_KEY,
+    OUT_OF_SCOPE,
+    RESTRICTED_KEY,
+    HeldBack,
+    restriction,
+    unjudged_actions,
+)
+from airaider.report.authentication import (
+    authentication_caveats,
+    authentication_gaps,
+    gap_caveats,
+    rotation_caveats,
+    session_gaps,
+    without_gap_results,
+)
+from airaider.report.coverage_evidence import lacks_evidence
+from airaider.report.not_tested import describe_not_tested, not_tested_in
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
 
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from airaider.engagement.policy import EngagementPolicy
 
 
 logger = logging.getLogger(__name__)
@@ -53,12 +76,15 @@ OUTCOME_LABELS: dict[str, str] = {
     "not_applicable": "Not applicable",
     "needs_follow_up": "Requires further review",
 }
+_NO_EVIDENCE_LABEL = "No evidence given"
 
 #: Statuses that mean the agent stopped early rather than finishing its task.
-_INCOMPLETE_AGENT_STATUSES = frozenset({"crashed", "stopped", "running", "waiting"})
+_INCOMPLETE_AGENT_STATUSES = frozenset(
+    {"crashed", "stopped", "running", "waiting", "budget_paused"}
+)
 
 #: Run statuses that mean the scan itself did not run to completion.
-_INCOMPLETE_RUN_STATUSES = frozenset({"failed", "interrupted", "stopped", "running"})
+_INCOMPLETE_RUN_STATUSES = frozenset({"failed", "interrupted", "stopped", "running", "paused"})
 
 #: Only this skill category names a vulnerability class. ``tooling`` and
 #: ``reconnaissance`` skills describe how an agent works, not what it hunts,
@@ -122,6 +148,16 @@ _SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
         "rfi",
     ),
     "prototype_pollution": ("prototype pollution",),
+    "query_language_injection": (
+        "query language injection",
+        "jsonpath",
+        "jmespath",
+        "odata",
+        "lucene",
+        "ldap injection",
+        "cypher injection",
+        "xpath injection",
+    ),
     "race_conditions": ("race condition", "toctou"),
     "rce": ("rce", "remote code execution", "code execution", "command injection"),
     "semantic_confusion": (
@@ -152,7 +188,7 @@ def read_agent_graph(state_dir: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text(path))
     except (OSError, json.JSONDecodeError):
         logger.warning("agent graph snapshot at %s is unreadable", path, exc_info=True)
         return {}
@@ -311,6 +347,20 @@ def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _no_evidence_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ledger rows that claim a clean result without saying how it is known."""
+    return [
+        {
+            "kind": "no_evidence_given",
+            "surface": entry.get("surface", ""),
+            "risk_area": entry.get("risk_area", ""),
+            "detail": "Closed as 'no issue found' without any evidence. Treat it as not tested.",
+        }
+        for entry in entries
+        if lacks_evidence(entry)
+    ]
+
+
 def _completeness(
     run_record: dict[str, Any],
     agents: list[dict[str, Any]],
@@ -343,9 +393,22 @@ def _completeness(
             f"The run terminated via '{exit_reason}' rather than the root agent finishing, "
             "so remaining scope was not reached."
         )
+    caveats.extend(authentication_caveats(run_record))
+    if unjudged := unjudged_actions(run_record):
+        caveats.append(
+            f"{unjudged} action(s) were blocked because the approval judge failed, so what they "
+            "were meant to test was not tested."
+        )
+
+    complete = not caveats and not any(gap.get("unrepeated") for gap in session_gaps(run_record))
+    # A gap on which no result rests is worth reading, but nothing is missing because of it.
+    caveats.extend(gap_caveats(run_record))
+    caveats.extend(rotation_caveats(run_record))
+    # The scan did finish, so this is no reason to call it incomplete either.
+    caveats += describe_not_tested(not_tested_in(run_record))
 
     return {
-        "complete": not caveats,
+        "complete": complete,
         "scan_status": status,
         "exit_reason": exit_reason,
         "caveats": caveats,
@@ -360,6 +423,25 @@ def _outcome_counts(entries: list[dict[str, Any]]) -> dict[str, int]:
     return {label: counts[label] for label in OUTCOME_LABELS if label in counts}
 
 
+def _restricted_gaps(ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows an agent closed although the rules of the engagement stopped some of the work."""
+    reasons = {
+        OUT_OF_SCOPE: "This address is outside of the engagement's scope, so it was not tested.",
+        HELD_BACK: "Actions against this address were stopped by the engagement policy or by "
+        "action approvals, so it was not fully tested.",
+    }
+    return [
+        {
+            "kind": row[RESTRICTED_KEY],
+            "surface": row["surface"],
+            "risk_area": row["risk_area"],
+            "detail": reasons[row[RESTRICTED_KEY]],
+        }
+        for row in ledger
+        if RESTRICTED_KEY in row and row["outcome"] != "needs_follow_up"
+    ]
+
+
 def build_coverage_document(
     *,
     run_record: dict[str, Any],
@@ -367,8 +449,11 @@ def build_coverage_document(
     agent_graph: dict[str, Any],
     vulnerability_reports: list[dict[str, Any]],
     exit_reason: str | None = None,
+    policy: EngagementPolicy | None = None,
 ) -> dict[str, Any]:
     """Assemble the ``coverage.json`` document."""
+    held_back = HeldBack(run_record.get(HELD_BACK_KEY))
+    entries = without_gap_results(run_record, entries)
     agents = agents_from_graph(agent_graph)
     skills_exercised = sorted(
         {_skill_leaf(skill) for agent in agents for skill in agent["skills"] if skill}
@@ -379,7 +464,9 @@ def build_coverage_document(
             "surface": entry.get("surface", ""),
             "risk_area": entry.get("risk_area", ""),
             "outcome": entry.get("outcome", ""),
-            "outcome_label": OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
+            "outcome_label": _NO_EVIDENCE_LABEL
+            if lacks_evidence(entry)
+            else OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
             "evidence": entry.get("evidence", ""),
             "recorded_by": entry.get("agent_name", ""),
             "recorded_at": entry.get("created_at", ""),
@@ -390,14 +477,31 @@ def build_coverage_document(
                 if isinstance(previous, dict)
             ],
             "source": "agent_reported",
+            **({"identities": entry["identities"]} if entry.get("identities") else {}),
+            **(
+                {"recorded_outcome": entry["recorded_outcome"]}
+                if entry.get("recorded_outcome")
+                else {}
+            ),
         }
         for entry in entries
     ]
 
+    for row in ledger:
+        if reason := restriction(str(row["surface"]), policy, held_back.targets):
+            row[RESTRICTED_KEY] = reason
+
     gaps = [
         *_unresolved_gaps(entries),
+        *_restricted_gaps(ledger),
+        *_no_evidence_gaps(entries),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
+        *authentication_gaps(run_record, entries),
+        *(
+            {"kind": "not_in_copy", "surface": "", "risk_area": "", "detail": line}
+            for line in describe_not_tested(not_tested_in(run_record))
+        ),
     ]
 
     return {
@@ -423,6 +527,11 @@ def build_coverage_document(
             "skills_exercised": skills_exercised,
             "findings_filed": len(vulnerability_reports),
             "source": "runtime",
+            **(
+                {"authentication": run_record["authentication"]}
+                if run_record.get("authentication")
+                else {}
+            ),
         },
         "completeness": _completeness(run_record, agents, exit_reason),
         "entries": ledger,
@@ -433,7 +542,9 @@ def build_coverage_document(
 def write_coverage(run_dir: Path, document: dict[str, Any]) -> Path:
     """Write ``coverage.json`` into the run directory and return its path."""
     path = run_dir / COVERAGE_FILENAME
-    atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=2, default=str))
+    atomic_write_text(
+        path, json.dumps(mask_data(document), ensure_ascii=False, indent=2, default=str)
+    )
     logger.info(
         "Saved coverage record to: %s (%d surface(s), %d gap(s))",
         path,

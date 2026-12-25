@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import runtime_state_dir
+from airaider.core.sessions import check_database
 
 
 if TYPE_CHECKING:
@@ -30,6 +31,7 @@ def load_session_history(run_dir: Path, agent_ids: Any) -> list[tuple[str, dict[
     # committed WAL state; WAL permits concurrent readers alongside the writer.
     conn: sqlite3.Connection | None = None
     try:
+        check_database(agents_db)
         conn = sqlite3.connect(
             f"file:{agents_db}?mode=ro",
             uri=True,
@@ -38,7 +40,7 @@ def load_session_history(run_dir: Path, agent_ids: Any) -> list[tuple[str, dict[
         rows = conn.execute(
             "select id, session_id, message_data, created_at from agent_messages order by id"
         ).fetchall()
-    except sqlite3.Error:
+    except (OSError, sqlite3.Error):
         logger.exception("Failed to hydrate TUI history from %s", agents_db)
         return []
     finally:

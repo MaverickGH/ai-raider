@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import getpass
 import math
 import webbrowser
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from airaider.authn.redaction import redact, redact_data
 from airaider.config import load_settings
 from airaider.config.models import is_recommended_or_frontier_model
 from airaider.config.settings import DEFAULT_MAX_TURNS
@@ -39,6 +41,14 @@ ChangeCallback = Callable[[], None]
 StartCallback = Callable[[], Awaitable[None]]
 VerifyCallback = Callable[[], Awaitable[None]]
 QuitCallback = Callable[[], Awaitable[None]]
+
+
+def _operator() -> str:
+    """Who answers in this terminal, for the record of the decision."""
+    try:
+        return f"operator {getpass.getuser()}"
+    except (OSError, KeyError, ImportError):
+        return "operator"
 
 
 class TuiController:
@@ -171,7 +181,7 @@ class TuiController:
         self.messages.append(
             {
                 "id": f"message-{self._next_message_id}",
-                "text": sanitize_terminal_text(text),
+                "text": sanitize_terminal_text(redact(text)),
                 "level": sanitize_terminal_text(level),
             }
         )
@@ -194,6 +204,7 @@ class TuiController:
             model_warning = (
                 f"{model} is not a recommended frontier model. Pentest quality could be degraded."
             )
+        approvals = self._pending_approvals()
         state = {
             "setup_mode": self.setup_mode,
             "scan_started": self.scan_started,
@@ -204,7 +215,9 @@ class TuiController:
             "target_count": len(self.targets),
             "working_dir": str(Path.cwd()),
             "pending_mount": self.pending_workspace_mount or "",
-            "instruction": terminal_projection(self.instruction, max_string=2 * 1024),
+            "pending_approvals": approvals[:8],
+            "pending_approval_count": len(approvals),
+            "instruction": terminal_projection(redact_data(self.instruction), max_string=2 * 1024),
             "scan_mode": self.scan_mode,
             "max_budget_usd": self.max_budget_usd,
             "max_turns": self.max_turns,
@@ -235,26 +248,62 @@ class TuiController:
             ],
             "viewer_status": self.viewer_status,
             "viewer_url": terminal_projection(self.viewer_url, max_string=1024),
-            "error": terminal_projection(self.error, max_string=2 * 1024),
+            "error": terminal_projection(redact_data(self.error), max_string=2 * 1024),
         }
         return bounded_state_projection(state)
+
+    def _pending_approvals(self) -> list[dict[str, Any]]:
+        guard = getattr(self.coordinator, "action_approvals", None)
+        if guard is None:
+            return []
+        fields = (
+            "approval_id",
+            "agent_id",
+            "agent_name",
+            "tool",
+            "summary",
+            "risky",
+            "category",
+            "reason",
+            "expires_at",
+        )
+        # The prompt shows the first request. It gets as much of the action as a screen can
+        # hold, and is told when its copy was cut so it offers only Block.
+        return [
+            {
+                **{
+                    key: terminal_projection(
+                        item.get(key), max_string=shown if key == "summary" else 512
+                    )
+                    for key in fields
+                },
+                "truncated": bool(item.get("truncated"))
+                or len(sanitize_terminal_text(str(item.get("summary") or ""))) > shown,
+            }
+            for index, item in enumerate(guard.pending())
+            for shown in (8 * 1024 if index == 0 else 512,)
+        ]
 
     def collection(self, name: str) -> list[dict[str, Any]]:
         """Return one bounded terminal projection with stable item identities."""
         if name == "agents":
+            pending_agents = {item["agent_id"] for item in self._pending_approvals()}
             return [
                 {
-                    key: terminal_projection(agent.get(key), max_string=256, max_items=5)
-                    for key in (
-                        "id",
-                        "name",
-                        "parent_id",
-                        "status",
-                        "error_message",
-                        "created_at",
-                        "updated_at",
-                    )
-                    if key in agent
+                    **{
+                        key: terminal_projection(agent.get(key), max_string=256, max_items=5)
+                        for key in (
+                            "id",
+                            "name",
+                            "parent_id",
+                            "status",
+                            "error_message",
+                            "created_at",
+                            "updated_at",
+                        )
+                        if key in agent
+                    },
+                    "approval_pending": agent.get("id") in pending_agents,
                 }
                 for agent in self.live_view.agents.values()
             ]
@@ -303,6 +352,7 @@ class TuiController:
             "agent.send_message": self._send_message,
             "agent.stop": self._stop_agent,
             "viewer.open": self._open_viewer,
+            "approval.decide": self._decide_approval,
             "app.quit": self._quit,
         }
         handler = handlers.get(command)
@@ -399,6 +449,27 @@ class TuiController:
         self.workspace_mount = mount if approved else None
         await self._begin_scan()
         return {"approved": approved}
+
+    async def _decide_approval(self, payload: dict[str, Any]) -> dict[str, Any]:
+        approval_id = self._required_string(payload, "approval_id")
+        approved = payload.get("approved")
+        if not isinstance(approved, bool):
+            raise TypeError("approved must be a boolean")
+        if self.scan_loop is None or self.scan_loop.is_closed():
+            raise RuntimeError("Scan loop is not ready")
+
+        async def decide() -> bool:
+            guard = getattr(self.coordinator, "action_approvals", None)
+            return bool(guard and guard.resolve(approval_id, approved, decided_by=_operator()))
+
+        if self.scan_loop is asyncio.get_running_loop():
+            accepted = await decide()
+        else:
+            future = asyncio.run_coroutine_threadsafe(decide(), self.scan_loop)
+            accepted = await asyncio.wrap_future(future)
+        if not accepted:
+            raise ValueError("Approval is unknown or has expired")
+        return {"approval_id": approval_id, "approved": approved}
 
     async def _send_message(self, payload: dict[str, Any]) -> dict[str, Any]:
         agent_id = self._required_string(payload, "agent_id")

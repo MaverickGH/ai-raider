@@ -5,16 +5,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import tempfile
 import threading
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn.redaction import redact, redact_file_text
+from airaider.core.run_files import read_text, write_text
+from airaider.report.masking import mask_shared
 from airaider.tools.nullish import clean_optional
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
@@ -60,7 +65,7 @@ def hydrate_notes_from_disk(state_dir: Path) -> None:
         if not _notes_path.exists():
             return
         try:
-            data = json.loads(_notes_path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(_notes_path))
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "notes.json at %s is unreadable; starting with empty notes",
@@ -89,21 +94,7 @@ def _persist() -> None:
         return
     try:
         payload = json.dumps(_notes_storage, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            _notes_lock,
-            tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=str(path.parent),
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp,
-        ):
-            tmp.write(payload)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        write_text(path, redact_file_text(path.name, payload))
     except Exception:
         logger.exception("notes persist to %s failed", path)
 
@@ -166,7 +157,8 @@ def _to_note_listing_entry(
         "created_at": note.get("created_at", ""),
         "updated_at": note.get("updated_at", ""),
     }
-    content = str(note.get("content", ""))
+    # Masked before it is cut, or a part of a secret would remain.
+    content = redact(str(note.get("content", "")))
     if include_content:
         entry["content"] = content
     elif content:
@@ -185,6 +177,7 @@ def _create_note_impl(
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
+    title, content, tags = mask_shared([title, content, tags])
     with _notes_lock:
         try:
             if not title or not title.strip():
@@ -293,6 +286,7 @@ def _update_note_impl(
     content: str | None = None,
     tags: list[str] | None = None,
 ) -> dict[str, Any]:
+    title, content, tags = mask_shared([title, content, tags])
     with _notes_lock:
         try:
             if note_id not in _notes_storage:

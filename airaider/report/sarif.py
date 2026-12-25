@@ -51,10 +51,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
+
+from airaider.report.coverage_evidence import lacks_evidence
+from airaider.report.severity import severity_of
+from airaider.report.url_masking import mask_data
+from airaider.report.writer import atomic_write_text
 
 
 logger = logging.getLogger(__name__)
@@ -84,7 +88,8 @@ _SEVERITY_TO_LEVEL = {
     "medium": "warning",
     "low": "note",
     "info": "note",
-    "informational": "note",
+    # Not on the scale. It fails the build, so it must not look harmless here.
+    "unknown": "warning",
 }
 
 # GitHub code-scanning reads ``rule.properties['security-severity']`` (a
@@ -96,7 +101,7 @@ _SEVERITY_TO_SCORE = {
     "medium": "5.5",
     "low": "3.0",
     "info": "1.0",
-    "informational": "1.0",
+    "unknown": "5.5",
 }
 
 
@@ -227,6 +232,8 @@ def build_sarif_report(
     partialFingerprints + class hash so cross-run dismissal stickiness
     works for them.
     """
+    vulnerability_reports = mask_data(vulnerability_reports)
+    repository_context, coverage = mask_data(repository_context), mask_data(coverage)
     rules_by_id: dict[str, dict[str, Any]] = {}
     rule_index_by_id: dict[str, int] = {}
     results: list[dict[str, Any]] = []
@@ -259,6 +266,7 @@ def build_sarif_report(
 
     if coverage:
         _append_coverage(coverage, rules_by_id, rule_index_by_id, results)
+    _complete_suppressions(vulnerability_reports, results)
 
     driver: dict[str, Any] = {
         "name": TOOL_NAME,
@@ -312,25 +320,17 @@ def write_sarif_report(
 ) -> None:
     """Write a SARIF report to disk, creating parent directories first.
 
-    Writes to a sibling temp file and atomically replaces the target, so a
+    The target is replaced atomically, so a
     crash or serialization error mid-write can never leave a truncated
     ``findings.sarif`` for CI to upload in place of the last complete snapshot.
     """
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     sarif = build_sarif_report(
         vulnerability_reports,
         tool_version=tool_version,
         repository_context=repository_context,
         coverage=coverage,
     )
-    tmp_path = output_path.with_name(f"{output_path.name}.{os.getpid()}.tmp")
-    try:
-        with tmp_path.open("w", encoding="utf-8") as sarif_file:
-            json.dump(sarif, sarif_file, ensure_ascii=False, indent=2)
-            sarif_file.write("\n")
-        tmp_path.replace(output_path)  # atomic on the same filesystem
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    atomic_write_text(output_path, json.dumps(sarif, ensure_ascii=False, indent=2) + "\n")
 
 
 def write_sarif(
@@ -497,6 +497,14 @@ def _build_result(
     fp = _primary_fingerprint(rule_id, report, locations, is_synthetic=is_synthetic)
     if fp:
         result["partialFingerprints"] = {"primaryLocationLineHash": fp}
+    lifecycle_fp = _string_value(report.get("fingerprint"))
+    if lifecycle_fp:
+        # The identity used by triage and `ai-raider compare`. It sits beside the hash
+        # above, which GitHub already keys existing alerts on.
+        result.setdefault("partialFingerprints", {})["airaiderFinding/v1"] = lifecycle_fp
+    suppressions = build_suppressions(report)
+    if suppressions:
+        result["suppressions"] = suppressions
     # File-independent class fingerprint as a sibling property: lets
     # downstream tooling carry "won't fix" / "false positive"
     # determinations across file rename refactors where the primary
@@ -505,6 +513,32 @@ def _build_result(
     class_fp = _class_fingerprint(rule_id, report)
     result["properties"] = _result_properties(report, class_fp, is_synthetic=is_synthetic)
     return result
+
+
+def _complete_suppressions(reports: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+    """SARIF 2.1.0 section 3.27.23: either every result states its suppressions or none."""
+    if any("triage" in report for report in reports):
+        for result in results:
+            result.setdefault("suppressions", [])
+
+
+def build_suppressions(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """SARIF ``suppressions`` for a finding a person has triaged out."""
+    triage = report.get("triage")
+    if not isinstance(triage, dict) or triage.get("active") is not False:
+        return []
+    return [
+        {
+            "kind": "external",
+            "status": "accepted",
+            "justification": f"{triage.get('state')}: {triage.get('reason')}",
+            "properties": {
+                key: triage[key]
+                for key in ("state", "author", "date", "expires", "fingerprint")
+                if triage.get(key)
+            },
+        }
+    ]
 
 
 def _result_properties(
@@ -551,6 +585,7 @@ def _result_properties(
         "confidence_rationale",
         "severity_change_conditions",
         "fix_verification",
+        "triage",
     ):
         value = report.get(key)
         if value not in (None, ""):
@@ -600,10 +635,16 @@ def _build_fixes(report: dict[str, Any]) -> list[dict[str, Any]] | None:
         if not isinstance(location, dict):
             continue
         file_path = _string_value(location.get("file"))
-        fix_before = _string_value(location.get("fix_before"))
-        fix_after = _string_value(location.get("fix_after"))
+        # fix_after replaces whole lines verbatim, so keep leading indentation
+        # (significant in Python/YAML); only blank values are rejected.
+        fix_before = location.get("fix_before")
+        fix_after = location.get("fix_after")
         start_line = location.get("start_line")
-        if not (file_path and fix_before and fix_after):
+        if not file_path:
+            continue
+        if not (isinstance(fix_before, str) and fix_before.strip()):
+            continue
+        if not (isinstance(fix_after, str) and fix_after.strip()):
             continue
         if type(start_line) is not int or start_line < 1:
             continue
@@ -723,6 +764,8 @@ def _append_coverage(
         kind = _OUTCOME_TO_KIND.get(str(entry.get("outcome", "")))
         if kind is None:
             continue
+        if lacks_evidence(entry):
+            kind = "open"
         rule_id = _coverage_rule_id(str(entry.get("risk_area", "")))
         if rule_id not in rules_by_id:
             rule_index_by_id[rule_id] = len(rules_by_id)
@@ -1117,8 +1160,7 @@ def _help_uri_for(rule_id: str) -> str | None:
 
 def _sarif_level(severity: Any) -> str:
     """Map AiRaider severity labels to SARIF result levels."""
-    normalised = (_string_value(severity) or "").lower()
-    return _SEVERITY_TO_LEVEL.get(normalised, "note")
+    return _SEVERITY_TO_LEVEL[severity_of({"severity": severity})]
 
 
 def _security_severity(report: dict[str, Any]) -> str:
@@ -1132,8 +1174,7 @@ def _security_severity(report: dict[str, Any]) -> str:
             return f"{float(cvss):.1f}"
         except (TypeError, ValueError):
             pass
-    normalised = (_string_value(report.get("severity")) or "info").lower()
-    return _SEVERITY_TO_SCORE.get(normalised, "1.0")
+    return _SEVERITY_TO_SCORE[severity_of(report)]
 
 
 def _help_text(report: dict[str, Any], fallback: str) -> str:
