@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import html
 import importlib
 from datetime import date
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
-from airaider.interface.pause_notice import resume_command
+from airaider.interface.pause_notice import resume_command, stop_notice
 from airaider.report.fingerprint import identify_all
+from airaider.report.i18n import LABELS, set_report_lang
 from airaider.report.lifecycle import (
     RunFilesError,
     compare_runs,
@@ -21,6 +23,7 @@ from airaider.report.lifecycle import (
 from airaider.report.retest import RetestSession, set_active_retest
 from airaider.report.state import ReportState
 from airaider.report.triage import TriageEntry, TriageStore
+from airaider.report.unfinished import unfinished_line
 from tests.lifecycle_helpers import make_run, route
 
 
@@ -55,6 +58,9 @@ class Case(NamedTuple):
 
 FIXED, VULNERABLE, OPEN = "fixed", "still_vulnerable", "inconclusive"
 
+#: Every status a run can end with, or be left in, without a final report.
+UNFINISHED = ("stopped", "failed", "interrupted", "running", "something-new")
+
 CASES = [
     # Ordinary scans.
     Case("clean", 0),
@@ -81,6 +87,14 @@ CASES = [
     Case("paused, below the threshold", 1, ("low",), "high", "paused"),
     Case("paused, triaged out", 1, ("critical:false_positive",), status="paused"),
     Case("paused, withdrawn", 1, ("critical:withdrawn",), status="paused"),
+    # Scans that ended before the final report, for whatever reason.
+    *[Case(f"{status}, clean", 1, status=status) for status in UNFINISHED],
+    *[Case(f"{status}, finding", 2, ("low",), status=status) for status in UNFINISHED],
+    *[Case(f"{status}, below", 1, ("low",), "high", status) for status in UNFINISHED],
+    *[
+        Case(f"{status}, triaged out", 1, ("critical:false_positive",), status=status)
+        for status in UNFINISHED
+    ],
     # Retests.
     Case("retest fixed", 0, retest=(("high", FIXED),)),
     Case("retest reproduced", 2, retest=(("high", VULNERABLE),)),
@@ -106,6 +120,7 @@ CASES = [
     Case("stopped retest, claimed fixed", 3, status="stopped", retest=(("high", FIXED),)),
     Case("paused retest, reproduced", 2, status="paused", retest=(("high", VULNERABLE),)),
     Case("paused retest, all decided", 1, (), "high", "paused", (("low", VULNERABLE),)),
+    Case("stopped retest, all decided", 1, (), "high", "stopped", (("low", VULNERABLE),)),
 ]
 
 
@@ -166,6 +181,61 @@ def test_exit_code(case: Case, tmp_path: Path) -> None:
     state.save_run_data(status=case.status)
 
     assert main._scan_exit_code(state, case.fail_on) == case.code
+
+
+@pytest.mark.parametrize("lang", ["en", "ru"])
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        ("budget_exceeded", "--max-budget"),
+        ("budget_unknown", "--max-budget"),
+        ("rate_limited", "LLM"),
+        ("refused", ""),
+        ("max_turns", ""),
+        ("no_final_report", ""),
+        ("error", ""),
+    ],
+)
+def test_console_and_every_report_give_the_same_reason(
+    lang: str, reason: str, text: str, tmp_path: Path
+) -> None:
+    set_report_lang(lang)
+    state = ReportState("run")
+    state.set_scan_config({"targets": []})
+    state.mark_stopped(reason, "detail of the cause")
+    state.cleanup(status="stopped")
+
+    line = unfinished_line(state.run_record)
+    assert line is not None
+    assert LABELS[f"unfinished_{reason}"][lang] in line
+    assert text in line
+    assert line in (stop_notice(state.run_record) or "")
+    run_dir = tmp_path / "ai-raider_runs" / "run"
+    assert line in (run_dir / "penetration_test_report.md").read_text("utf-8")
+    assert html.escape(line) in (run_dir / "report.html").read_text("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [("stopped", "no_final_report"), ("failed", "error"), ("interrupted", "interrupted")],
+)
+def test_an_unexplained_end_still_gets_a_reason(status: str, reason: str) -> None:
+    state = ReportState("run")
+    state.cleanup(status=status)
+    state.cleanup(status="stopped")
+
+    assert state.run_record["stop"]["reason"] == reason
+
+
+def test_a_finished_scan_has_no_reason_to_give() -> None:
+    state = ReportState("run")
+    state.save_run_data(mark_complete=True)
+    state.mark_stopped("budget_exceeded", "the limit was reached after the final report")
+    state.cleanup()
+
+    assert unfinished_line(state.run_record) is None
+    assert stop_notice(state.run_record) is None
+    assert main._scan_exit_code(state) == 0
 
 
 def _withdrawn_run(tmp_path: Path, name: str, findings: list[dict[str, Any]]) -> Path:

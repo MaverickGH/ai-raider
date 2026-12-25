@@ -32,6 +32,7 @@ from airaider.report.signoff import (
     signoff_view,
 )
 from airaider.report.standards import WSTG, catalog, editions, map_finding
+from airaider.report.unfinished import unfinished_line
 
 
 if TYPE_CHECKING:
@@ -236,6 +237,8 @@ def management_blocks(context: AuditContext) -> list[Block]:
         (t("mgmt_coverage"), t("mgmt_coverage_fmt").format(n=len(matrix.rows), summary=coverage)),
     )
     blocks = [Block("fields", rows=fields)]
+    if line := unfinished_line(context.record):
+        blocks.insert(0, Block("warning", line))
     ordered = sorted(active, key=lambda f: SEVERITIES.index(severity_of(f)))[:_KEY_FINDINGS]
     if ordered:
         rows = tuple(

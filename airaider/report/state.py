@@ -31,6 +31,7 @@ from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
 from airaider.report.signoff import CHANGED, SIGNED
+from airaider.report.unfinished import STATUS_REASONS, is_finished
 from airaider.report.writer import (
     is_safe_id,
     read_run_record,
@@ -876,10 +877,19 @@ class ReportState:
 
     def mark_stopped(self, reason: str, detail: str) -> None:
         """Record why the run was ended early, for a cause its status does not tell."""
-        self.run_record["stop"] = {"reason": reason, "detail": detail}
+        if is_finished(self.run_record):
+            return  # The final report was already delivered; nothing was cut short.
+        # The first cause is the real one; what follows it is the shutdown.
+        self.run_record.setdefault("stop", {"reason": reason, "detail": detail})
         self.save_run_data()
 
     def cleanup(self, status: str = "stopped") -> None:
+        ended = self.run_record.get("status")
+        if ended not in {"completed", "paused"} and "stop" not in self.run_record:
+            # A status the run already ended with outranks the plain "stopped" of the exit.
+            final = ended if ended in {"failed", "interrupted"} else status
+            if reason := STATUS_REASONS.get(str(final)):
+                self.run_record["stop"] = {"reason": reason, "detail": ""}
         self.save_run_data(status=status)
 
     def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
@@ -1000,7 +1010,8 @@ class ReportState:
                 logger.exception("coverage.json write failed (non-fatal)")
 
         audit = self._audit_context(run_dir, reports, coverage)
-        if self.final_scan_result or retest is not None:
+        ended_early = self.end_time is not None and not is_finished(self.run_record)
+        if self.final_scan_result or retest is not None or ended_early:
             try:
                 write_markdown_report(run_dir, audit, self.final_scan_result or "", retest)
             except Exception:

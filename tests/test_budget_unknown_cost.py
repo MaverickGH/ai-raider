@@ -591,7 +591,7 @@ def test_a_stopped_run_is_not_reported_as_clean(state: ReportState) -> None:
     assert "--allow-unpriced" in (stop_notice(state.run_record) or "")
 
     state.set_scan_config({"targets": []})
-    assert stop_notice(state.run_record) is None
+    assert "stop" not in state.run_record
 
 
 def test_the_resume_command_repeats_the_price_options() -> None:

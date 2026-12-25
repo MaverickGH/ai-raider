@@ -52,6 +52,10 @@ All notable changes to this project are documented here. The format follows
   release quality only after a person has confirmed the ground truth. No results yet.
 
 ### Changed
+- **Exit codes:** a headless scan exits `0` only when it finished with a final report. A scan that
+  stopped at `--max-budget`, was refused by the model, failed or ended early now exits `1` (`2` with
+  findings that count). Before, a budget stop or a refusal exited `0`. The console and the report
+  give the cause in one line.
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
   `~/.ai-raider`, env `AIRAIDER_*`.
 - Documentation is English-first with Russian kept as `*.ru.md` and a language switcher.

@@ -23,8 +23,8 @@ ai-raider -n --target ./app --scan-mode quick --scope-mode diff --diff-base orig
 
 | Code | Meaning |
 |------|---------|
-| 0 | No vulnerabilities found (with `--fail-on`, none at or above the threshold) |
-| 1 | Execution error |
+| 0 | The scan finished and found no vulnerabilities (with `--fail-on`, none at or above the threshold) |
+| 1 | The scan could not run, or did not finish: an error, a model refusal, a reached `--max-budget`, or a pause |
 | 2 | Vulnerabilities found (with `--fail-on`, at least one at or above the threshold) |
 
 To fail only on serious findings, pass `--fail-on` with a minimum severity. Lower findings are still reported but exit `0`, so a passing job does not mean the report is empty:

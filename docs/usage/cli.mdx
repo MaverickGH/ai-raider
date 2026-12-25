@@ -242,8 +242,8 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 
 | Code | Meaning |
 |------|---------|
-| 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
-| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), a budget that cannot be enforced, or a paused scan with work left |
+| 0 | Headless: the scan finished with a final report, and no finding counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
+| 1 | A fatal error (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), or a headless scan that did not finish and has no finding that counts |
 | 2 | Headless: at least one finding counts |
 | 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
 
@@ -256,10 +256,21 @@ Reports the agents withdrew never count. When several codes apply:
 
 | How the run ended | A finding counts | None counts |
 |-------------------|------------------|-------------|
-| Scan completed, or stopped at `--max-budget` | 2 | 0 |
-| Scan paused (budget, quota or rate limit) | 2 | 1 |
-| Retest, every verdict decided | 2 | 0, or 1 if it paused |
+| Scan finished (`completed`) | 2 | 0 |
+| Scan stopped at `--max-budget`, or its spend became unknown (`stopped`) | 2 | 1 |
+| The model refused, or the agent stopped without a final report (`stopped`) | 2 | 1 |
+| Scan paused by budget, quota or rate limit (`paused`) | 2 | 1 |
+| Scan interrupted or failed with an error (`interrupted`, `failed`) | 1 | 1 |
+| Retest, every verdict decided | 2 | 0, or 1 if it did not finish |
 | Retest, a verdict is inconclusive | 2 | 3 |
+
+An unfinished scan never exits `0`, and no option changes that. The run prints one line that starts
+with "The scan is incomplete" and gives the cause; the same line is at the top of the report, and
+`run.json` has the cause under `stop.reason` or `pause.reason`. Raise the limit and
+[resume the run](#paused-scans) to finish it.
+
+An agent that ends early on a budget *warning* still writes a final report, so that run counts as
+finished. Its report lists what was not covered.
 
 In a retest, findings that were reproduced (`still_vulnerable`) are filtered the same way as new
 ones. A retest that paused or stopped early cannot prove a fix, so its unverified findings are

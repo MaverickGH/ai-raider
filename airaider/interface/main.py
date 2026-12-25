@@ -478,8 +478,8 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     """Exit code of a headless scan that ended without an error.
 
     2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
-    scan paused with work left or stopped because its spend was unknown, 0 otherwise; the
-    first that applies wins. Triage decides which findings count at all, and ``--fail-on``
+    scan did not finish for any reason, 0 only for a finished scan; the first that applies
+    wins. Triage decides which findings count at all, and ``--fail-on``
     then asks how severe they are.
     A withdrawn report is no longer among the findings, so it never counts.
     """
@@ -501,9 +501,8 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
         result["verdict"] == VERDICT_INCONCLUSIVE for result in retest.results(completed=completed)
     ):
         return EXIT_INCONCLUSIVE
-    # An unfinished scan must never look like a clean one.
-    record = report_state.run_record
-    return 1 if is_paused(record) or stop_notice(record) else 0
+    # An unfinished scan must never look like a clean one, whatever its status is called.
+    return 0 if completed else 1
 
 
 def main() -> None:
@@ -625,6 +624,12 @@ def main() -> None:
                 "stopped",
             )
             report_state.cleanup(status=status)
+            if (
+                args.non_interactive
+                and exit_reason == "error"
+                and (notice := stop_notice(report_state.run_record))
+            ):
+                Console().print(notice, markup=False, highlight=False)
             # Best-effort beacons on the way out. They reach the network, so a
             # second Ctrl-C lands here; abandon them rather than trading a clean
             # exit for a traceback.

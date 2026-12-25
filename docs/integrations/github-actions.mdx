@@ -83,9 +83,11 @@ The workflow fails when vulnerabilities are found:
 
 | Code | Result |
 |------|--------|
-| 0 | Pass — No vulnerabilities (with `--fail-on`, none at or above the threshold) |
-| 1 | Fail — The scan could not run, stopped on an error, could not enforce its budget, or paused with work left |
-| 2 | Fail — Vulnerabilities found |
+| 0 | Pass — The scan finished and found no vulnerabilities (with `--fail-on`, none at or above the threshold) |
+| 1 | Fail — The scan could not run or did not finish: an error, a model refusal, a reached `max-budget`, or a pause |
+| 2 | Fail — Vulnerabilities found, whether or not the scan finished |
+
+A scan cut off by `max-budget` fails the job. If this happens often, raise the budget or scan fewer files. The log and the report say why the scan is incomplete.
 
 Add `--fail-on high` (or `critical`, `medium`, `low`) to fail only on findings at or above that severity. Lower findings still appear in the report, so a passing run is not necessarily finding-free.
 

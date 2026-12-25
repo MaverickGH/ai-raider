@@ -351,6 +351,55 @@ LABELS: dict[str, dict[str, str]] = {
         "been reached.",
         "ru": "Скан не завершён (статус: {status}), часть области могла остаться непроверенной.",
     },
+    "unfinished": {"en": "The scan is incomplete", "ru": "Скан не завершён"},
+    "unfinished_budget": {
+        "en": "it reached its --max-budget limit.",
+        "ru": "достигнут лимит --max-budget.",
+    },
+    "unfinished_budget_exceeded": {
+        "en": "it reached its --max-budget limit.",
+        "ru": "достигнут лимит --max-budget.",
+    },
+    "unfinished_budget_unknown": {
+        "en": "the LLM provider returned no cost, so --max-budget could not be enforced.",
+        "ru": "провайдер LLM не вернул стоимость, поэтому лимит --max-budget не соблюсти.",
+    },
+    "unfinished_provider_quota": {
+        "en": "the LLM provider account is out of quota or credits.",
+        "ru": "у учётной записи провайдера LLM закончилась квота или средства.",
+    },
+    "unfinished_rate_limited": {
+        "en": "the LLM provider kept rejecting calls with a rate limit.",
+        "ru": "провайдер LLM отклонял запросы из-за ограничения частоты.",
+    },
+    "unfinished_refused": {
+        "en": "the model refused to continue.",
+        "ru": "модель отказалась продолжать.",
+    },
+    "unfinished_max_turns": {
+        "en": "the main agent used all of its turns.",
+        "ru": "главный агент израсходовал все свои ходы.",
+    },
+    "unfinished_no_final_report": {
+        "en": "the main agent stopped without a final report.",
+        "ru": "главный агент остановился без итогового отчёта.",
+    },
+    "unfinished_error": {
+        "en": "it ended with an error.",
+        "ru": "он прерван из-за ошибки.",
+    },
+    "unfinished_interrupted": {
+        "en": "it was interrupted.",
+        "ru": "он был прерван.",
+    },
+    "unfinished_running": {
+        "en": "it is still running, or its process ended abruptly.",
+        "ru": "он ещё выполняется или его процесс внезапно завершился.",
+    },
+    "unfinished_unknown": {
+        "en": "the cause was not recorded.",
+        "ru": "причина не записана.",
+    },
     "lim_diff_scope": {
         "en": "Changed files were in focus, not the whole code base.",
         "ru": "Проверялись прежде всего изменённые файлы, а не весь код.",
