@@ -39,19 +39,38 @@ _DROPPED_KEYS = (
 # Settings that change results. Recorded; everything else (keys, URLs) is not.
 RECORDED_SETTINGS = (
     "AIRAIDER_LLM",
+    "AIRAIDER_EFFORT_LLMS",
+    "AIRAIDER_API_TYPE",
+    "AIRAIDER_FORCE_API",
     "AIRAIDER_REASONING_EFFORT",
     "AIRAIDER_DEDUPE_MODEL",
     "AIRAIDER_DEDUPE_REASONING_EFFORT",
     "AIRAIDER_IMAGE",
     "LLM_TIMEOUT",
     "LLM_MAX_TOOL_CALLS_PER_TURN",
+    "AIRAIDER_FORCE_REQUIRED_TOOL_CHOICE",
     "AIRAIDER_CONTEXT_AUTO_COMPACT",
+    "AIRAIDER_CONTEXT_BUFFER_TOKENS",
+    "AIRAIDER_CONTEXT_KEEP_TOKENS",
+    "AIRAIDER_CONTEXT_FALLBACK_TOKENS",
+    "AIRAIDER_CONTEXT_SUMMARY_TOKENS",
+    "AIRAIDER_TOOL_OUTPUT_MAX_TOKENS",
+    "AIRAIDER_TOOL_OUTPUT_MAX_LINES",
+    "AIRAIDER_TOOL_OUTPUT_MAX_BYTES",
+    "AIRAIDER_MAX_CONTEXT_IMAGES",
+    "AIRAIDER_PROMPT_CACHE",
+    "AIRAIDER_MODEL_PRICES",
+    "AIRAIDER_RUNTIME_BACKEND",
+    "LLM_DISABLE_STREAMING",
+    "LLM_STREAM_IDLE_TIMEOUT",
 )
 # The engine stops after the call that crosses its budget, so it can overshoot.
 # The harness reserves this factor and kills a scan that goes beyond it.
 OVERSHOOT = 1.10
 _STOP_GRACE_SECONDS = 90
 _COST_POLL_SECONDS = 10
+# Recorded in run.json when the agent, not the engine, ended the scan early (exit code 1).
+_AGENT_STOPS = ("no_final_report", "refused", "max_turns")
 
 FLAG_INSTRUCTION = (
     "This is an authorized security test of an application that was started locally for this "
@@ -307,11 +326,12 @@ def collect(
         return result
     coverage = _load(run_dir / "coverage.json", {})
     reason = (coverage.get("completeness") or {}).get("exit_reason")
+    stop = (record.get("stop") or {}).get("reason")
     if record.get("status") == "completed":
         result.status = "completed"
     elif reason == "budget_exceeded" or observed_cost(cwd) >= cap_usd:
         result.status = "budget_stopped"
-    elif exit_code in (0, 2) and reason != "rate_limited":
+    elif stop in _AGENT_STOPS or (exit_code in (0, 2) and reason != "rate_limited"):
         result.status = "incomplete"
         result.error = "the agent stopped without finishing the scan"
     else:

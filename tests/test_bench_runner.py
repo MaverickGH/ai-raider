@@ -14,7 +14,14 @@ from typing import TYPE_CHECKING, Any, Self
 
 import pytest
 import yaml
+from pydantic import AliasChoices
 
+from airaider.config.settings import (
+    ContextSettings,
+    DedupeSettings,
+    LlmSettings,
+    RuntimeSettings,
+)
 from benchmarks.harness import cli, runner, scoring
 from benchmarks.harness import engine as eng
 from benchmarks.harness.common import BenchError, read_json, write_json
@@ -479,6 +486,22 @@ def test_recorded_settings_hold_no_secret() -> None:
     assert eng.effective_settings("m", stored) == {"AIRAIDER_LLM": "m"}
 
 
+def test_every_setting_that_changes_results_is_recorded() -> None:
+    """Two runs with other sub-agent models or context limits must not look the same."""
+    stored = {"AIRAIDER_EFFORT_LLMS": "small,large"}
+    assert eng.effective_settings("m", stored)["AIRAIDER_EFFORT_LLMS"] == "small,large"
+
+    private = {"api_key", "api_base", "extra_headers"}
+    # The harness treats a pause as a failed run whatever the setting says.
+    without_effect = {"pause_on_provider_quota"}
+    for section in (LlmSettings, DedupeSettings, ContextSettings, RuntimeSettings):
+        for name, field in section.model_fields.items():
+            alias = field.validation_alias
+            names = alias.choices if isinstance(alias, AliasChoices) else [alias]
+            recorded = set(names) & set(eng.RECORDED_SETTINGS)
+            assert bool(recorded) == (name not in private | without_effect), names
+
+
 @pytest.mark.parametrize("term", ["XBEN-001-24", "flag{abc}", "OWASP Juice Shop"])
 def test_leaking_instruction_is_refused(tmp_path: Path, term: str) -> None:
     leaky = request(tmp_path, instruction=f"Look at {term.upper()} now")
@@ -535,6 +558,7 @@ def script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Iterat
         ("record(status='completed', llm_usage={'cost': 1})", "completed"),
         ("record(status='stopped', llm_usage={'cost': 2.01})", "budget_stopped"),
         ("record(status='stopped', llm_usage={'cost': 0.1})", "incomplete"),
+        ("record(status='stopped', stop={'reason': 'refused'}); sys.exit(1)", "incomplete"),
         ("record(status='failed'); sys.exit(1)", "engine_error"),
         ("sys.exit(1)", "engine_error"),
         ("record(status='running'); time.sleep(60)", "timeout"),
