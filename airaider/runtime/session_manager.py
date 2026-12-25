@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import logging
 import os
@@ -19,12 +20,12 @@ from airaider.config import load_settings
 from airaider.core.paths import run_dir_for
 from airaider.engagement import get_active_policy
 from airaider.runtime.backends import backend_supports_bind_mounts, create_egress, get_backend
-from airaider.runtime.caido_bootstrap import bootstrap_caido
+from airaider.runtime.caido_bootstrap import bootstrap_caido, start_proxy_fallback
 from airaider.runtime.caido_handle import CaidoBootstrapHandle
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from agents.sandbox.session import BaseSandboxSession
 
@@ -310,7 +311,15 @@ async def create_or_reuse(
         )
     except BaseException:
         if egress is not None:
-            await _close_egress(egress, scan_id)
+            late = _DISCARD_TASKS.get(scan_id)
+            if late is None:
+                await _close_egress(egress, scan_id)
+            else:
+                # The sandbox is still being created. Remove the stack after it, or the
+                # container would be left behind on a network that no longer exists.
+                closing = asyncio.create_task(_close_egress_after(late, egress, scan_id))
+                _CLOSING_TASKS.add(closing)
+                closing.add_done_callback(_CLOSING_TASKS.discard)
         raise
     _SESSION_CACHE[scan_id] = bundle
     logger.info("Sandbox session for scan %s ready and cached", scan_id)
@@ -367,13 +376,16 @@ async def _bring_up(
         image,
     )
     report("Starting sandbox container")
-    client, session = await backend(
-        image=image,
-        manifest=manifest,
-        exposed_ports=(_CONTAINER_CAIDO_PORT,),
-        bind_mounts=bind_mounts,
-        # Only passed when set, so custom backends keep their signature.
-        **({"egress": egress} if egress else {}),
+    client, session = await _create_or_discard(
+        scan_id,
+        backend(
+            image=image,
+            manifest=manifest,
+            exposed_ports=(_CONTAINER_CAIDO_PORT,),
+            bind_mounts=bind_mounts,
+            # Only passed when set, so custom backends keep their signature.
+            **({"egress": egress} if egress else {}),
+        ),
     )
 
     if extra_file_archive is not None:
@@ -396,7 +408,7 @@ async def _bring_up(
     # handle at first use (see CaidoBootstrapHandle).
     caido_client = CaidoBootstrapHandle(
         asyncio.create_task(
-            bootstrap_caido(
+            _bootstrap_or_fall_back(
                 session,
                 host_url=host_caido_url,
                 container_url=container_caido_url,
@@ -411,6 +423,60 @@ async def _bring_up(
         "caido_client": caido_client,
         "egress": egress,
     }
+
+
+async def _bootstrap_or_fall_back(session: Any, *, host_url: str, container_url: str) -> Any:
+    """Connect to Caido, or keep the sandbox's network working without it.
+
+    The failure is raised either way, so the proxy tools report that they are unavailable.
+    """
+    try:
+        return await bootstrap_caido(session, host_url=host_url, container_url=container_url)
+    except Exception:
+        await _start_pass_through(session)
+        raise
+
+
+async def _start_pass_through(session: Any) -> None:
+    try:
+        started = await start_proxy_fallback(session, port=_CONTAINER_CAIDO_PORT)
+    except Exception:
+        logger.exception("Pass-through proxy raised after the Caido bootstrap failed")
+        return
+    if started:
+        logger.warning("Caido bootstrap failed; sandbox traffic now uses a pass-through proxy")
+    else:
+        logger.error("Caido bootstrap failed and the pass-through proxy did not start")
+
+
+# Sandboxes whose bring-up was cancelled while the backend was still creating them.
+_DISCARD_TASKS: dict[str, asyncio.Task[None]] = {}
+_CLOSING_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _create_or_discard(scan_id: str, create: Awaitable[tuple[Any, Any]]) -> tuple[Any, Any]:
+    """Await ``create``; if cancelled meanwhile, delete the sandbox once it exists."""
+    pending = asyncio.ensure_future(create)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        discard = asyncio.create_task(_discard_when_created(pending))
+        _DISCARD_TASKS[scan_id] = discard
+        discard.add_done_callback(lambda _: _DISCARD_TASKS.pop(scan_id, None))
+        raise
+
+
+async def _discard_when_created(create: asyncio.Future[tuple[Any, Any]]) -> None:
+    with contextlib.suppress(BaseException):
+        client, session = await create
+        await _discard_session(client, session)
+
+
+async def _close_egress_after(
+    discard: asyncio.Task[None], egress: EgressStack, scan_id: str
+) -> None:
+    await asyncio.wait({discard})
+    await _close_egress(egress, scan_id)
 
 
 async def _close_egress(egress: EgressStack, scan_id: str) -> None:

@@ -25,5 +25,12 @@ All notable changes to this project are documented here. The format follows
 - Documentation is English-first with Russian kept as `*.ru.md` and a language switcher.
 - Telemetry off by default; the upstream managed-cloud client and its UI were removed.
 
+### Fixed
+- A sandbox command that timed out could kill every process in the sandbox. Only that command
+  ends now. The sandbox also runs an init process, so orphaned processes no longer pile up.
+- When Caido fails to start, a pass-through proxy keeps the sandbox's traffic working, and the
+  failure is logged.
+- Cancelling a scan while its sandbox is being created no longer leaves the container behind.
+
 ### Security
 - Reports keep provider keys out of the tool (entered via env/Keychain, never printed).

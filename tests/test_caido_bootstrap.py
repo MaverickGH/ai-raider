@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from airaider.runtime.caido_bootstrap import bootstrap_caido
+from airaider.runtime import session_manager
+from airaider.runtime.caido_bootstrap import bootstrap_caido, start_proxy_fallback
 
 
 class _FakeExecResult:
@@ -79,3 +80,42 @@ async def test_cancellation_during_connect_closes_the_client(
 async def test_failed_connect_closes_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
     client = await _bootstrap_expecting(monkeypatch, RuntimeError("no listener"))
     assert client.closed
+
+
+class _RecordingSession:
+    def __init__(self) -> None:
+        self.script = ""
+
+    async def exec(self, *args: Any, **_kwargs: Any) -> _FakeExecResult:
+        self.script = args[-1]
+        return _FakeExecResult("")
+
+
+async def test_the_fallback_replaces_caido_on_its_port() -> None:
+    session = _RecordingSession()
+    assert await start_proxy_fallback(session, port=48080)  # type: ignore[arg-type]
+    assert "pkill -x caido-cli" in session.script
+    assert "mitmdump -q --listen-host 127.0.0.1 -p 48080 --ignore-hosts" in session.script
+    assert "ncat -l 127.0.0.1 48080 -k --proxy-type http --allow 127.0.0.1" in session.script
+
+
+@pytest.mark.parametrize(
+    ("error", "started"), [(RuntimeError("no project"), 1), (asyncio.CancelledError(), 0)]
+)
+async def test_only_a_broken_bootstrap_starts_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException, started: int
+) -> None:
+    calls: list[int] = []
+
+    async def _fail(*_args: Any, **_kwargs: Any) -> None:
+        raise error
+
+    async def _fallback(_session: Any, *, port: int) -> bool:
+        calls.append(port)
+        return True
+
+    monkeypatch.setattr(session_manager, "bootstrap_caido", _fail)
+    monkeypatch.setattr(session_manager, "start_proxy_fallback", _fallback)
+    with pytest.raises(type(error)):
+        await session_manager._bootstrap_or_fall_back(object(), host_url="h", container_url="c")
+    assert calls == [48080] * started
