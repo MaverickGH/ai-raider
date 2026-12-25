@@ -123,8 +123,10 @@ come from your home directory, from environment variables or from options. In a
   follow an `.npmrc` or `uv.toml` of the change. Paths that start with `./` or `../` are resolved
   from the directory you started in. A program or relative path inside the change stops the scan.
 - **Your files.** The agents work in a disposable copy, so nothing they do reaches later steps of the
-  job. The copy gets a new git configuration with only the settings git needs to read the repository, so
-  access tokens stay out; if that fails, the scan stops. Fixes are part of each finding, and
+  job. The copy gets a new git configuration with only the settings git needs to read the repository, and
+  no hooks or backup files from `.git`, so access tokens stay out; if that fails, the scan stops. For
+  other repositories inside it, such as test data, a damaged configuration is left out with a warning.
+  Fixes are part of each finding, and
   edits the agents made are saved as `workspace-changes.patch`. Read it before you apply it. A
   resumed scan starts from a fresh copy. Use `--protect-checkout` for the same copy in a local scan.
 - **Links.** A target, API specification or `--workspace-file` inside the checkout that is a symbolic
