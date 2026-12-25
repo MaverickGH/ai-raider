@@ -83,6 +83,17 @@ def _requests(rows: list[dict[str, Any]], secret: str) -> tuple[bool, int, str |
     return busy, int(answer.get("status") or 0), headers.get("retry-after")
 
 
+def document_status(output: str) -> tuple[int, str | None]:
+    """HTTP status and ``Retry-After`` of the page itself; 0 if they are not known."""
+    try:
+        rows = json.loads(output)["data"]["requests"]
+        shown = [row for row in rows if row.get("resourceType") == "Document"][-1]
+        headers = {str(k).lower(): str(v) for k, v in (shown.get("responseHeaders") or {}).items()}
+        return int(shown.get("status") or 0), headers.get("retry-after")
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return 0, None
+
+
 def read_look(output: str, state: str, secret: str) -> Look | None:
     """``None`` while the page changes, when some commands have no answer."""
     try:

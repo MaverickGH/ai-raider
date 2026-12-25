@@ -36,6 +36,8 @@ SANDBOX_DIR = "/workspace/.ai-raider-auth"
 HELPER_NAME = "authn.py"
 
 _BROWSER_TIMEOUT = 60.0
+#: How long the login page may take to show its form.
+_FORM_LIMIT = 10.0
 #: How long a login may take after its button was pressed.
 _LOGIN_LIMIT = 20.0
 #: Between two looks at the page.
@@ -171,7 +173,9 @@ class SandboxAuth:
             _save_run()
         return data
 
-    async def _run(self, *command: str, timeout: float = _BROWSER_TIMEOUT) -> str:
+    async def _run(
+        self, *command: str, timeout: float = _BROWSER_TIMEOUT, step: str = "browser"
+    ) -> str:
         """Run a command in the sandbox. An error quotes its message, never the command."""
         try:
             result = await self._session.exec(
@@ -186,13 +190,15 @@ class SandboxAuth:
         if not result.ok():
             message = " ".join(bytes(result.stderr).decode("utf-8", "replace").split())
             raise IdentityUnavailableError(
-                f"the browser command failed ({redact(message)[:200] or 'no message'}); "
+                f"the {step} command failed ({redact(message)[:200] or 'no message'}); "
                 "check the selectors with agent-browser snapshot -i"
             )
         return bytes(result.stdout).decode("utf-8", "replace").strip()
 
     async def _browser(self, *arguments: str) -> str:
-        return await self._run("agent-browser", "--session", self._browser_session, *arguments)
+        return await self._run(
+            "agent-browser", "--session", self._browser_session, *arguments, step=arguments[0]
+        )
 
     async def _fill(self, name: str, selector: str, value: str) -> None:
         """Type a secret into the page. It passes through a private file, not the model."""
@@ -201,7 +207,9 @@ class SandboxAuth:
         path = shlex.quote(f"{SANDBOX_DIR}/{name}.fill")
         await self._run(
             f"value=$(cat {path}); rm -f {path}; "
-            f'agent-browser --session {self._browser_session} fill {shlex.quote(selector)} "$value"'
+            f"agent-browser --session {self._browser_session} "
+            f'fill {shlex.quote(selector)} "$value"',
+            step="fill",
         )
 
     async def _require_login_page(self, name: str) -> None:
@@ -256,13 +264,8 @@ class SandboxAuth:
     async def _log_in_through_page(self, name: str, url: str, chosen: dict[str, str]) -> None:
         """Type the credentials and wait until the manager accepts the session."""
         identity = self.manager.state(name).identity
-        await self._browser("open", url)
-        await self._require_login_page(name)
+        await self._open_login_page(name, url, chosen)
         await self._browser("fill", chosen["username"], identity.username)
-        for kind in ("password", "submit"):
-            # A wrong selector should not cost one of the few login attempts.
-            if await self._browser("get", "count", chosen[kind]) == "0":
-                raise IdentityUnavailableError(f"the page has no element for the {kind} selector")
         password, otp = identity.secrets["password"], chosen["otp"]
         await asyncio.to_thread(self.manager.browser_credentials_leave, name)
         await self._fill(name, chosen["password"], password)
@@ -280,6 +283,45 @@ class SandboxAuth:
         code = await self._fill_code(name, otp)
         await self._browser("press", "Enter")
         await self._wait_for_login(name, before, otp, "", code)
+
+    async def _open_login_page(self, name: str, url: str, chosen: dict[str, str]) -> None:
+        """Open the page and wait for its form, which a script can build later.
+
+        The proxy of the sandbox answers for a site that it cannot reach, under the address
+        of that site. Nothing was typed yet, so an error page is simply opened again. A wrong
+        selector should not cost one of the few login attempts either.
+        """
+        deadline = time.monotonic() + _FORM_LIMIT
+        pause = _LOOK_PAUSE
+        while True:
+            await self._browser("open", url)
+            await self._require_login_page(name)
+            status, retry = page.document_status(
+                await self._browser("network", "requests", "--json")
+            )
+            missing = await self._missing_field(chosen)
+            while missing and status < 400 and time.monotonic() < deadline:
+                await asyncio.sleep(_LOOK_PAUSE)
+                missing = await self._missing_field(chosen)
+            if not missing:
+                return
+            if status == 429:
+                self.manager.slow_down(name, retry_after(retry))
+                raise LoginError("the login page asked to slow down (HTTP 429)")
+            if time.monotonic() + pause >= deadline:
+                break
+            await asyncio.sleep(pause)
+            pause *= 2
+        answer = f"; the login page answered HTTP {status}" if status >= 400 else ""
+        raise IdentityUnavailableError(
+            f"the page has no element for the {missing} selector{answer}"
+        )
+
+    async def _missing_field(self, chosen: dict[str, str]) -> str:
+        for kind in ("username", "password", "submit"):
+            if await self._browser("get", "count", chosen[kind]) == "0":
+                return kind
+        return ""
 
     async def _fill_code(self, name: str, selector: str) -> str:
         identity = self.manager.state(name).identity
