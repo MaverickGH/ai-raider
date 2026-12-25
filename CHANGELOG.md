@@ -128,6 +128,15 @@ All notable changes to this project are documented here. The format follows
 - Git on the host runs no program that a scanned repository names and fetches nothing for it. A
   sandbox could make a repository claim missing objects whose "remote" is a command, which ran at
   the next diff scope or triage lookup. Partial clones get a diff scope without rename detection.
+- In a scan of a live checkout, `npx`, `uvx` and other launchers of MCP servers start in an empty
+  directory, because the agents can write an `.npmrc` or `uv.toml` to the current one. Keep such
+  settings in your home directory. Skills inside the target are read from a copy made at the start,
+  and links in them that leave the target are ignored.
+- `.ai-raider/` of a target is read-only in the sandbox. A `.git`, `.agents`, `.codex` or
+  `.ai-raider` that appears during a scan is reported, and so are configuration files that the
+  agents can edit.
+- API specifications and Postman collections are staged in a directory only you can enter.
+- The web viewer shows a severity off the scale as unknown instead of low.
 - Raw HTML and images in agent text no longer work in the Markdown report and the finding cards.
 - Only the agent that filed a report, or the root agent, can withdraw it if it was high or critical at
   any time. The console summary and the report list these withdrawals with the reason.

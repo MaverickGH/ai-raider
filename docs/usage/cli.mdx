@@ -95,7 +95,8 @@ ai-raider (--target <target> | --target-list <path>) [options]
   Let the agents work in a disposable copy of local directories, so your files stay unchanged.
   Their edits are saved as `workspace-changes.patch` in the run directory, and the copy is deleted
   after the scan. Always on when the scan tests a pull request. See
-  [What else a pull request can influence](/usage/findings-lifecycle#what-else-a-pull-request-can-influence).
+  [What else a pull request can influence](/usage/findings-lifecycle#what-else-a-pull-request-can-influence)
+  and [After a scan of a live checkout](#after-a-scan-of-a-live-checkout).
 </ParamField>
 
 <ParamField path="--dangerously-trust-config-from-change" type="boolean">
@@ -282,3 +283,28 @@ In a retest, findings that were reproduced (`still_vulnerable`) are filtered the
 ones. A retest that paused or stopped early cannot prove a fix, so its unverified findings are
 inconclusive and it exits `3`; resume it to get the remaining verdicts. An invalid command line also
 exits `2`, before any run directory exists.
+
+## After a scan of a live checkout
+
+Without `--protect-checkout` the agents, and any code of the target that they run, can write to the
+directory you scan. AI-Raider itself does not run programs named by Git settings or hooks it finds
+there, and does not let Git fetch from there. `.git`, `.agents`, `.codex` and `.ai-raider` at the
+top of the target are read-only in the sandbox when they exist.
+
+What you do in that directory later is not protected:
+
+- **Git.** A repository below the top of the target, or a `.git` that did not exist before the scan,
+  can name programs in its settings (`core.fsmonitor`, `core.hooksPath`, filters, pagers). Even
+  `git status` or a shell prompt that shows the branch runs them.
+- **Editors, build tools, test runners and coding agents.** They run or obey files such as
+  `.vscode/tasks.json`, `.envrc`, `package.json`, `conftest.py` or `CLAUDE.md`.
+- **The next scan.** An MCP configuration, `--config`, instruction file or skill inside the target may
+  have been edited. AI-Raider names these files when a scan starts. Keep them outside of the target.
+
+AI-Raider warns when one of the four top-level names appeared during the scan. Compare the directory
+with a clean clone before you use it, or avoid the question with `--protect-checkout`: the agents then
+work in a copy, and you get their edits as a patch to read before you apply it.
+
+A scan does not fetch missing objects. In a partial clone (`git clone --filter=...`) the diff scope
+lists renamed files as deleted and added; if it cannot be computed at all, the error says how to
+get the objects.

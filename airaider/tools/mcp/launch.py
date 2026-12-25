@@ -3,12 +3,14 @@
 A stdio MCP server runs on the host. Launchers such as ``npx`` and ``uvx`` read settings
 (``.npmrc``, ``uv.toml``, ``package.json``) from the directory they start in and from its
 parents. In a scan of a proposed change that directory belongs to the author of the change,
-so the servers start in an empty private one instead.
+so the servers start in an empty private one instead. In other scans of a live checkout the
+agents can write there, so at least the launchers do.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -19,6 +21,19 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from airaider.tools.mcp.config import McpConnectionConfig
+
+
+#: Programs that look up what to run, and read settings from the current directory to do so.
+_LAUNCHERS = frozenset(
+    {"npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno", "uv", "uvx", "pipx"}
+)
+
+
+def is_launcher(config: McpConnectionConfig) -> bool:
+    if config.transport != "stdio" or not config.command:
+        return False
+    name = re.split(r"[/\\\\]", config.command)[-1].lower()
+    return name.removesuffix(".exe").removesuffix(".cmd") in _LAUNCHERS
 
 
 class McpLaunchError(ValueError):
@@ -34,6 +49,8 @@ class IsolatedLaunch:
     origin: Path
     untrusted: Callable[[Path], bool]
     trust_change: bool = False
+    # Other servers keep the current directory.
+    launchers_only: bool = False
 
     def prepare(self, config: McpConnectionConfig) -> tuple[McpConnectionConfig, list[str]]:
         """The server as it is started, and what to tell the user about it."""
@@ -115,10 +132,21 @@ def set_isolated_launch(isolation: IsolatedLaunch | None) -> None:
 
 def launch_settings(config: McpConnectionConfig) -> tuple[McpConnectionConfig, Path | None]:
     """The configuration to start *config* with, and its working directory if not the current."""
-    if _isolation is None:
+    if _isolation is None or (_isolation.launchers_only and not is_launcher(config)):
         return config, None
     # The checkout may have changed since the scan was accepted, so paths are checked again.
     return _isolation.prepare(config)[0], _isolation.directory
 
 
-__all__ = ["IsolatedLaunch", "McpLaunchError", "launch_settings", "set_isolated_launch"]
+def is_isolated() -> bool:
+    return _isolation is not None
+
+
+__all__ = [
+    "IsolatedLaunch",
+    "McpLaunchError",
+    "is_isolated",
+    "is_launcher",
+    "launch_settings",
+    "set_isolated_launch",
+]

@@ -260,6 +260,7 @@ def prepare_run(args: argparse.Namespace) -> None:
     if args.resume:
         _pin_triage(args)
         _protect_checkout(args)
+        _guard_live_checkout(args)
         return
 
     for target_info in args.targets_info:
@@ -289,6 +290,7 @@ def prepare_run(args: argparse.Namespace) -> None:
 
     attach_workspace_mount(args)
     _protect_checkout(args)
+    _guard_live_checkout(args)
     _persist_run_record(args)
 
 
@@ -327,6 +329,13 @@ def _protect_checkout(args: argparse.Namespace) -> None:
 
     if getattr(args, "protect_checkout", False) or is_change_scan(args):
         _tell(args, protect_checkout(args))
+
+
+def _guard_live_checkout(args: argparse.Namespace) -> None:
+    """The agents write to the directories that are not copied; the host must not act on that."""
+    from airaider.interface.live_checkout import guard_live_checkout
+
+    _tell(args, guard_live_checkout(args))
 
 
 def _tell(args: argparse.Namespace, messages: list[str]) -> None:

@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 PATCH_NAME = "workspace-changes"
 # Mounted read-only by the sandbox, so the agents cannot change them.
-_METADATA = frozenset({".git", ".agents", ".codex"})
+_METADATA = frozenset({".git", ".agents", ".codex", ".ai-raider"})
 _MAX_FILE_BYTES = 1024 * 1024
 _MAX_PATCH_FILES = 500
 _MAX_PATCH_INPUT = 20 * 1024 * 1024

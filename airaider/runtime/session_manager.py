@@ -44,7 +44,8 @@ _SESSION_CACHE: dict[str, dict[str, Any]] = {}
 # Manifest root inside the container; entry keys hang off this path.
 _WORKSPACE_ROOT = "/workspace"
 
-_PROTECTED_METADATA_NAMES = (".git", ".agents", ".codex")
+# Read-only for the sandbox when they exist: git, coding agents and the next scan act on them.
+PROTECTED_METADATA_NAMES = (".git", ".agents", ".codex", ".ai-raider")
 
 # Extra files travel as one tar archive: a single upload plus one extraction
 # inside the sandbox, instead of several round trips per file.
@@ -302,7 +303,7 @@ async def stage_extra_files(session: BaseSandboxSession, archive: bytes) -> None
 
 def _metadata_mounts(tree: Path, target: str) -> list[dict[str, Any]]:
     mounts: list[dict[str, Any]] = []
-    for name in _PROTECTED_METADATA_NAMES:
+    for name in PROTECTED_METADATA_NAMES:
         metadata = tree / name
         if not metadata.is_dir() and not metadata.is_file():
             continue

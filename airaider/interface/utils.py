@@ -1,3 +1,4 @@
+import contextlib
 import ipaddress
 import json
 import logging
@@ -5,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,6 +29,7 @@ from airaider.report.url_masking import mask_urls
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
 from airaider.utils.git_command import PARTIAL_CLONE_HINT, is_partial_clone, run_git
+from airaider.utils.secret_files import make_private
 
 
 logger = logging.getLogger(__name__)
@@ -1572,15 +1575,31 @@ def rewrite_localhost_targets(targets_info: list[dict[str, Any]], host_gateway: 
 API_SPEC_WORKSPACE_SUBDIR = "api-specs"
 
 
+def _spec_staging() -> Path:
+    """A directory for API specifications that other users of this machine cannot enter."""
+    staging = Path(tempfile.gettempdir()) / "airaider_api_specs"
+    with contextlib.suppress(FileExistsError):
+        staging.mkdir(mode=0o700)
+    info = staging.lstat()
+    if sys.platform != "win32":
+        # The name is known, so somebody else may have made it first.
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return Path(tempfile.mkdtemp(prefix="airaider_api_specs-"))
+        staging.chmod(0o700)
+    return staging
+
+
 def write_fetched_collection(collection: dict[str, Any], collection_uid: str) -> str:
     """Write a collection fetched from the Postman API to a local file.
 
     Returns the file path, so a ``postman://`` target continues as an ordinary
     spec file from here on and the API key never leaves the host.
     """
-    staging = Path(tempfile.gettempdir()) / "airaider_api_specs" / "fetched"
-    staging.mkdir(parents=True, exist_ok=True)
+    staging = _spec_staging() / "fetched"
+    staging.mkdir(mode=0o700, exist_ok=True)
     path = staging / f"{sanitize_name(collection_uid)}.postman_collection.json"
+    path.unlink(missing_ok=True)
+    make_private(path)
     path.write_text(json.dumps(collection, indent=2), encoding="utf-8")
     return str(path)
 
@@ -1597,8 +1616,10 @@ def stage_api_specs(targets_info: list[dict[str, Any]], run_name: str) -> list[d
     if not specs:
         return []
 
-    staging = Path(tempfile.gettempdir()) / "airaider_api_specs" / run_name
-    staging.mkdir(parents=True, exist_ok=True)
+    staging = _spec_staging() / run_name
+    staging.mkdir(exist_ok=True)
+    # Only this directory is mounted. The user in the sandbox may be another one.
+    staging.chmod(0o755)
 
     used: set[str] = set()
     for target in specs:
@@ -1611,7 +1632,8 @@ def stage_api_specs(targets_info: list[dict[str, Any]], run_name: str) -> list[d
             count += 1
             name = f"{stem}-{count}{suffix}"
         used.add(name)
-        shutil.copy2(source, staging / name)
+        shutil.copyfile(source, staging / name)
+        (staging / name).chmod(0o644)
         details["workspace_path"] = f"/workspace/{API_SPEC_WORKSPACE_SUBDIR}/{name}"
 
     return [
