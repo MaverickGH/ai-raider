@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import functools
 import io
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +24,7 @@ from airaider.config import load_settings
 from airaider.config.models import (
     AiRaiderProvider,
     configure_sdk_model_defaults,
+    resolve_effort_models,
     supports_strict_tool_schemas,
     uses_chat_completions_tool_schema,
 )
@@ -34,7 +37,12 @@ from airaider.core.execution import (
 from airaider.core.execution import (
     spawn_child_agent as start_child_agent,
 )
-from airaider.core.hooks import BudgetExceededError, ReportUsageHooks, recomputed_budget_flags
+from airaider.core.hooks import (
+    LLM_MODEL_KEY,
+    BudgetExceededError,
+    ReportUsageHooks,
+    recomputed_budget_flags,
+)
 from airaider.core.inputs import (
     build_root_task,
     build_scan_targets,
@@ -201,6 +209,15 @@ def _compose_root_instructions_override(
     )
 
 
+def _effort_model(models: Sequence[str], effort: int | None) -> str:
+    """The model at ``effort``, counted from 1. A single model takes any effort."""
+    if len(models) == 1:
+        return models[0]
+    if effort is None or effort not in range(1, len(models) + 1):
+        raise ValueError(f"effort must be a whole number from 1 to {len(models)}")
+    return models[effort - 1]
+
+
 async def run_airaider_scan(
     *,
     scan_config: dict[str, Any],
@@ -252,6 +269,13 @@ async def run_airaider_scan(
     command-line default) it reads ``~/.ai-raider/mcp-servers.json`` itself. Either
     way the engine does the connecting, so the caller passes inert configs plus
     metadata and never live sessions.
+    ``AIRAIDER_EFFORT_LLMS`` lists sub-agent models on the same provider from
+    lowest to highest effort. Any agent that spawns a
+    sub-agent, the root or a sub-agent itself, gives it an effort from 1 to the
+    length of the list, without seeing the models, and the sub-agent runs on the
+    model at that position. With one model every sub-agent runs on it and no
+    agent is asked, which is how to run the root on ``model`` and every
+    sub-agent on another model.
     """
 
     def report(phase: str) -> None:
@@ -294,6 +318,11 @@ async def run_airaider_scan(
     strict_tool_schemas = supports_strict_tool_schemas(resolved_model)
     if not strict_tool_schemas:
         logger.info("Sending non-strict tool schemas: %s caps strict tools", resolved_model)
+    resolved_effort_models = resolve_effort_models(resolved_model, settings)
+    if resolved_effort_models:
+        logger.info("Sub-agent effort models, lowest first: %s", resolved_effort_models)
+    # One model leaves an agent nothing to choose: every sub-agent runs on it.
+    effort_levels = len(resolved_effort_models) if len(resolved_effort_models) > 1 else 0
 
     if budget_policy not in ("stop", "pause"):
         raise ValueError(f"unknown budget_policy: {budget_policy!r}")
@@ -401,9 +430,9 @@ async def run_airaider_scan(
         is_diff_scoped = bool(isinstance(diff_scope, dict) and diff_scope.get("active"))
         skills = list(scan_config.get("skills") or [])
         root_task = build_root_task(scan_config)
-        model_settings = make_model_settings(
+        model_settings_for = functools.partial(
+            make_model_settings,
             settings.llm.reasoning_effort,
-            model_name=resolved_model,
             force_required_tool_choice=settings.llm.force_required_tool_choice,
             request_timeout=settings.llm.timeout,
             prompt_cache=settings.llm.prompt_cache,
@@ -412,13 +441,21 @@ async def run_airaider_scan(
         run_config = RunConfig(
             model=resolved_model,
             model_provider=AiRaiderProvider(),
-            model_settings=model_settings,
+            model_settings=model_settings_for(model_name=resolved_model),
             sandbox=SandboxRunConfig(client=bundle["client"], session=bundle["session"]),
             trace_include_sensitive_data=False,
             # A hallucinated tool name is a recoverable model mistake, not a scan-ending
             # error: hand it back as a tool result so the agent can correct itself.
             tool_not_found_behavior="return_error_to_model",
         )
+
+        def run_config_for(name: str) -> RunConfig:
+            return dataclasses.replace(
+                run_config,
+                model=name,
+                model_settings=model_settings_for(model_name=name),
+            )
+
         hooks = ReportUsageHooks(
             model=resolved_model,
             max_budget_usd=max_budget_usd,
@@ -535,6 +572,7 @@ async def run_airaider_scan(
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=root_context,
             instructions_override=root_instructions,
+            effort_levels=effort_levels,
         )
 
         if not is_resume:
@@ -546,18 +584,44 @@ async def run_airaider_scan(
                 skills=skills,
             )
 
-        child_agent_builder = make_child_factory(
+        child_factory_for = functools.partial(
+            make_child_factory,
             scan_mode=scan_mode,
             is_whitebox=is_whitebox,
             is_diff_scoped=is_diff_scoped,
             interactive=interactive,
+            system_prompt_context=scope_context,
+            # A sub-agent picks an effort for each of its own sub-agents too.
+            effort_levels=effort_levels,
+        )
+        child_agent_builder = child_factory_for(
             chat_completions_tools=chat_completions_tools,
             strict_tool_schemas=strict_tool_schemas,
-            system_prompt_context=scope_context,
         )
+        # Each effort model has its own tool-schema dialect. The main model gets an
+        # entry too, so a sub-agent given it by effort is saved with it and stays
+        # on it when a resume changes the main model.
+        # Each entry is the factory, the run config and the context values for it.
+        child_models: dict[str, tuple[Any, RunConfig, dict[str, Any]]] = {}
+        for effort_model in resolved_effort_models:
+            if effort_model in child_models:
+                continue
+            child_models[effort_model] = (
+                child_factory_for(
+                    chat_completions_tools=uses_chat_completions_tool_schema(
+                        effort_model, settings
+                    ),
+                    strict_tool_schemas=supports_strict_tool_schemas(effort_model),
+                ),
+                run_config_for(effort_model),
+                {LLM_MODEL_KEY: effort_model},
+            )
 
-        async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
+        async def spawn_child_agent(*, effort: int | None = None, **kwargs: Any) -> dict[str, Any]:
+            if resolved_effort_models:
+                kwargs["model"] = _effort_model(resolved_effort_models, effort)
             return await start_child_agent(
+                child_models=child_models,
                 coordinator=coordinator,
                 factory=child_agent_builder,
                 agents_db_path=agents_db,
@@ -600,6 +664,7 @@ async def run_airaider_scan(
                 root_id=root_id,
                 event_sink=event_sink,
                 hooks=hooks,
+                child_models=child_models,
             )
 
         initial_input: Any = [] if is_resume else root_task

@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, Any, cast
 
@@ -320,10 +320,23 @@ async def spawn_child_agent(
     parent_history: list[Any],
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
+    model: str | None = None,
+    child_models: Mapping[str, tuple[Any, RunConfig, dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
+    """Start a sub-agent on ``factory`` and ``run_config``.
+
+    ``model`` names an entry of ``child_models`` to use instead, whichever
+    model its parent runs on: the factory and run config for that model, and
+    the values its context gets in place of the ones copied from its parent.
+    """
     parent_id = parent_ctx.get("agent_id")
     if not isinstance(parent_id, str):
         raise TypeError("Parent agent_id missing from context")
+
+    child_model = (child_models or {}).get(model or "")
+    child_context: dict[str, Any] | None = None
+    if child_model is not None:
+        factory, run_config, child_context = child_model
 
     child_id = uuid.uuid4().hex[:8]
     child_agent = factory(name=name, skills=skills)
@@ -333,6 +346,7 @@ async def spawn_child_agent(
         parent_id,
         task=task,
         skills=skills,
+        model=model if child_model is not None else None,
     )
 
     await _start_child_runner(
@@ -357,6 +371,7 @@ async def spawn_child_agent(
         ),
         event_sink=event_sink,
         hooks=hooks,
+        child_context=child_context,
     )
 
     return {
@@ -381,6 +396,7 @@ async def respawn_subagents(
     root_id: str,
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
+    child_models: Mapping[str, tuple[Any, RunConfig, dict[str, Any]]] | None = None,
 ) -> None:
     async with coordinator._lock:
         agents_snapshot = [
@@ -417,13 +433,27 @@ async def respawn_subagents(
                 )
 
             child_skills = list(md.get("skills") or [])
-            child_agent = factory(name=name, skills=child_skills)
+            # An effort model no longer configured leaves the child on the main model.
+            child_model = (child_models or {}).get(str(md.get("model") or ""))
+            if md.get("model") and child_model is None:
+                logger.warning(
+                    "respawn %s (%s): its model %s is no longer an effort model",
+                    child_id,
+                    name,
+                    md["model"],
+                )
+            child_factory, child_run_config, child_context = child_model or (
+                factory,
+                run_config,
+                None,
+            )
+            child_agent = child_factory(name=name, skills=child_skills)
             await _start_child_runner(
                 parent_ctx=parent_ctx,
                 coordinator=coordinator,
                 agents_db_path=agents_db_path,
                 sessions_to_close=sessions_to_close,
-                run_config=run_config,
+                run_config=child_run_config,
                 max_turns=max_turns,
                 interactive=interactive,
                 child_agent=child_agent,
@@ -435,6 +465,7 @@ async def respawn_subagents(
                 start_parked=start_parked,
                 event_sink=event_sink,
                 hooks=hooks,
+                child_context=child_context,
             )
             logger.info(
                 "respawned %s (%s) parent=%s task_len=%d",
@@ -1040,6 +1071,7 @@ async def _start_child_runner(
     start_parked: bool = False,
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
+    child_context: dict[str, Any] | None = None,
 ) -> None:
     session = open_agent_session(child_id, agents_db_path)
     sessions_to_close.append(session)
@@ -1049,6 +1081,8 @@ async def _start_child_runner(
     child_ctx["agent_id"] = child_id
     child_ctx["parent_id"] = parent_id
     child_ctx["task"] = task
+    # These replace what the copied context says about the parent's model.
+    child_ctx.update(child_context or {})
 
     async def _child_loop() -> None:
         # A budget stop is a clean scan-wide shutdown, not a child failure: the

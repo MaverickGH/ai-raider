@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 LLM_TURN_KEY = "llm_turn"
+# The effort model a sub-agent runs on.
+LLM_MODEL_KEY = "llm_model"
 
 # ``BudgetPolicy`` decides what happens when the accumulated LLM cost reaches
 # ``max_budget_usd``.
@@ -34,6 +36,7 @@ LLM_TURN_KEY = "llm_turn"
 # scan), keeping its session, context and sandbox alive, and continues with that
 # same call when the operator raises the limit or resumes.
 __all__ = [
+    "LLM_MODEL_KEY",
     "LLM_TURN_KEY",
     "BudgetExceededError",
     "BudgetPausedError",
@@ -334,7 +337,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             report_state.record_sdk_usage(
                 agent_id=agent_id,
                 agent_name=agent_name,
-                model=self._model,
+                model=ctx.get(LLM_MODEL_KEY) or self._model,
                 usage=response.usage,
             )
         except Exception:

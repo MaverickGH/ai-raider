@@ -663,6 +663,36 @@ def configure_sdk_model_defaults(settings: Settings) -> None:
     _configure_extra_headers(llm)
 
 
+def resolve_effort_models(main_model: str, settings: Settings) -> list[str]:
+    """``AIRAIDER_EFFORT_LLMS``: the sub-agent models from lowest to highest effort.
+
+    Each is called with the main model's key, base URL and headers, so one
+    that those cannot serve is refused.
+    """
+    names = settings.llm.effort_models
+    for name in names:
+        # Only an unwrapped chatgpt/ model uses the subscription client.
+        if codex.auth_mode(name) != codex.auth_mode(main_model) or not (
+            settings.llm.api_base or _credentials_route(name) == _credentials_route(main_model)
+        ):
+            raise ValueError(
+                f"AIRAIDER_EFFORT_LLMS={name} is on a different provider than "
+                f"AIRAIDER_LLM={main_model}. It uses the main model's key and endpoint, "
+                "so both must be on the same provider."
+            )
+    return names
+
+
+def _credentials_route(model_name: str) -> str:
+    """The provider whose credentials the model uses, under any SDK adapter prefix."""
+    name = model_name.strip().lower()
+    adapter, sep, rest = name.partition("/")
+    if sep and adapter in {"litellm", "any-llm"}:
+        name = rest
+    prefix, _, rest = name.partition("/")
+    return prefix if rest else "openai"
+
+
 def _mirror_api_key_to_provider_env(model_name: str | None, api_key: str) -> None:
     if not model_name:
         return

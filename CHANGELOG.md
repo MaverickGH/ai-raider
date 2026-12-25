@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
   runs end with status `paused`, exit code `1` and a resume command.
   `AIRAIDER_PAUSE_ON_PROVIDER_QUOTA=false` restores the old quota behaviour.
   (upstream #1387, #1536, #1826)
+- `AIRAIDER_EFFORT_LLMS` lists cheaper and stronger models for sub-agents; agents pick an
+  effort level per task, and `run.json` splits the scan cost by model price.
+  (upstream #1899, #1902)
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config

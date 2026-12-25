@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import inspect
 import json
@@ -558,6 +559,22 @@ def _finish_tool_use_behavior(
     return ToolsToFinalOutputResult(is_final_output=False, final_output=None)
 
 
+def _with_effort_scale(tool: FunctionTool, levels: int) -> FunctionTool:
+    """Require ``effort`` from 1 to ``levels``, or drop it when the scan has no scale."""
+    schema = copy.deepcopy(tool.params_json_schema)
+    required = [name for name in schema.get("required", []) if name != "effort"]
+    effort = schema["properties"].pop("effort")
+    if levels:
+        schema["properties"]["effort"] = {
+            "type": "integer",
+            "enum": list(range(1, levels + 1)),
+            "description": effort["description"],
+        }
+        required.append("effort")
+    schema["required"] = required
+    return dataclasses.replace(tool, params_json_schema=schema)
+
+
 _BASE_TOOLS: tuple[Tool, ...] = (
     think,
     load_skill,
@@ -658,6 +675,7 @@ def build_airaider_agent(
     system_prompt_context: dict[str, Any] | None = None,
     extra_tools: Sequence[Tool] | None = None,
     instructions_override: str | None = None,
+    effort_levels: int = 0,
 ) -> SandboxAgent[Any]:
     """Build a SandboxAgent for either root or child use.
 
@@ -670,6 +688,9 @@ def build_airaider_agent(
             registered via ``register_agent_tools``.
         instructions_override: Use this verbatim as the system prompt instead
             of rendering the built-in scan prompt.
+        effort_levels: When above zero, ``create_agent`` requires an effort
+            from 1 to this number for each child it spawns; otherwise it
+            takes none. Root and child agents get the same value.
     """
     if instructions_override is not None:
         instructions = instructions_override
@@ -688,10 +709,12 @@ def build_airaider_agent(
     if interactive:
         # Yielding to the user is only meaningful when one is attached.
         agent_tools.append(respond_to_user)
+    spawn_tool = _with_effort_scale(create_agent, effort_levels)
+    base_tools = [spawn_tool if t is create_agent else t for t in _BASE_TOOLS]
     if is_root:
-        tools: list[Tool] = [*_BASE_TOOLS, *agent_tools, finish_scan]
+        tools: list[Tool] = [*base_tools, *agent_tools, finish_scan]
     else:
-        tools = [*_BASE_TOOLS, *agent_tools, agent_finish]
+        tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [
         _with_bounded_result(_with_strictness(_with_coerced_arguments(tool), strict_tool_schemas))
@@ -742,6 +765,7 @@ def make_child_factory(
     chat_completions_tools: bool = False,
     strict_tool_schemas: bool = True,
     system_prompt_context: dict[str, Any] | None = None,
+    effort_levels: int = 0,
 ) -> Any:
     """Return the runner-owned builder used by ``spawn_child_agent``.
 
@@ -762,6 +786,7 @@ def make_child_factory(
             chat_completions_tools=chat_completions_tools,
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=system_prompt_context,
+            effort_levels=effort_levels,
         )
 
     return _factory

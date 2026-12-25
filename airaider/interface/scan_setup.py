@@ -64,13 +64,34 @@ async def preflight_model_connection(
     settings: Settings | None = None,
 ) -> None:
     """Verify the configured model route before starting a scan."""
-    from agents.models.interface import ModelTracing
 
-    from airaider.config.models import AiRaiderProvider, configure_sdk_model_defaults
-    from airaider.core.inputs import make_model_settings
+    from airaider.config.models import (
+        configure_sdk_model_defaults,
+        resolve_effort_models,
+    )
 
     resolved_settings = load_settings() if settings is None else settings
     configure_sdk_model_defaults(resolved_settings)
+    try:
+        effort_models = resolve_effort_models(model_name, resolved_settings)
+    except ValueError as exc:
+        raise ModelConnectionError(model_name, exc) from exc
+
+    async def _preflight(name: str) -> None:
+        try:
+            await _preflight_request(name, resolved_settings)
+        except Exception as exc:
+            raise ModelConnectionError(name, exc) from exc
+
+    await asyncio.gather(*(_preflight(name) for name in {model_name, *effort_models}))
+
+
+async def _preflight_request(model_name: str, resolved_settings: Settings) -> None:
+    from agents.models.interface import ModelTracing
+
+    from airaider.config.models import AiRaiderProvider
+    from airaider.core.inputs import make_model_settings
+
     model = AiRaiderProvider().get_model(model_name)
     request_settings = make_model_settings(
         None,

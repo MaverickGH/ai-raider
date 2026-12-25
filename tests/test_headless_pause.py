@@ -135,6 +135,7 @@ def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Provider:
     settings = types.SimpleNamespace(
         llm=types.SimpleNamespace(
             model="openai/gpt-4o",
+            effort_models=[],
             reasoning_effort="high",
             force_required_tool_choice=False,
             timeout=300,
@@ -333,8 +334,8 @@ def test_notice_names_the_cause_and_survives_a_damaged_record() -> None:
     ("reports", "fail_on", "code"),
     [
         ([], None, 1),
-        ([{"severity": "low"}], "high", 1),
-        ([{"severity": "low"}], None, 2),
+        ([{"id": "vuln-0001", "severity": "low"}], "high", 1),
+        ([{"id": "vuln-0001", "severity": "low"}], None, 2),
     ],
 )
 def test_a_paused_headless_run_never_exits_clean(
