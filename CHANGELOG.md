@@ -96,6 +96,10 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- Action approval rules see everyday forms they missed: commands after a `#` or `<<<`, combined short
+  options (`curl -sX DELETE`), wrappers with options (`sudo -u root hydra`), substitutions,
+  here-documents, shell scripts and tools started through `tmux`, `ssh` or `find -exec`. A command
+  that cannot be parsed counts as risky when it names a known tool.
 - Audit log: a last line cut off by a crash no longer counts as a change. `audit verify` calls the
   log incomplete, and `--resume` removes the line and notes it. A log whose record was removed from
   the `run.json` of a finished run counts as changed (exit code 1).
