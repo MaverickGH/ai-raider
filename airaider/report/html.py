@@ -18,6 +18,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from airaider.report.i18n import set_report_lang, t
+from airaider.report.retest import load_retest_document
+from airaider.report.writer import RETEST_MARKER, triage_lines
 
 
 if TYPE_CHECKING:
@@ -174,6 +176,7 @@ def _finding_meta(report: dict[str, Any]) -> str:
         (t("fix_effort"), report.get("fix_effort")),
         (t("package"), dep.get("package_name") if isinstance(dep, dict) else None),
         (t("fixed_version"), dep.get("fixed_version") if isinstance(dep, dict) else None),
+        *triage_lines(report),
     ]
     cells = [
         f'<div><div class="k">{_esc(k)}</div><div class="v">{_esc(v)}</div></div>'
@@ -228,10 +231,60 @@ def _finding_card(report: dict[str, Any]) -> str:
     return "".join(part for part in body if part)
 
 
+_VERDICT_COLOR = {"fixed": "#15803d", "still_vulnerable": "#b4232a", "inconclusive": "#4b5563"}
+
+
+def _retest_section(document: dict[str, Any]) -> str:
+    run = document["original_run"].get("run_name") or "unknown"
+    pills = "".join(
+        f'<span class="pill"><span class="dot" style="background:{_VERDICT_COLOR[verdict]}">'
+        f"</span>{_esc(t(f'retest_{verdict}'))}: {_esc(count)}</span>"
+        for verdict, count in document["summary"].items()
+    )
+    parts = [
+        f'<h2 class="sec">{_esc(t("retest_section"))}</h2>',
+        f"<p>{_esc(t('retest_of_fmt').format(run=run))}</p>",
+        f'<div class="bar">{pills}</div>',
+    ]
+    for result in document["results"]:
+        color = _VERDICT_COLOR[result["verdict"]]
+        label = t(f"retest_{result['verdict']}")
+        reason = result.get("reason")
+        rows = [
+            (t("retest_original"), result["finding_id"]),
+            (t("severity"), result.get("severity")),
+            (t("detected"), result.get("detected")),
+            (t("retest_date"), result.get("date")),
+            (t("target"), result.get("target")),
+            (t("endpoint"), result.get("endpoint")),
+            (t("method"), result.get("method")),
+            ("CVE", result.get("cve")),
+            ("CWE", result.get("cwe")),
+        ]
+        parts.append(
+            f'<div class="card" style="border-left-color:{color}">'
+            f'<h3><span class="badge" style="background:{color}">{_esc(label)}</span> '
+            f"{_esc(result.get('title') or t('untitled_finding'))}</h3>"
+            f'<div class="grid">{"".join(_meta_row(k, v) for k, v in rows if v)}</div>'
+            + _text_block(t("retest_verdict"), t(f"retest_why_{reason}") if reason else "")
+            + _code_block(t("retest_original_evidence"), result.get("original_evidence"))
+            + _code_block(t("retest_evidence"), result.get("evidence"))
+            + _code_block(t("retest_control"), result.get("control_evidence"))
+            + "</div>"
+        )
+    return "".join(parts)
+
+
+def _is_suppressed(report: dict[str, Any]) -> bool:
+    triage = report.get("triage")
+    return isinstance(triage, dict) and triage.get("active") is False
+
+
 def render_html_report(
     run_record: dict[str, Any],
     vulnerability_reports: list[dict[str, Any]],
     exec_summary: str | None = None,
+    retest: dict[str, Any] | None = None,
 ) -> str:
     """Return a complete, self-contained HTML document for a run."""
     reports = [r for r in vulnerability_reports if isinstance(r, dict)]
@@ -249,9 +302,14 @@ def render_html_report(
         sections.append(f'<h2 class="sec">{_esc(t("exec_summary"))}</h2>')
         sections.append(f'<div class="exec">{_esc(exec_summary.strip())}</div>')
 
+    if retest is not None:
+        sections.append(_retest_section(retest))
+
     sections.append(f'<h2 class="sec">{_esc(t("findings_section"))}</h2>')
     if ordered:
         sections.append(t("total_findings_fmt").format(n=len(ordered)))
+        if suppressed := sum(_is_suppressed(r) for r in ordered):
+            sections.append(f"<p>{_esc(t('suppressed_fmt').format(n=suppressed))}</p>")
         sections.extend(_finding_card(r) for r in ordered)
     else:
         sections.append(f"<p>{_esc(t('no_findings'))}</p>")
@@ -275,11 +333,12 @@ def write_html_report(
     run_record: dict[str, Any],
     vulnerability_reports: list[dict[str, Any]],
     exec_summary: str | None = None,
+    retest: dict[str, Any] | None = None,
 ) -> Path:
     """Write ``report.html`` into ``run_dir`` and return its path."""
     path = run_dir / "report.html"
     path.write_text(
-        render_html_report(run_record, vulnerability_reports, exec_summary),
+        render_html_report(run_record, vulnerability_reports, exec_summary, retest),
         encoding="utf-8",
     )
     return path
@@ -291,6 +350,7 @@ def _read_exec_summary(run_dir: Path) -> str | None:
         text = md.read_text(encoding="utf-8")
     except OSError:
         return None
+    text = text.split(RETEST_MARKER, 1)[0]
     # Drop the markdown title + generated line; keep the body the model produced.
     lines = text.splitlines()
     start = 0
@@ -316,4 +376,10 @@ def write_html_report_from_dir(run_dir: Path, lang: str | None = None) -> Path:
         vulns = []
     if not isinstance(vulns, list):
         vulns = []
-    return write_html_report(run_dir, run_record, vulns, _read_exec_summary(run_dir))
+    return write_html_report(
+        run_dir,
+        run_record,
+        vulns,
+        _read_exec_summary(run_dir),
+        load_retest_document(run_dir, run_record),
+    )

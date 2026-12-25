@@ -16,9 +16,12 @@ from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
 from airaider.report.i18n import get_report_lang
+from airaider.report.lifecycle import DERIVED_KEYS, active_triage, annotate
 from airaider.report.pricing import resolve_litellm_model
+from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
 from airaider.report.writer import (
+    is_safe_id,
     read_run_record,
     write_executive_report,
     write_run_record,
@@ -219,6 +222,8 @@ class ReportState:
         }
         self._run_dir: Path | None = None
         self._saved_vuln_ids: set[str] = set()
+        # Triage view last written to each finding's markdown card.
+        self._written_triage: dict[str, Any] = {}
 
         self.caido_url: str | None = None
         self.vulnerability_found_callback: Callable[[dict[str, Any]], None] | None = None
@@ -290,6 +295,14 @@ class ReportState:
                 )
             self.vulnerability_reports = [r for r in data if isinstance(r, dict)]
             for r in self.vulnerability_reports:
+                if r.get("id") is not None and not is_safe_id(r["id"]):
+                    raise RuntimeError(
+                        f"vulnerabilities.json at {json_path} has an unsafe finding id",
+                    )
+                # Derived on every save, so a stale or edited copy is never carried on.
+                self._written_triage[str(r.get("id"))] = r.get("triage")
+                for key in DERIVED_KEYS:
+                    r.pop(key, None)
                 # A finding written before the class was persisted still carries the
                 # metadata of its class, so name the class it always had.
                 if not r.get("finding_class"):
@@ -702,11 +715,36 @@ class ReportState:
             logger.exception("coverage document build failed (non-fatal)")
             return None
 
+    def _annotated_reports(self) -> list[dict[str, Any]]:
+        """Findings with fingerprint and triage state; cards whose state changed are redrawn."""
+        try:
+            reports = annotate(self.vulnerability_reports, active_triage())
+        except Exception:
+            # Unmarked findings are active findings, so this fails towards showing more.
+            logger.exception("finding lifecycle annotation failed (non-fatal)")
+            return self.vulnerability_reports
+        for report in reports:
+            report_id = str(report.get("id"))
+            if self._written_triage.get(report_id) != report.get("triage"):
+                self._saved_vuln_ids.discard(report_id)
+            self._written_triage[report_id] = report.get("triage")
+        return reports
+
+    def _retest_document(self, run_dir: Path) -> dict[str, Any] | None:
+        session = active_retest(self.run_name)
+        if session is None:
+            return None
+        document = session.document(completed=self.run_record.get("status") == "completed")
+        write_retest(run_dir, document)
+        return document
+
     def _save_artifacts(self) -> None:
         """Write scan artifacts under ``run_dir``."""
         run_dir = self.get_run_dir()
         try:
             run_dir.mkdir(parents=True, exist_ok=True)
+            reports = self._annotated_reports()
+            retest = self._retest_document(run_dir)
 
             coverage = self._coverage_document()
             if coverage is not None:
@@ -715,11 +753,11 @@ class ReportState:
                 except OSError:
                     logger.exception("coverage.json write failed (non-fatal)")
 
-            if self.final_scan_result:
-                write_executive_report(run_dir, self.final_scan_result)
+            if self.final_scan_result or retest is not None:
+                write_executive_report(run_dir, self.final_scan_result or "", retest)
 
-            if self.vulnerability_reports:
-                write_vulnerabilities(run_dir, self.vulnerability_reports, self._saved_vuln_ids)
+            if reports:
+                write_vulnerabilities(run_dir, reports, self._saved_vuln_ids)
 
             # SARIF 2.1.0 emitter for CI / ASPM integration. Always emit (even
             # empty) so a clean run overwrites a prior findings.sarif rather than
@@ -730,7 +768,7 @@ class ReportState:
             try:
                 write_sarif(
                     run_dir,
-                    self.vulnerability_reports,
+                    reports,
                     tool_version=_airaider_version(),
                     repository_context=self._sarif_repository_context(),
                     coverage=coverage,
@@ -747,8 +785,9 @@ class ReportState:
                 write_html_report(
                     run_dir,
                     self.run_record,
-                    self.vulnerability_reports,
+                    reports,
                     self.final_scan_result,
+                    retest,
                 )
             except Exception:
                 logger.exception("HTML report write failed (non-fatal)")
