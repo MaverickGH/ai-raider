@@ -187,6 +187,11 @@ async def detach_sandbox(sandbox: SandboxAuth, *, final_check: bool) -> None:
             await sandbox.check_health()
         except Exception:
             logger.exception("The final session check failed")
+    try:
+        # The container can stay behind, on purpose or because removing it failed.
+        await sandbox.remove_files()
+    except Exception:
+        logger.exception("The session files could not be removed from the sandbox")
     set_sandbox_auth(None)
     if (state := get_global_report_state()) is not None:
         state.save_run_data()

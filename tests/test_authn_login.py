@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 import sys
 import time
@@ -14,7 +15,7 @@ import pytest
 
 from airaider.authn import totp
 from airaider.authn.cli import run_auth_check
-from airaider.authn.client import _proxies, retry_after
+from airaider.authn.client import Session, _proxies, retry_after
 from airaider.authn.login import LoginError, jwt_expiry, run_hook
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
 from airaider.authn.profile import load_profile
@@ -631,3 +632,19 @@ def test_local_login_does_not_use_a_proxy(
 def test_strange_token_does_not_stop_the_login(claims: str) -> None:
     payload = base64.urlsafe_b64encode(claims.encode()).decode().rstrip("=")
     assert jwt_expiry(f"aaaa.{payload}.cccc") is None
+
+
+def test_session_goes_to_the_declared_host_only(
+    app: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    auth_manager = manager(FORM)
+    identity = dataclasses.replace(
+        auth_manager.state("user_a").identity, origin="https://app.example.com"
+    )
+    cookie = {
+        "name": "sid", "value": "v", "domain": ".example.com", "path": "/", "expires": -1,
+        "secure": True, "httpOnly": True, "sameSite": "Lax",
+    }  # fmt: skip
+    data = session_files(identity, Session(cookies=[cookie]))
+    # Without a leading dot a browser keeps the cookie away from other subdomains.
+    assert [c["domain"] for c in data["storage_state"]["cookies"]] == ["app.example.com"]

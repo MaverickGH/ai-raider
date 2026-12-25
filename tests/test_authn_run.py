@@ -379,21 +379,30 @@ async def test_session_files_work_and_stay_private(
     args = _args(_write_profile(app, tmp_path), app)
     activate_auth(args)
 
+    folder = tmp_path / "workspace" / ".ai-raider-auth"
+    kept: dict[str, Path] = {}
+    modes: dict[str, int] = {}
+    content: dict[str, str] = {}
+
     async def work(agent: Any, _session: Any) -> None:
         answer = json.loads(await _call(agent, "get_session", identity="user_a"))
         assert answer["success"] is True
         assert answer["cookie_names"] == ["pre", "sid"]
+        kept.update((file.name, file) for file in folder.iterdir())
+        modes.update((name, file.stat().st_mode) for name, file in kept.items())
+        content.update((name, file.read_text(encoding="utf-8")) for name, file in kept.items())
         unknown = json.loads(await _call(agent, "get_session", identity="nobody"))
         assert unknown["success"] is False
 
     state, sandbox = await _scan(monkeypatch, tmp_path, args, work)
-    folder = sandbox.root / ".ai-raider-auth"
-    header = (folder / "user_a.headers").read_text(encoding="utf-8")
-    assert header.startswith("Cookie: ")
-    assert (folder / "user_a.json").stat().st_mode & 0o077 == 0
-    everything = b"".join(file.read_bytes() for file in folder.iterdir())
-    assert PASSWORDS["alice"].encode() not in everything
-    assert SEED.encode() not in everything
+    assert content["user_a.headers"].startswith("Cookie: ")
+    assert modes["user_a.json"] & 0o077 == 0
+    everything = "".join(content.values())
+    assert PASSWORDS["alice"] not in everything
+    assert SEED not in everything
+    # The container can outlive the scan, so the sessions are deleted at its end.
+    assert sandbox.root.is_dir()
+    assert not folder.exists()
     # The admin identity was never used, and the record says so without failing the run.
     record = state.run_record["authentication"]
     assert record["complete"] is True

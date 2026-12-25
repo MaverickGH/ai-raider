@@ -432,15 +432,13 @@ def session_files(identity: Identity, session: Session) -> dict[str, Any]:
     """A session rewritten for the sandbox, where this machine has another name."""
     origin = scope.sandbox_side(identity.origin)
     host = scope.host_of(origin)
-    moved = origin != identity.origin
+    # Host-only, whatever the server said: with ".example.com" the browser of an agent
+    # would send the session to every other subdomain as well.
     cookies = [
-        {
-            **cookie,
-            "domain": host if moved else cookie["domain"],
-            "secure": bool(cookie["secure"]) and origin.startswith("https"),
-        }
+        {**cookie, "domain": host, "secure": bool(cookie["secure"]) and origin.startswith("https")}
         for cookie in session.cookies
     ]
+    cookies = merge_cookies([], cookies)
     headers = dict(session.headers)
     path = urlsplit(identity.check_url).path
     if pairs := cookies_for(cookies, f"{origin}{path}"):

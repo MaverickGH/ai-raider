@@ -85,6 +85,12 @@ class SandboxAuth:
             if self.manager.state(name).session is not None:
                 await self.deliver(name)
 
+    async def remove_files(self) -> None:
+        """Delete the sessions from the sandbox, which can outlive the scan."""
+        await self._session.exec(f"rm -rf {shlex.quote(SANDBOX_DIR)}", timeout=_BROWSER_TIMEOUT)
+        self._delivered.clear()
+        self._helper_ready = False
+
     async def deliver(self, name: str) -> dict[str, Any]:
         """Put a working session of ``name`` into the sandbox and describe its files."""
         session, version = await asyncio.to_thread(self.manager.session, name)
