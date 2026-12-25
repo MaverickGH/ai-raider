@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import secrets
+import shutil
 import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -25,6 +27,7 @@ from airaider.tools.mcp.launch import (
     is_isolated,
     is_launcher,
     set_isolated_launch,
+    starts_launcher,
 )
 from airaider.tools.mcp.loader import config_path as mcp_config_path
 
@@ -66,6 +69,7 @@ def guard_live_checkout(args: argparse.Namespace) -> list[str]:
     roots = [root for root in roots if root.is_dir()]
     if not roots:
         return []
+    _refuse_commands(args, roots)
     for root in roots:
         _refuse_other_spelling(root)
         _watch_metadata(root)
@@ -91,6 +95,59 @@ def _auth_profile_uses(profile: str | None) -> HostUses:
         return HostUses([], [])  # Loading it stops the scan with the reason.
 
 
+def _refuse_commands(args: argparse.Namespace, roots: list[Path]) -> None:
+    """Stop if a command of the auth profile uses a file that the agents can change.
+
+    Unlike other files it runs again during the scan, at every new login. There is no way
+    to accept this: a copy of the target or another place for the script costs little.
+    """
+    uses = _auth_profile_uses(getattr(args, "auth_profile", None))
+    found = [
+        f"the command of identity {name} uses {path}"
+        for name, command in uses.commands
+        for path in _files_of_command(command, uses.directory, roots)
+    ]
+    if found:
+        raise ChangeTrustError(
+            f"{'; '.join(dict.fromkeys(found))}. The agents can change files there during the "
+            "scan, and an otp_command or magic_link_command runs on this machine at every new "
+            "login. Move the script outside the target, or leave out --live-checkout."
+        )
+
+
+def _files_of_command(command: list[str], directory: Path, roots: list[Path]) -> list[str]:
+    """What a command names in the target: its program, files in its arguments, modules."""
+    program = command[0]
+    if "/" not in program:
+        path = shutil.which(program)
+        found = [path] if path and inside(roots, directory / path) else []
+    else:
+        found = []
+    if inside(roots, directory) and starts_launcher(command):
+        found.append(f"{directory}, where {' '.join(command[:3])} looks for what to run")
+    for index, word in enumerate(command):
+        # Also "--config=x", "NAME=x" and the words of a script given to "sh -c".
+        for part in {word, *re.split(r"[\s=:,;|&<>()'\"`$]+", word)}:
+            if not part or (index == 0 and "/" not in part):
+                continue
+            names = [part]
+            if index and command[index - 1] == "-m":
+                module = part.replace(".", "/")
+                names = [module, f"{module}.py"]
+            found += [str(file) for name in names if (file := _in_target(directory, name, roots))]
+    return found
+
+
+def _in_target(directory: Path, name: str, roots: list[Path]) -> Path | None:
+    try:
+        file = (directory / Path(name).expanduser()).absolute()
+        # A path that leads nowhere yet counts too: the agents could create the file.
+        named = file.exists() or file.is_symlink() or ("/" in name and file.parent.is_dir())
+        return file if named and inside(roots, file) else None
+    except (OSError, RuntimeError, ValueError):
+        return None  # Not a file name: too long, or the home of an unknown user.
+
+
 def _warn_named_files(args: argparse.Namespace, roots: list[Path]) -> list[str]:
     profile = getattr(args, "auth_profile", None)
     uses = _auth_profile_uses(profile)
@@ -113,13 +170,12 @@ def _warn_named_files(args: argparse.Namespace, roots: list[Path]) -> list[str]:
         return []
     messages = []
     if uses.commands and profile and inside(roots, Path(profile)):
-        # Unlike the other files, a command also runs during the scan, at every new login.
+        names = ", ".join(dict.fromkeys(name for name, _ in uses.commands))
         messages.append(
-            f"WARNING: the commands of {', '.join(uses.commands)} (otp_command or "
-            f"magic_link_command) start in {Path(profile).expanduser().resolve().parent}, where "
-            "the agents can change files during the scan. A script they change there runs on this "
-            "machine at the next login. Move the profile and its scripts outside the target, or "
-            "leave out --live-checkout."
+            f"WARNING: the commands of {names} (otp_command or magic_link_command) start in "
+            f"{uses.directory}, where the agents can change files during the scan. They name no "
+            "file there, but a program can also read the current directory. Move the profile "
+            "outside the target, or leave out --live-checkout."
         )
     return [
         *messages,

@@ -306,7 +306,7 @@ def check_auth_profile(
         found += [
             f"identity {name} runs a command on this machine (otp_command or "
             "magic_link_command), which can execute files of the change under test"
-            for name in uses.commands
+            for name in dict.fromkeys(name for name, _ in uses.commands)
         ]
     return _refuse_or_warn(
         args,

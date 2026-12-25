@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.authn import clock
 from airaider.core.paths import runtime_state_dir
 from airaider.report.authentication import identity_failed, in_gap, session_gaps
 from airaider.report.fingerprint import identify_all
@@ -188,7 +188,7 @@ class RetestSession:
             "target_reached": target_reached is True,
             "authentication": authentication,
             "date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-            "at": at or time.time(),
+            "at": at or clock.now(),
         }
         if agent_name:
             entry["recorded_by"] = agent_name

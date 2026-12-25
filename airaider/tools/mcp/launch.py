@@ -47,7 +47,11 @@ def is_launcher(config: McpConnectionConfig) -> bool:
     """Whether the server starts through a launcher, also inside ``sh -c`` and the like."""
     if config.transport != "stdio" or not config.command:
         return False
-    words = [config.command, *config.args]
+    return starts_launcher([config.command, *config.args])
+
+
+def starts_launcher(words: list[str]) -> bool:
+    """The same for the words of any command line."""
     # Wrappers can be nested, such as "env sh -c 'exec npx ...'".
     for _ in range(8):
         while words and (words[0] == "exec" or re.match(r"[A-Za-z_]\w*=", words[0])):

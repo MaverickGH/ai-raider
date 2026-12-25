@@ -11,6 +11,8 @@ import asyncio
 import json
 import re
 import shlex
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from agents.sandbox.types import ExecResult
 
+from airaider.authn import sandbox as sandbox_module
 from airaider.authn import totp
 from airaider.authn.manager import AuthManager, IdentityUnavailableError
 from airaider.authn.profile import load_profile
@@ -55,12 +58,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class BrowserSandbox(FakeSandbox):
-    """A sandbox whose browser keeps cookies per session until that session is closed."""
+    """A sandbox whose browser keeps cookies per session until that session is closed.
+
+    ``late``: the page sends its request this long after the click, by script.
+    ``spa``: the document stays when the answer comes. ``noise``: the page never rests.
+    """
 
     def __init__(self, root: Path, url: str) -> None:
         super().__init__(root)
         self.url = url
-        self.pages: dict[str, dict[str, dict[str, str]]] = {}
+        self.pages: dict[str, dict[str, dict[str, Any]]] = {}
+        self.late = 0.0
+        self.spa = False
+        self.noise = False
+        #: The application keeps its session in localStorage only.
+        self.token_only = False
+        self.sent: list[tuple[str, str]] = []
         self.fail = ""
         self.time_out = ""
 
@@ -74,6 +87,18 @@ class BrowserSandbox(FakeSandbox):
             value = file.read_text(encoding="utf-8")
             file.unlink()
             line = typed.group(2).replace('"$value"', shlex.quote(value))
+        batch = re.fullmatch(
+            r"rm -f \S+; printf %s (.*) \| agent-browser --session (\S+) batch --json; .*",
+            line,
+            re.S,
+        )
+        if batch is not None:
+            await asyncio.sleep(0)
+            if self.time_out == "state":
+                raise TimeoutError(line)
+            [steps] = shlex.split(batch[1])
+            output = await asyncio.to_thread(self._look, batch[2], json.loads(steps))
+            return ExecResult(stdout=output.encode(), stderr=b"", exit_code=0)
         if not line.startswith("agent-browser "):
             return await super().exec(*command, timeout=timeout)
         await asyncio.sleep(0)  # another login may run now
@@ -90,7 +115,8 @@ class BrowserSandbox(FakeSandbox):
         if arguments[0] == "close":
             self.pages.pop(session, None)
             return ""
-        page = self.pages.setdefault(session, {"fields": {}, "cookies": {}, "at": {}})
+        start = {"document": 1, "form": True, "code": False, "requests": [], "token": ""}
+        page = self.pages.setdefault(session, {"fields": {}, "cookies": {}, "at": start})
         match arguments:
             case ["open", url]:
                 page["at"]["url"] = url
@@ -100,21 +126,60 @@ class BrowserSandbox(FakeSandbox):
                 return "0" if selector == "#missing" else "1"
             case ["fill", selector, value]:
                 page["fields"][selector] = value
+            case ["network", "requests", "--clear"]:
+                page["at"]["requests"] = []
             case ["click", _]:
-                self._submit(page)
-            case ["state", "save", path]:
-                cookies = [
-                    {"name": k, "value": v, "domain": "host.docker.internal", "path": "/"}
-                    for k, v in page["cookies"].items()
-                ]
-                state = json.dumps({"cookies": cookies, "origins": []})
-                Path(self._local(path)).write_text(state, encoding="utf-8")
+                fields = {"email": page["fields"]["#u"], "pw": page["fields"]["#p"]}
+                self._later(page, "/login", fields)
+            case ["press", "Enter"]:
+                self._later(page, "/login/otp", {"code": page["fields"]["#code"]})
         return ""
 
-    def _submit(self, page: dict[str, dict[str, str]]) -> None:
-        form = {"csrf": "tok", "email": page["fields"]["#u"], "pw": page["fields"]["#p"]}
+    def _look(self, session: str, steps: list[list[str]]) -> str:
+        page = self.pages[session]
+        at = page["at"]
+        if self.noise:
+            page["cookies"]["seen"] = str(time.monotonic_ns())
+        rows: list[dict[str, Any]] = []
+        for step in steps:
+            result: dict[str, Any] | None = {}
+            match step:
+                case ["network", "requests"]:
+                    result = {"requests": [dict(row) for row in at["requests"]]}
+                case ["eval", _]:
+                    result = {"result": [at["document"], "complete", at["url"]]}
+                case ["is", "visible", selector]:
+                    shown = {"#code": at["code"], "#p": at["form"]}.get(selector)
+                    result = {"visible": True} if shown else None
+                case ["state", "save", _] if self.fail == "state" and at["document"] > 1:
+                    result = None
+            rows.append({"success": result is not None, "result": result})
+        cookies = [
+            {"name": k, "value": v, "domain": "host.docker.internal", "path": "/"}
+            for k, v in page["cookies"].items()
+        ]
+        stored = [{"name": "token", "value": at["token"]}] if at["token"] else []
+        origin = self.url.replace("127.0.0.1", "host.docker.internal")
+        state = {"cookies": cookies, "origins": [{"origin": origin, "localStorage": stored}]}
+        return f"{json.dumps(rows)}\n{json.dumps(state)}"
+
+    def _later(self, page: dict[str, dict[str, Any]], path: str, fields: dict[str, str]) -> None:
+        page["at"]["clicked"] = True
+        if self.late:
+            timer = threading.Timer(self.late, self._submit, (page, path, fields))
+            timer.daemon = True
+            timer.start()
+        else:
+            self._submit(page, path, fields)
+
+    def _submit(self, page: dict[str, dict[str, Any]], path: str, fields: dict[str, str]) -> None:
+        body = urllib.parse.urlencode({"csrf": "tok", **fields})
+        self.sent.append((path, body))
+        row: dict[str, Any] = {"requestId": str(len(self.sent)), "postData": body}
+        page["at"]["requests"].append(row)
+        sent = "; ".join(f"{k}={v}" for k, v in page["cookies"].items())
         request = urllib.request.Request(  # noqa: S310 - the local application
-            f"{self.url}/login", data=urllib.parse.urlencode(form).encode()
+            f"{self.url}{path}", data=body.encode(), headers={"Cookie": sent}
         )
         try:
             answer: Any = urllib.request.build_opener(_NoRedirect).open(request)
@@ -122,7 +187,20 @@ class BrowserSandbox(FakeSandbox):
             answer = exc
         for header in answer.headers.get_all("Set-Cookie") or []:
             name, value = header.split(";")[0].split("=", 1)
-            page["cookies"][name] = value
+            if self.token_only:
+                page["at"]["token"] = value
+            else:
+                page["cookies"][name] = value
+        text = answer.read().decode()
+        page["at"].update(
+            form='name="pw"' in text,
+            code='name="code"' in text,
+            document=page["at"]["document"] + (not self.spa),
+        )
+        row.update(
+            status=200 if answer.status == 302 else answer.status,
+            responseHeaders=dict(answer.headers),
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -132,6 +210,7 @@ def _secrets(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.setenv(f"PW_{name.upper()}", password)
     monkeypatch.setenv("SEED", SEED)
     monkeypatch.setattr(totp, "_wait", lambda _seconds: None)
+    monkeypatch.setattr(sandbox_module, "_LOOK_PAUSE", 0.05)
     yield
     clear_secrets()
 
@@ -178,7 +257,7 @@ async def test_failed_login_leaves_no_session_for_the_next_identity(
     monkeypatch.setenv("PW_ROOT", "wrong-password")
     sandbox, browser = _sandbox(app, tmp_path)
     browser.fail = "state"  # alice is logged in, then saving the state fails
-    with pytest.raises(IdentityUnavailableError, match="cannot do that"):
+    with pytest.raises(IdentityUnavailableError, match="does not show the state"):
         await sandbox.browser_login("user_a", SELECTORS)
     assert "alice" in app.sessions.values()
     browser.fail = ""
@@ -212,11 +291,12 @@ async def test_cancelled_login_is_cleaned_up(
     sandbox, browser = _sandbox(app, tmp_path)
     started = asyncio.Event()
 
-    async def settle() -> None:
+    async def wait(*_args: Any) -> bool:
         started.set()
         await asyncio.sleep(30)
+        return True
 
-    monkeypatch.setattr(sandbox, "_settle", settle)
+    monkeypatch.setattr(sandbox, "_wait_for_login", wait)
     task = asyncio.create_task(sandbox.browser_login("user_a", SELECTORS))
     await asyncio.wait_for(started.wait(), 20)
     assert _left_behind(browser) != []
@@ -229,6 +309,7 @@ async def test_cancelled_login_is_cleaned_up(
 
 
 async def test_failed_code_after_the_password_counts(tmp_path: Path, app: AuthApp) -> None:
+    app.totp_users.add("alice")
     sandbox, _ = _sandbox(app, tmp_path, ", otp_command: {command: ['./no-such-command']}")
     for _ in range(5):
         with pytest.raises(IdentityUnavailableError):

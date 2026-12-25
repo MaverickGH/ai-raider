@@ -24,7 +24,7 @@ from airaider.authn.run import warning_lines
 from airaider.authn.sandbox_client import main as sandbox_main
 from airaider.config import loader
 from airaider.interface.main import main
-from tests.auth_app import PASSWORDS, SEED, AuthApp
+from tests.auth_app import PASSWORDS, SEED, AuthApp, check, hold
 
 
 if TYPE_CHECKING:
@@ -273,9 +273,9 @@ def test_expired_session_is_renewed(app: AuthApp, manager: Callable[..., AuthMan
     auth_manager.check_all()
     auth_manager.session("user_a")
     assert app.logins() == 1
-    auth_manager.state("user_a").issued = 1
+    hold(auth_manager, "user_a")
     app.expire_sessions()
-    assert auth_manager.refresh_issued() == ["user_a"]
+    check(auth_manager, *auth_manager.in_use())
     state = auth_manager.state("user_a")
     assert (state.status, state.interruptions, app.logins()) == ("ok", 1, 2)
     assert auth_manager.record()["complete"] is True
@@ -342,13 +342,13 @@ def test_lost_identity_stays_in_the_record(
     auth_manager = manager(FORM)
     auth_manager.check_all()
     state = auth_manager.state("user_a")
-    state.issued = 1
+    hold(auth_manager, "user_a")
     app.expire_sessions()
     app.failures["alice"] = 99
-    auth_manager.refresh_issued()
+    check(auth_manager, "user_a")
     assert state.status == "lost"
     app.failures["alice"] = 0
-    auth_manager.refresh_issued()
+    check(auth_manager, "user_a")
     assert state.status == "ok"
     record = auth_manager.record()
     assert record["problems"] == []

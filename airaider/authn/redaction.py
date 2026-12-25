@@ -27,6 +27,16 @@ _MIN_BASE64_CORE = 5
 _MIN_NUMBER = 6
 #: From this length on, a mixed value is specific enough to look for it in lower case too.
 _MIN_SPECIFIC = 12
+#: Repeated escapes are followed up to this number. Without a limit, a long run of them
+#: takes a time that grows with its square.
+_DEEP = "{0,64}"
+#: A complete time as this program writes it. It holds no secret, but a code can be in it.
+_OWN_TIME = re.compile(
+    r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)| \d\d:\d\d:\d\d UTC)"
+)
+#: Longer values are cookies and tokens. The target chooses them, and patterns for escapes
+#: that were URL-encoded afterwards would make preparing 5,000 characters take seconds.
+_MAX_TYPED = 256
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}")
 _HTML_NAMES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"}
 _JSON_ESCAPES = {"\n": "n", "\r": "r", "\t": "t", "\b": "b", "\f": "f"}
@@ -58,29 +68,30 @@ def _specific(value: str) -> bool:
     return len(value) >= _MIN_SPECIFIC and any(not char.isalpha() for char in value)
 
 
-def _escape_char(char: str) -> str:
+def _escape_char(char: str, encoded: bool) -> str:
     """A character of an escape sequence, as it is or URL-encoded together with the text."""
-    return f"(?:{re.escape(char)}|(?i:%(?:25)*{ord(char):02x}))"
+    if not encoded:
+        return re.escape(char)
+    return f"(?:{re.escape(char)}|(?i:%(?:25){_DEEP}{ord(char):02x}))"
 
 
-def _char_pattern(char: str) -> str:
+def _char_pattern(char: str, *, encoded_escapes: bool = True) -> str:
     """Every way one special character is commonly written inside encoded text."""
     if char.isascii() and char.isalnum():
         return char
     units = char.encode("utf-16-be", "surrogatepass")
-    back, ampersand, hash_, end = map(_escape_char, "\\&#;")
-    entity = f"{ampersand}(?:amp{end})*"
-    escaped = "".join(
-        rf"{back}+u{units[index : index + 2].hex()}" for index in range(0, len(units), 2)
-    )
+    back, ampersand, hash_, end = (_escape_char(part, encoded_escapes) for part in "\\&#;")
+    entity = f"{ampersand}(?:amp{end}){_DEEP}"
+    codes = [units[index : index + 2].hex() for index in range(0, len(units), 2)]
+    escaped = "".join(f"{back}{{1,64}}u{code}" for code in codes)
     options = [
         # JSON escapes quotes, slashes and backslashes, once per level of nesting. Text that
         # was escaped can then be URL-encoded: %26, and %2526 when that happened twice.
-        f"{back}*(?:{re.escape(char)}|(?i:{_percent(char).replace('%', '%(?:25)*')}))",
+        f"{back}{_DEEP}(?:{re.escape(char)}|(?i:{_percent(char).replace('%', f'%(?:25){_DEEP}')}))",
         f"(?i:{escaped})",
         # &#39; and &amp;#39;
-        f"{entity}{hash_}0*{ord(char)}{end}",
-        f"(?i:{entity}{hash_}x0*{ord(char):x}{end})",
+        f"{entity}{hash_}0{_DEEP}{ord(char)}{end}",
+        f"(?i:{entity}{hash_}x0{_DEEP}{ord(char):x}{end})",
     ]
     if char == " ":
         options.append(r"\+")
@@ -88,9 +99,12 @@ def _char_pattern(char: str) -> str:
         options.append(f"{entity}{_HTML_NAMES[char][1:-1]}{end}")
     if char == "'":
         # How a shell writes a quote inside a quoted string.
-        options[:0] = ["".join(map(_escape_char, quote)) for quote in ("'\\''", "'\"'\"'")]
+        options[:0] = [
+            "".join(_escape_char(part, encoded_escapes) for part in quote)
+            for quote in ("'\\''", "'\"'\"'")
+        ]
     if char in _JSON_ESCAPES:
-        options.append(rf"{back}+{_JSON_ESCAPES[char]}")
+        options.append(f"{back}{{1,64}}{_JSON_ESCAPES[char]}")
     return f"(?:{'|'.join(options)})"
 
 
@@ -110,7 +124,8 @@ def _base64_forms(raw: bytes) -> set[str]:
 
 def _build_entry(value: str, label: str, *, code: bool) -> _Entry:
     raw = value.encode("utf-8", "surrogatepass")
-    body = "".join(_char_pattern(char) for char in value)
+    short = len(value) <= _MAX_TYPED
+    body = "".join(_char_pattern(char, encoded_escapes=short) for char in value)
     if code:
         body = rf"(?<!\d){body}(?!\d)"
     literals = _base64_forms(raw)
@@ -177,7 +192,7 @@ class Redactor:
         if not self._entries:
             return value
         if isinstance(value, str):
-            return self.redact(value)
+            return value if _OWN_TIME.fullmatch(value) else self.redact(value)
         if isinstance(value, int | float) and not isinstance(value, bool):
             return self._redact_number(value)
         if isinstance(value, dict):

@@ -27,6 +27,7 @@ from airaider.report.authentication import (
     identity_failed,
     is_incomplete,
     problem_lines,
+    rotating_identities,
     warning_texts,
 )
 from airaider.report.branding import Branding, load_branding
@@ -298,6 +299,8 @@ def authentication_blocks(context: AuditContext) -> list[Block]:
         blocks += [Block("text", f"{t('auth_unused_title')}:"), _list(unused)]
     if gaps := gap_lines(context.record):
         blocks += [Block("text", f"{t('auth_gaps_title')}:"), _list(gaps)]
+    if rotating := rotating_identities(context.record):
+        blocks += [Block("text", f"{t('auth_rotation_title')}:"), _list(rotating)]
     if same := warning_texts(context.record):
         blocks += [Block("warning", f"{t('auth_same_title')}:"), _list(same)]
     return blocks

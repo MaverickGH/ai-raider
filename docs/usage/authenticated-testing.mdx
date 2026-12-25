@@ -13,7 +13,7 @@ ai-raider -n --auth-profile auth.yaml --target https://staging.example.com
 `auth-check` tries every identity without a scan, a sandbox or an LLM. It is not `ai-raider auth`, which signs in to a model provider.
 
 <Warning>
-Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test. In a [scan of a pull request](/usage/findings-lifecycle#what-else-a-pull-request-can-influence), `ai-raider` and `auth-check` refuse a profile or a secret file that lies inside the change, and every `otp_command` and `magic_link_command`: nobody can tell from outside which files a command will run. In other scans, keep the profile and its scripts outside a target that is scanned with `--live-checkout`: the agents can change files there, and a changed script runs on your machine at the next login. The scan warns about this.
+Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test. In a [scan of a pull request](/usage/findings-lifecycle#what-else-a-pull-request-can-influence), `ai-raider` and `auth-check` refuse a profile or a secret file that lies inside the change, and every `otp_command` and `magic_link_command`: nobody can tell from outside which files a command will run. In other scans, keep the profile and its scripts outside a target that is scanned with `--live-checkout`: the agents can change files there, and a changed script runs on your machine at the next login. The scan therefore refuses an `otp_command` or `magic_link_command` whose program, or a file named in it, lies in such a target. Move the script outside the target, or leave out `--live-checkout`; no flag accepts it as it is. A script outside the target that itself calls a script inside is **not detected**.
 </Warning>
 
 ## The profile
@@ -55,6 +55,8 @@ identities:
 Unknown and duplicate keys are errors. Every identity can override `origin`, `check` and `max_login_attempts`. `anonymous` always exists for the agents; list it only to describe its role.
 
 Set `check.user` whenever the check page shows who is logged in. `{username}` stands for the user name of each identity; an identity whose page shows another name gets its own `check`. Without it, a copied password reference can make `admin` and `user_a` the same account, and every access-control test then compares an account with itself. AI-Raider warns when two identities use the same user name or session value, before the scan, in `auth-check` and in the report, but it does not stop.
+
+Prefer an API address such as `/api/me` for `check.url`. An HTML page often logs in again on its own, with a "remember me" cookie, while the API of the same site refuses the session. The check would then pass although the requests of the agents failed. See [periods without a session](#periods-without-a-session).
 
 `role` and `owns` are shown to the agents and appear in `run.json`. Two identities with the same role make horizontal checks (IDOR) possible; different roles make vertical ones possible.
 
@@ -106,13 +108,18 @@ The check must fail without a login. If it also passes anonymously, the profile 
 - **Before a scan** every identity is tried. A failed one stops the scan, unless it has `required: false`.
 - **During a scan** sessions in use are checked every `health_interval` seconds, and each time before an agent records a result. They are renewed when they expire. Tokens with a known lifetime are renewed early. Imported cookies and tokens cannot be renewed.
 - **Lockout safety:** after `max_login_attempts` failures in a row, no more logins are tried for that account in this run. An attempt counts as soon as credentials are sent, whatever goes wrong afterwards, and only a confirmed login resets the count. Identities with the same login origin and user name share it. A resumed run continues it: raise `max_login_attempts` after you corrected a password. Every new run and every `auth-check` starts at zero, so do not repeat them with a wrong password. When the first login with a TOTP fails, it is tried once more with the next code, because sites refuse a code that was used moments ago.
+- **Browser logins** have 20 seconds after the button is pressed. AI-Raider watches the page and asks the check as soon as something changed and the page rests, at most 10 times and at least a second apart. This is no login attempt. The one-time code is typed when its field is visible. If the login form comes back and the check refuses the session, the login ends early, and counts as a failed attempt.
 - Server errors and rate limits (`5xx`, `429`) are not treated as a logout, so they do not start new logins. After `429` nothing is sent for that account until the time in `Retry-After` has passed, 5 minutes at most.
 
 ### Periods without a session
 
-A request without its session is refused, which looks like working access control. For every session in use, AI-Raider therefore records each period from the last good check to the renewal, and also periods in which the check gave no answer. They are in `run.json` (`authentication.gaps`) and in every report.
+A request without its session is refused, which looks like working access control. For every session in use, AI-Raider therefore records each period without a confirmed session. It starts at the last good check and ends when the agents have a working session again, not at the login itself. A session that is replaced, for whatever reason, is asked once more right before; if it does not answer as logged in, the time since its last good check is such a period. The same holds when the check gave no answer, when a new session could not be brought into the sandbox, and when a run was killed and resumed. The periods are in `run.json` (`authentication.gaps`) and in every report.
 
-A coverage entry from such a period is published as `needs_follow_up` until an agent repeats the test, and a retest verdict of `fixed` becomes `inconclusive`. An entry that names no identities counts as affected. Agents are told about a period before they can record a result that may rest on it. A headless run exits with `1` while affected results were not repeated. A period on which no result rests is a remark and does not change the exit code.
+A coverage entry from such a period is published as `needs_follow_up` until an agent repeats the test, and a retest verdict of `fixed` becomes `inconclusive`. An entry that names no identities counts as affected. Every agent is told once about each period, before it can record a result or report to the agent that started it, also when another agent did the work. A period that had not ended yet is told again with its end. After that, the agent is responsible for what it records. A headless run exits with `1` while affected results were not repeated. A period on which no result rests is a remark and does not change the exit code.
+
+If the check itself brings a new session cookie, the site logged in again without a word, and the time since the last good check counts as unverified. Some sites change this cookie although the session is alive. AI-Raider checks twice right after each login to recognize them. For such a site it records no period for a changed cookie, and the report says that silent logins cannot be detected there. A site that changes its cookie only from time to time is not recognized; its agents are asked to repeat work that may have been fine.
+
+The times come from a clock that never goes back during a run, even if the clock of your machine is set back.
 
 ### Incomplete runs
 
@@ -129,7 +136,9 @@ If an identity failed or was lost, or results from a period without a session we
 What the design hides:
 
 - The agent asks for `get_session(identity)` and gets file paths. For every method except `browser` the login runs on your machine, so the password and the TOTP seed never enter the sandbox.
-- Known secrets are masked as `[REDACTED:user_a session]` in tool output before it reaches the model, and in every file of the run: prompts, history, logs, reports, SARIF, notes and `workspace-changes.patch`. This covers passwords, seeds, used codes, tokens and session cookies, also when they are URL-encoded, base64, hex or escaped, once or several times.
+- Known secrets are masked as `[REDACTED:user_a session]` in tool output before it reaches the model, and in every file of the run: prompts, history, logs, reports, SARIF, notes and `workspace-changes.patch`. This covers passwords, seeds, used codes, tokens and session cookies (see below), also when they are URL-encoded, base64, hex or escaped, once or several times.
+
+Of the cookies and the `localStorage` of a session, these values are masked: cookies marked `HttpOnly`, cookies and keys named like a session or a token, and every value that looks random. Dates, times, plain paths, the declared origins and common words such as `customer` or `dark-mode` stay readable, whatever their name, because masking them everywhere would damage the report.
 
 Credentials in URLs that are not from the profile are masked by their form: user info, and query values such as `token=`. This applies to the reports and to notes, coverage, todos and threat models. Known secrets are masked first, so that both kinds are covered in one address.
 
@@ -150,4 +159,5 @@ Invalidate the sessions and change the test passwords after the engagement.
 
 - Logins happen from your machine and requests come from the sandbox. A site that ties sessions to an IP address, a TLS fingerprint or a device will drop them.
 - `form` reads HTML without JavaScript, and `json` sends the code together with the password. Captchas, passkeys and push approvals are not supported: log in by hand and import a `storage_state`.
+- The check sends the cookies of a browser login, but not a token from `localStorage`. If the application accepts only such a token, use `json` with `token_path`, or `bearer`.
 - Applications that rotate the session cookie on every request can log an identity out when several agents use it at once.

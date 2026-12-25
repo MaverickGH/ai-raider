@@ -63,9 +63,45 @@ _TEXT_TYPES = frozenset({"text", "email", "tel", "number", "password", ""})
 _USER_HINT = re.compile(r"user|e-?mail|login|account|identifier", re.IGNORECASE)
 _OTP_HINT = re.compile(r"otp|2fa|mfa|two.?factor|passcode|verif|one.?time|^code$", re.IGNORECASE)
 _ERROR_CODE = re.compile(r"[a-z_]{1,40}")
-_JWT = re.compile(r"[\w-]{8,}\.[\w-]{8,}\.[\w-]*")
+_JWT = re.compile(r"(?<![\w-])[\w-]{8,}\.[\w-]{8,}\.[\w-]*")
 _TOKEN = re.compile(r"[\w.~+/=:|!*%-]{16,}")
 _DATE = re.compile(r"\d{4}-\d\d-\d\d(T|$)")
+_DATE_OR_TIME = re.compile(
+    r"(?:\d{4}[-/.]\d\d?[-/.]\d\d?|\d\d?[-/.]\d\d?[-/.]\d{4}|(?:19|20)\d\d[01]\d[0-3]\d)?"
+    r"(?:(?:^|[T _+-])\d\d?:\d\d(?::\d\d(?:[.,]\d+)?)?)?(?: ?(?:Z|UTC|GMT|[+-]\d\d:?\d\d))?"
+)
+_HTTP_DATE = re.compile(r"[A-Z][a-z]{2}, \d\d[ -][A-Z][a-z]{2}[ -]\d{2,4} [\d:]{8} GMT")
+#: Seconds or milliseconds since 1970, from 2001 to 2033.
+_EPOCH = re.compile(r"1\d{9}(?:\d{3})?(?:\.\d{1,6})?")
+#: The target chooses these values, so the slower patterns must not see a long one.
+_MAX_HARMLESS = 200
+#: Words and a short number: regions, versions, and identifiers such as ``vuln-0001``.
+_NUMBERED = re.compile(r"(.*[A-Za-z])[-_. ]?\d{1,4}")
+_WORD = re.compile(r"[A-Z]?[a-z]{1,10}|[A-Z]{1,10}")
+_CONSONANTS = re.compile(r"[^aeiouy]{5}", re.IGNORECASE)
+#: Longer than what :data:`_WORD` accepts, but common in settings and roles.
+_LONG_WORDS = frozenset(
+    {
+        "administrator", "authenticated", "unauthenticated", "organization", "organisation",
+        "subscription", "international", "notification", "notifications", "documentation",
+        "configuration", "unsubscribed", "acknowledged", "professional", "collaborator",
+        "representative", "accessibility", "recommendations",
+    }
+)  # fmt: skip
+#: Names of cookies and of ``localStorage`` keys that hold a session or a token.
+_SESSION_NAME = re.compile(
+    r"sess|token|jwt|bearer|credential|secret|passw|remember|csrf|xsrf|api.?key|signature|otp"
+    r"|(?:^|[^a-z])(?:auth|sid|ssid|sso|key|code|pwd|pin)(?:$|[^a-z])|(?:auth|sid)$",
+    re.IGNORECASE,
+)
+_CSRF_NAME = re.compile(r"csrf|xsrf", re.IGNORECASE)
+#: Cookies of load balancers, bot protection and statistics. They change on their own.
+_INFRASTRUCTURE = re.compile(
+    r"_?_cf|cf_|AWSALB|_abck$|ak_bmsc$|bm_|incap_ses|visid_incap|nlbi_|datadome$|_ga|_gid$"
+    r"|BIGipServer|TS[0-9a-f]{6,}",
+)
+#: What cannot be a part of one token. "=" only ends one.
+_BETWEEN_TOKENS = re.compile(r"[^\w.~+/=-]+|=(?=[^=\s])")
 _SIGNED_COOKIE = re.compile(r"s:([^.]+)\..+")
 #: JSON inside a JSON string, as state libraries store it.
 _MAX_NESTING = 5
@@ -77,6 +113,10 @@ _BAD_JSON = (ValueError, KeyError, TypeError, OverflowError, RecursionError)
 
 class LoginError(RuntimeError):
     """A login did not work. The message is safe to show and to store."""
+
+
+class CheckUnansweredError(LoginError):
+    """The server did not say whether the session works."""
 
 
 @dataclass
@@ -501,54 +541,154 @@ def _looks_like_token(text: str) -> bool:
     )
 
 
-def _stored_tokens(text: str, depth: int = 0) -> list[str]:
-    """Everything in a ``localStorage`` value that may be a token, at any depth of JSON."""
+def _is_words(text: str, most: int = 6) -> bool:
+    """A few ordinary words, such as ``dark-mode`` or ``customer``."""
+    parts = re.split(r"[-_., ]+", re.sub(r"(?<=[a-z]{3})(?=[A-Z][a-z]{2})", " ", text))
+    return len(parts) <= most and all(
+        part.lower() in _LONG_WORDS
+        or (_WORD.fullmatch(part) is not None and _CONSONANTS.search(part) is None)
+        for part in parts
+    )
+
+
+def _is_numbered(text: str) -> bool:
+    match = _NUMBERED.fullmatch(text)
+    return match is not None and _is_words(match.group(1))
+
+
+def _is_path(text: str) -> bool:
+    """A path made of words and short numbers, without a query."""
+    return "/" in text and all(
+        not part or re.fullmatch(r"\d{1,6}", part) or _is_words(part) or _is_numbered(part)
+        for part in re.sub(r"\.[a-z]{2,5}$", "", text).split("/")
+    )
+
+
+def _is_harmless(text: str, identity: Identity, *, session: bool = False) -> bool:
+    """Values that also occur in ordinary text, so that masking them would damage reports.
+
+    ``session``: the name of the value, or HttpOnly, says that it may be a secret. Three
+    words or more are then rather a passphrase than a setting.
+    """
+    if len(text) > _MAX_HARMLESS:
+        return False
+    if not text or _DATE_OR_TIME.fullmatch(text) or _HTTP_DATE.fullmatch(text):
+        return True
+    for origin in (identity.origin, identity.login_origin):
+        if text.lower() == scope.host_of(origin):
+            return True
+        if text.startswith(origin):
+            rest = text[len(origin) :]
+            return not rest or _is_path(rest)
+    return _is_words(text, 2 if session else 6) or _is_path(text)
+
+
+def _is_random(text: str) -> bool:
+    """Whether a value of any name may be a token. In doubt it is."""
+    if len(text) <= _MAX_HARMLESS and (_EPOCH.fullmatch(text) or _is_numbered(text)):
+        return False
+    if text.isdigit():
+        return len(text) >= 12
+    return _TOKEN.fullmatch(text) is not None and "://" not in text
+
+
+def _tokens_in(value: str, identity: Identity, name: str = "", depth: int = 0) -> set[str]:
+    """What has to be masked of a value: all of it, the tokens in it, or nothing."""
+    session = bool(_SESSION_NAME.search(name))
+    if _is_harmless(value, identity, session=session):
+        return set()
     try:
-        data = json.loads(text) if text[:1] in ("{", "[", '"') else None
+        data = json.loads(value) if value[:1] in ("{", "[", '"') else None
     except _BAD_JSON:
         data = None
-    found = _JWT.findall(text)
-    if data is None:
-        return [*found, text] if _looks_like_token(text) else found
-    waiting = [data]
+    found = set(_JWT.findall(value))
+    if data is None or depth >= _MAX_NESTING:
+        whole = {value} if session or _is_random(value) else set()
+        return found | whole | _pieces(value, identity)
+    waiting = [(name, data)]
     while waiting:
-        item = waiting.pop()
+        key, item = waiting.pop()
         if isinstance(item, dict):
-            waiting.extend(item.values())
+            waiting.extend(item.items())
         elif isinstance(item, list):
-            waiting.extend(item)
-        elif isinstance(item, str) and depth < _MAX_NESTING:
-            found += _stored_tokens(item, depth + 1)
+            waiting.extend((key, entry) for entry in item)
+        elif isinstance(item, str):
+            found |= _tokens_in(item, identity, key, depth + 1)
     return found
 
 
-def _storage_values(session: Session) -> list[str]:
-    return [str(item["value"]) for entry in session.storage for item in entry["localStorage"]]
-
-
-def credentials_in(session: Session) -> set[str]:
-    """The values that decide whose session this is, to compare two identities."""
-    cookies = [str(cookie["value"]) for cookie in session.cookies]
+def _pieces(value: str, identity: Identity) -> set[str]:
+    """Tokens inside a longer text, such as a URL with a query or a list of fields."""
+    pieces = _BETWEEN_TOKENS.split(value)
+    if "://" in value or value.startswith("/"):
+        pieces = [part for piece in pieces for part in piece.split("/")]
     return {
-        *session.headers.values(),
-        *(value for value in cookies if _looks_like_token(value)),
-        *(token for value in _storage_values(session) for token in _stored_tokens(value)),
+        piece
+        for piece in pieces
+        if piece != value and _is_random(piece) and not _is_harmless(piece, identity)
+    }
+
+
+def _stored(session: Session) -> list[tuple[str, str]]:
+    return [
+        (str(item["name"]), str(item["value"]))
+        for entry in session.storage
+        for item in entry["localStorage"]
+    ]
+
+
+def credentials_in(identity: Identity, session: Session) -> set[str]:
+    """The values that decide whose session this is, to compare two identities."""
+    values = [str(cookie["value"]) for cookie in session.cookies]
+    for _, value in _stored(session):
+        values += _tokens_in(value, identity)
+    return {*session.headers.values(), *(value for value in values if _looks_like_token(value))}
+
+
+def _is_session_cookie(cookie: dict[str, Any]) -> bool:
+    name = str(cookie["name"])
+    if _CSRF_NAME.search(name) or _INFRASTRUCTURE.match(name):
+        return False
+    return (
+        bool(cookie.get("httpOnly"))
+        or _SESSION_NAME.search(name) is not None
+        or _looks_like_token(str(cookie["value"]))
+    )
+
+
+def renewed_cookies(before: Session, after: Session) -> set[str]:
+    """Names of the session cookies that got a new value."""
+    known = {(cookie["name"], cookie["value"]) for cookie in before.cookies}
+    return {
+        str(cookie["name"])
+        for cookie in after.cookies
+        if (cookie["name"], cookie["value"]) not in known and _is_session_cookie(cookie)
     }
 
 
 def register_session(identity: Identity, session: Session) -> None:
-    """Mask everything in a session that could be used to act as the identity."""
+    """Mask everything in a session that could be used to act as the identity.
+
+    Harmless values stay readable. Masking a date or a path everywhere would damage the
+    report and even the times of the program itself.
+    """
     label = f"{identity.name} session"
-    values: list[str] = []
+    values: set[str] = set()
     for cookie in session.cookies:
-        value = str(cookie["value"])
+        value, name = str(cookie["value"]), str(cookie["name"])
         decoded = unquote(value)
-        values += [value, decoded, unquote(decoded)]
+        marked = bool(cookie.get("httpOnly") or _SESSION_NAME.search(name))
+        if _is_harmless(decoded, identity, session=marked):
+            continue  # Its encoded form would look like a random value.
+        for form in (value, decoded, unquote(decoded)):
+            if marked and not _is_harmless(form, identity, session=True):
+                values.add(form)
+            values |= _tokens_in(form, identity, name)
         if signed := _SIGNED_COOKIE.fullmatch(decoded):
             # Express: s:<id>.<signature>. Servers log and store the id alone.
-            values.append(signed.group(1))
-    for value in _storage_values(session):
-        values += [value, *_stored_tokens(value)]
+            values.add(signed.group(1))
+    for name, value in _stored(session):
+        values |= _tokens_in(value, identity, name)
     for value in values:
         if len(value) >= _MIN_SESSION_VALUE:
             add_secret(value, label)

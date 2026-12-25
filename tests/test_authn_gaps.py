@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from airaider.authn import set_active_auth, set_sandbox_auth, totp
+from airaider.authn import active_auth, set_active_auth, set_sandbox_auth, totp
 from airaider.authn.manager import AuthManager
 from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets
@@ -27,7 +27,7 @@ from airaider.tools.coverage.tools import (
     get_coverage_entries,
     hydrate_coverage_from_disk,
 )
-from tests.auth_app import PASSWORDS, SEED, AuthApp
+from tests.auth_app import PASSWORDS, SEED, AuthApp, check, hold
 from tests.test_authn_run import _args, _call, _finish, _scan, _write_profile, activate_auth
 
 
@@ -66,8 +66,7 @@ def app() -> Iterator[AuthApp]:
 def _manager(app: AuthApp, tmp_path: Path) -> AuthManager:
     manager = AuthManager(load_profile(_write_profile(app, tmp_path, method="form")))
     manager.check_all()
-    for state in manager.states.values():
-        state.issued = 1
+    hold(manager, *manager.states)
     set_active_auth(manager)
     return manager
 
@@ -104,12 +103,12 @@ def test_result_from_a_gap_is_open_until_it_is_repeated(
     unnamed = _record("GET /unnamed", identities=None)
     if kind == "expired":
         app.expire_sessions()
-        manager.refresh("user_a")
+        check(manager, "user_a")
     else:
         app.status_override = 503
-        manager.refresh("user_a")
+        check(manager, "user_a")
         app.status_override = None
-        manager.refresh("user_a")
+        check(manager, "user_a")
     assert manager.state("user_a").status == "ok"
     _record("GET /after")
 
@@ -159,7 +158,7 @@ def test_gap_that_touched_nothing_is_shown_everywhere(
     }[lang]
     manager = _manager(app, tmp_path)
     app.expire_sessions()
-    manager.refresh("user_a")
+    check(manager, "user_a")
     state = _state()
     assert _scan_exit_code(state) == 0
     run_dir = state.get_run_dir()
@@ -174,10 +173,10 @@ def test_gap_that_touched_nothing_is_shown_everywhere(
 
 
 def test_gap_without_a_user_of_the_session_is_not_recorded(app: AuthApp, tmp_path: Path) -> None:
-    manager = _manager(app, tmp_path)
-    manager.state("user_a").issued = 0
+    manager = AuthManager(load_profile(_write_profile(app, tmp_path, method="form")))
+    manager.check_all()
     app.expire_sessions()
-    manager.refresh("user_a")
+    check(manager, "user_a")
     assert manager.record()["gaps"] == []
 
 
@@ -186,11 +185,11 @@ def test_planned_renewal_does_not_hide_a_dead_session(app: AuthApp, tmp_path: Pa
     manager = _manager(app, tmp_path)
     admin = manager.state("admin")
     admin.verified_at -= 40
-    manager.refresh("admin")
+    check(manager, "admin")
     assert manager.record()["gaps"] == []
     app.expire_sessions()
     admin.verified_at -= 40
-    manager.refresh("admin")
+    check(manager, "admin")
     assert [gap["identity"] for gap in manager.record()["gaps"]] == ["admin"]
 
 
@@ -278,7 +277,7 @@ def test_fix_seen_during_a_gap_is_not_proven(app: AuthApp, tmp_path: Path) -> No
     }  # fmt: skip
     retest.record("vuln-0001", **verdict)
     app.expire_sessions()
-    manager.refresh("user_a")
+    check(manager, "user_a")
     state = _state()
     result = retest.results(completed=True)[0]
     assert (result["verdict"], result["reason"]) == ("inconclusive", "session_gap")
@@ -311,7 +310,7 @@ def test_resume_ends_the_gap_and_keeps_the_attempt_counter(
     _record("GET /orders/{id}")
     app.expire_sessions()
     monkeypatch.setitem(app.failures, "alice", 99)
-    manager.refresh("user_a")
+    check(manager, "user_a")
     record = manager.record()
     assert record["gaps"][0]["to"] is None
     assert record["identities"][1]["failed_attempts"] == 1
@@ -321,11 +320,18 @@ def test_resume_ends_the_gap_and_keeps_the_attempt_counter(
 
     app.failures["alice"] = 0
     activate_auth(_args(_write_profile(app, tmp_path), app, resume="old"))
+    resumed = active_auth()
+    assert resumed is not None
+    # The login alone does not help the agents.
+    assert {gap["to"] for gap in resumed.record()["gaps"]} == {None}
+    hold(resumed, "admin", "user_a")
     state = _state()
     block = state.run_record["authentication"]
     assert block["earlier_problems"] == []
     assert block["gaps"][0]["to"] is not None
-    assert block["gaps"][0]["unrepeated"] == 1
+    gaps = {gap["identity"]: (gap["kind"], gap["unrepeated"]) for gap in block["gaps"]}
+    # Nobody knows how long the session of admin worked after its last check.
+    assert gaps == {"admin": ("unverified", 0), "user_a": ("expired", 1)}
     assert _scan_exit_code(state) == 1
 
 
@@ -350,7 +356,7 @@ def _lost(app: AuthApp, tmp_path: Path) -> ReportState:
     manager = _manager(app, tmp_path)
     app.expire_sessions()
     app.failures["alice"] = 99
-    manager.refresh("user_a")
+    check(manager, "user_a")
     return _state()
 
 

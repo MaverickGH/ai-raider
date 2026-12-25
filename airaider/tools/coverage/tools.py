@@ -19,14 +19,13 @@ import asyncio
 import json
 import logging
 import threading
-import time
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
-from airaider.authn import active_auth, sandbox_auth
+from airaider.authn import active_auth, clock, sandbox_auth
 from airaider.authn.redaction import redact, redact_file_text
 from airaider.core.run_files import read_text, write_text
 from airaider.report.authentication import in_gap
@@ -106,6 +105,10 @@ def hydrate_coverage_from_disk(state_dir: Path) -> None:
                 if isinstance(eid, str) and isinstance(entry, dict)
             }
         )
+        # A clock that was set back must not put new results before these.
+        for entry in _coverage_storage.values():
+            if isinstance(at := entry.get("at"), int | float):
+                clock.advance_to(at)
         logger.info(
             "coverage hydrated from %s (%d entr(ies))",
             _coverage_path,
@@ -237,13 +240,22 @@ def _clean_identities(identities: list[str] | None) -> list[str]:
     return list(dict.fromkeys(name.strip() for name in identities or [] if name.strip()))
 
 
+def _names_of_update(entry_id: str, identities: list[str] | None) -> list[str]:
+    """Everyone the entry rests on after the update; empty if it does not say."""
+    with _coverage_lock:
+        existing = _coverage_storage.get((entry_id or "").strip()) or {}
+        recorded = existing.get("identities") or []
+    # An entry without names rests on any session, also when the update names one.
+    return _clean_identities([*recorded, *(identities or [])]) if recorded else []
+
+
 async def _open_session_problem(
-    ctx: RunContextWrapper, outcome: str, identities: list[str] | None
+    ctx: RunContextWrapper, outcome: str, identities: list[str]
 ) -> str | None:
     """The answer that sends the agent back to repeat its work, or ``None`` to record."""
     if outcome.strip().lower().replace("-", "_").replace(" ", "_") == "needs_follow_up":
         return None
-    problem = await session_problem(ctx, _clean_identities(identities))
+    problem = await session_problem(ctx, identities)
     return json.dumps({"success": False, "error": problem}, ensure_ascii=False) if problem else None
 
 
@@ -273,7 +285,7 @@ def _record_impl(
         "outcome": normalized,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
         # Up to when the work was done; decides whether it falls into a session gap.
-        "at": at or time.time(),
+        "at": at or clock.now(),
     }
     if evidence.strip():
         entry["evidence"] = evidence.strip()
@@ -322,6 +334,18 @@ def _record_impl(
     }
 
 
+def _left_out(existing: dict[str, Any], used: list[str]) -> list[str]:
+    """Identities of an entry whose part has to be repeated and that an update omits."""
+    if existing.get("outcome") == "needs_follow_up" or (manager := active_auth()) is None:
+        return []
+    gaps = manager.record()["gaps"]
+    return [
+        name
+        for name in existing.get("identities") or []
+        if name not in used and in_gap({**existing, "identities": [name]}, gaps)
+    ]
+
+
 def _update_impl(
     *,
     entry_id: str,
@@ -354,6 +378,16 @@ def _update_impl(
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
 
+        if used and normalized != "needs_follow_up" and (open_part := _left_out(existing, used)):
+            return {
+                "success": False,
+                "error": (
+                    f"This entry also rests on work as {', '.join(open_part)} from a time "
+                    "without a confirmed session. Repeat that part and name the identity in "
+                    "identities, or record needs_follow_up."
+                ),
+            }
+
         previous_outcome = _shown_outcome(existing)
         superseded: dict[str, Any] = {
             "outcome": existing.get("outcome", ""),
@@ -367,7 +401,7 @@ def _update_impl(
         existing["history"] = [*history, superseded] if isinstance(history, list) else [superseded]
 
         existing["outcome"] = normalized
-        existing["at"] = at or time.time()
+        existing["at"] = at or clock.now()
         existing["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         if evidence.strip():
             existing["evidence"] = evidence.strip()
@@ -534,8 +568,9 @@ async def record_coverage(
             the others.
     """
     agent_id, agent_name = _caller_identity(ctx)
-    at = time.time()
-    if (problem := await _open_session_problem(ctx, outcome, identities)) is not None:
+    at = clock.now()
+    names = _clean_identities(identities)
+    if (problem := await _open_session_problem(ctx, outcome, names)) is not None:
         return problem
     result = await asyncio.to_thread(
         _record_impl,
@@ -598,8 +633,9 @@ async def update_coverage(
             They are added to the ones already recorded.
     """
     agent_id, agent_name = _caller_identity(ctx)
-    at = time.time()
-    if (problem := await _open_session_problem(ctx, outcome, identities)) is not None:
+    at = clock.now()
+    names = _names_of_update(entry_id, identities)
+    if (problem := await _open_session_problem(ctx, outcome, names)) is not None:
         return problem
     result = await asyncio.to_thread(
         _update_impl,

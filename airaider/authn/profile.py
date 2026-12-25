@@ -440,14 +440,16 @@ class HostUses:
     """What a profile takes from this machine: files it reads and commands it runs."""
 
     secret_files: list[tuple[str, Path]]
-    #: Identities with an ``otp_command`` or a ``magic_link_command``.
-    commands: list[str]
+    #: Every ``otp_command`` and ``magic_link_command`` with its identity.
+    commands: list[tuple[str, list[str]]]
+    #: Where the commands start.
+    directory: Path = Path()
 
 
 def host_uses(path: str | Path) -> HostUses:
     """What the profile would read or run, without reading or running any of it."""
     _, document, _, base_dir = _read(path)
-    uses = HostUses([], [])
+    uses = HostUses([], [], base_dir)
     for name, entry in document.identities.items():
         auth = entry.auth
         totp = getattr(auth, "totp", None)
@@ -458,8 +460,9 @@ def host_uses(path: str | Path) -> HostUses:
         if isinstance(auth, StorageStateAuth):
             files.append(auth.file)
         uses.secret_files.extend((name, base_dir / Path(text).expanduser()) for text in files)
-        if any(getattr(auth, hook, None) for hook in ("otp_command", "magic_link_command")):
-            uses.commands.append(name)
+        for field in ("otp_command", "magic_link_command"):
+            if hook := getattr(auth, field, None):
+                uses.commands.append((name, list(hook.command)))
     return uses
 
 

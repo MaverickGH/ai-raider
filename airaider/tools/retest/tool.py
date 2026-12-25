@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import time
 from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn import clock
 from airaider.report.retest import active_retest
 from airaider.report.state import get_global_report_state
 from airaider.tools.coverage.tools import session_problem
@@ -80,7 +80,7 @@ async def record_retest_verdict(
             same feature still succeeds, which rules out a blocked, moved or broken
             endpoint.
     """
-    at = time.time()
+    at = clock.now()
     if verdict.strip().lower() == "fixed" and (problem := await session_problem(ctx, [])):
         return json.dumps({"success": False, "error": problem}, ensure_ascii=False)
     inner = ctx.context if isinstance(ctx.context, dict) else {}

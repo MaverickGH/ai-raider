@@ -29,7 +29,7 @@ from airaider.report.retest import (
 )
 from airaider.report.state import get_global_report_state, set_global_report_state
 from airaider.tools.retest.tool import record_verdict
-from tests.auth_app import PASSWORDS, AuthApp
+from tests.auth_app import PASSWORDS, AuthApp, check, hold
 from tests.lifecycle_helpers import TARGET, make_run, route
 
 
@@ -591,10 +591,10 @@ def test_login_lost_during_a_retest_proves_no_fix(
     def lose_the_login() -> None:
         manager = active_auth()
         assert manager is not None
+        hold(manager, "user_a")
         app.expire_sessions()
         app.failures["alice"] = 99
-        manager.state("user_a").issued = 1
-        manager.refresh_issued()
+        check(manager, "user_a")
 
     engine["agents"] = _agents(
         lambda: _verdict(verdict=verdict, authentication="succeeded"), lose_the_login, _finish

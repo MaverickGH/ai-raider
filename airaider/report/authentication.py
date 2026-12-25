@@ -149,6 +149,26 @@ def gap_lines(run_record: dict[str, Any]) -> list[str]:
     return lines
 
 
+def rotating_identities(run_record: dict[str, Any]) -> list[str]:
+    """Identities whose site changes the session cookie of a session that is alive."""
+    return [
+        str(row.get("name"))
+        for row in _problems(run_record, "identities")
+        if row.get("rotates_session_cookie") is True
+    ]
+
+
+def rotation_caveats(run_record: dict[str, Any]) -> list[str]:
+    names = rotating_identities(run_record)
+    if not names:
+        return []
+    return [
+        f"The site changes the session cookie of {', '.join(names)} during a session. If it "
+        "logged one of them in again without a word, for example with a 'remember me' cookie, "
+        "the scan could not detect that its session had not worked before."
+    ]
+
+
 def warning_texts(run_record: dict[str, Any]) -> list[str]:
     """Pairs of identities that may be the same account."""
     return [
@@ -241,6 +261,7 @@ def authentication_notice(run_record: dict[str, Any]) -> str:
         parts.append(text.rstrip())
     for title, items in (
         ("auth_gaps_title", gap_lines(run_record)),
+        ("auth_rotation_title", rotating_identities(run_record)),
         ("auth_same_title", warning_texts(run_record)),
     ):
         if items:

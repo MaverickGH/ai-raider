@@ -92,17 +92,26 @@ def submit(path, fields):
     for header in answer.headers.get_all("Set-Cookie") or []:
         name, value = header.split(";")[0].split("=", 1)
         data["cookies"][name] = value
-if args[0] == "open": data["url"] = args[1]
+    data["page"] = data.get("page", 0) + 1
+    data["text"] = answer.read().decode()
+def look(step):
+    if step[0] == "network": return {{"requests": []}}
+    if step[0] == "eval": return {{"result": [data.get("page", 0), "complete", data["url"]]}}
+    if step[0] == "is":
+        text = data.get("text", "name=pw")
+        return {{"visible": ("pw" if step[2] == "#p" else 'name="code"') in text}}
+    cookies = [{{"name": k, "value": v, "domain": "host.docker.internal", "path": "/"}}
+               for k, v in data["cookies"].items()]
+    pathlib.Path(step[2]).write_text(json.dumps({{"cookies": cookies, "origins": []}}))
+if args[0] == "batch":
+    print(json.dumps([{{"success": True, "result": look(s)}} for s in json.load(sys.stdin)]))
+elif args[0] == "open": data["url"] = args[1]
 elif args[:2] == ["get", "url"]: print({landing!r} or data["url"])
 elif args[:2] == ["get", "count"]: print(1)
 elif args[0] == "fill": data["fields"][args[1]] = args[2]
 elif args[0] == "click":
     submit("/login", {{"email": data["fields"]["#u"], "pw": data["fields"]["#p"]}})
 elif args[0] == "press": submit("/login/otp", {{"code": data["fields"]["#code"]}})
-elif args[:2] == ["state", "save"]:
-    cookies = [{{"name": k, "value": v, "domain": "host.docker.internal", "path": "/"}}
-               for k, v in data["cookies"].items()]
-    pathlib.Path(args[2]).write_text(json.dumps({{"cookies": cookies, "origins": []}}))
 state.write_text(json.dumps(data))
 """
 
