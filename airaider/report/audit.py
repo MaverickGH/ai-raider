@@ -12,11 +12,13 @@ not record in the sign-off.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from airaider.config import load_settings
 from airaider.core.run_files import read_text
 from airaider.report.branding import Branding, load_branding
 from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matrix
@@ -47,6 +49,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+logger = logging.getLogger(__name__)
+
 _KEY_FINDINGS = 10
 _CELL = 300
 
@@ -67,6 +71,15 @@ class Block:
     widths: tuple[int, ...] = ()
 
 
+def _show_cost_setting() -> bool:
+    try:
+        return load_settings().report.show_cost
+    except ValueError:
+        # Rendering needs no other setting, and the message could quote a key.
+        logger.warning("The settings are invalid, so the report does not show the LLM cost")
+        return False
+
+
 @dataclass
 class AuditContext:
     record: dict[str, Any]
@@ -75,6 +88,8 @@ class AuditContext:
     signoff_state: str = UNSIGNED
     signoff: dict[str, Any] | None = None
     branding: Branding = field(default_factory=Branding)
+    #: Whether the report states the LLM cost and the model names.
+    show_cost: bool = field(default_factory=_show_cost_setting)
 
     def __post_init__(self) -> None:
         """Every report is made from this object, so credentials in URLs end here."""
@@ -110,13 +125,21 @@ def load_context(
     record: dict[str, Any],
     findings: list[dict[str, Any]],
     coverage: dict[str, Any] | None = None,
+    *,
+    show_cost: bool | None = None,
 ) -> AuditContext:
-    """Collect what the audit sections need from a run directory."""
+    """Collect what the audit sections need from a run directory.
+
+    ``show_cost`` overrides the setting ``AIRAIDER_REPORT_SHOW_COST``.
+    """
     if coverage is None:
         coverage = read_coverage(run_dir)
     findings = without_withdrawn(record, findings)
     state, document = signoff_view(run_dir)
-    return AuditContext(record, findings, coverage, state, document, load_branding(run_dir))
+    context = AuditContext(record, findings, coverage, state, document, load_branding(run_dir))
+    if show_cost is not None:
+        context.show_cost = show_cost
+    return context
 
 
 def read_coverage(run_dir: Path) -> dict[str, Any] | None:
@@ -186,9 +209,14 @@ def models_used(record: dict[str, Any]) -> list[str]:
     return sorted({str(agent["model"]) for agent in agents if agent.get("model")})
 
 
-def cost_field(record: dict[str, Any]) -> tuple[str, str] | None:
-    """Label and amount of the LLM cost; the label tells when a part of it is an estimate."""
-    usage = record.get("llm_usage")
+def cost_field(context: AuditContext) -> tuple[str, str] | None:
+    """Label and amount of the LLM cost; the label tells when a part of it is an estimate.
+
+    ``None`` when no cost is recorded, or the operator did not ask for it in reports.
+    """
+    if not context.show_cost:
+        return None
+    usage = context.record.get("llm_usage")
     cost = usage.get("cost") if isinstance(usage, dict) else None
     if not isinstance(usage, dict) or not isinstance(cost, int | float) or isinstance(cost, bool):
         return None
@@ -332,7 +360,8 @@ def _triage_text(record: dict[str, Any]) -> str:
     return text
 
 
-def _run_fields(record: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+def _run_fields(context: AuditContext) -> tuple[tuple[str, str], ...]:
+    record = context.record
     missing = t("not_recorded")
     versions = record.get("tool_versions")
     names = ", ".join(str(v) for v in versions) if isinstance(versions, list) else ""
@@ -342,8 +371,8 @@ def _run_fields(record: dict[str, Any]) -> tuple[tuple[str, str], ...]:
         (t("scan_status"), value_text("status", record.get("status"))),
         (t("scan_mode"), value_text("mode", record.get("scan_mode"))),
         (t("tool_version"), f"{t('brand')}, {t('version')}: {names or missing}"),
-        (t("models"), ", ".join(models_used(record)) or missing),
-        cost_field(record) or ("", ""),
+        (t("models"), (", ".join(models_used(record)) or missing) if context.show_cost else ""),
+        cost_field(context) or ("", ""),
         (t("triage_decisions"), _triage_text(record)),
     ]
     return _filled(rows)
@@ -380,7 +409,7 @@ def engagement_blocks(context: AuditContext) -> list[Block]:
         Block("heading", t("scope_heading")),
         Block("fields", rows=_scope_fields(context)),
         Block("heading", t("execution_heading")),
-        Block("fields", rows=_run_fields(context.record)),
+        Block("fields", rows=_run_fields(context)),
         Block("heading", t("approach")),
         Block("text", t("ai_statement")),
         Block("text", t("method_text").format(wstg=catalog(WSTG)["version"])),

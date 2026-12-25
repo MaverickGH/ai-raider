@@ -137,7 +137,7 @@ def read_prose(run_dir: Path) -> str:
     return "\n".join(lines[start:]).strip()
 
 
-def write_markdown_report_from_dir(run_dir: Path) -> Path:
+def write_markdown_report_from_dir(run_dir: Path, *, show_cost: bool | None = None) -> Path:
     """Render the Markdown report again from the files of a run."""
     record = json.loads(read_text(run_dir / "run.json"))
     if lang := record.get("report_lang"):
@@ -146,7 +146,7 @@ def write_markdown_report_from_dir(run_dir: Path) -> Path:
         findings = json.loads(read_text(run_dir / "vulnerabilities.json"))
     except FileNotFoundError:
         findings = []
-    context = load_context(run_dir, record, findings)
+    context = load_context(run_dir, record, findings, show_cost=show_cost)
     retest = load_retest_document(run_dir, record)
     return write_markdown_report(run_dir, context, read_prose(run_dir), retest)
 

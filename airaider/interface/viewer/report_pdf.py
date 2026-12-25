@@ -988,14 +988,14 @@ def _overview_flowables(
     return story
 
 
-def generate_report_pdf(run_dir: Path) -> bytes:
+def generate_report_pdf(run_dir: Path, *, show_cost: bool | None = None) -> bytes:
     """Render a branded, full-detail PDF report for the run at ``run_dir``."""
     # The viewer reads an unusable file as empty. A report must not say "no findings" then.
     for name in ("run.json", "vulnerabilities.json"):
         checked(run_dir / name)
     record = read_run_summary(run_dir)
     vulns = [v for v in read_vulnerabilities(run_dir) if isinstance(v, dict)]
-    context = load_context(run_dir, record, vulns)
+    context = load_context(run_dir, record, vulns, show_cost=show_cost)
     retest = load_retest_document(run_dir, record)
     # The PDF matches the language the scan was run with (persisted in run.json).
     # Cyrillic needs a Unicode TTF; if the host lacks one, labels fall back to English.

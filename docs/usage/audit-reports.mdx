@@ -61,6 +61,19 @@ Logos must be PNG or JPEG, up to 1 MB. They are embedded, so the HTML report loa
 network. Set names and logos before signing. `--pdf` also works on a signed run. That PDF is not
 encrypted; the PDF from `ai-raider view` is.
 
+## LLM cost and model names
+
+Reports go to clients, so they leave out what the scan cost and which AI models it used. They always
+say that the test was AI-assisted. To include both in Markdown, HTML and PDF:
+
+- for every report: set [`AIRAIDER_REPORT_SHOW_COST=true`](/advanced/configuration) in the
+  environment or the config file;
+- for one rendering: `ai-raider report render my-run --show-cost`. Commands that write the reports
+  again later, such as `report sign` and `findings triage`, follow the setting, not this option.
+
+`run.json`, the console and the pages of `ai-raider view` always show them. The PDF you download there
+follows the setting. Do not share `run.json` if the client should not see the cost.
+
 ## Coverage matrix
 
 The matrix lists the 12 categories of OWASP WSTG 4.2 and is filled from `coverage.json`.
@@ -115,6 +128,7 @@ in `.state/withdrawn/`.
 
 ## Engagement data
 
-Dates, scan mode, tool version, AI models, LLM cost and triage source come from `run.json`. If the run used an
+Dates, scan mode, tool version and triage source come from `run.json`, and so do the AI models and the
+LLM cost if you [include them](#llm-cost-and-model-names). If the run used an
 engagement policy, the report also shows its client, authorization, scope, exclusions and testing
 window. Without a policy, missing items are shown as not recorded.

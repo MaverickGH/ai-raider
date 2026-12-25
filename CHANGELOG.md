@@ -34,7 +34,7 @@ All notable changes to this project are documented here. The format follows
 - A small price list of our own for the models named in the documentation, used only when the
   provider, `--model-price` and LiteLLM give no price. Newer LiteLLM versions have none for
   `openrouter/z-ai/glm-5.3`. Such a cost is marked as an estimate in `run.json`, the console, the
-  reports and the web viewer. The Markdown and PDF reports now state the LLM cost.
+  web viewer, and reports that show the cost.
 - One sandbox image everywhere: `setup.sh`, `scripts/install.sh` and the GitHub Action build
   `ai-raider-sandbox:0.1.0` locally, which the program uses by default. The action could not run
   on a clean runner before. A missing image stops the scan with the build command instead of
@@ -67,6 +67,11 @@ All notable changes to this project are documented here. The format follows
   release quality only after a person has confirmed the ground truth. No results yet.
 
 ### Changed
+- **Reports no longer state the LLM cost or the AI model names by default**, because they go to
+  clients. `report.html` showed the cost before. `AIRAIDER_REPORT_SHOW_COST=true` (environment or
+  config file) or `ai-raider report render --show-cost` puts both into Markdown, HTML and PDF. The
+  console, `run.json` and the local web viewer still show them, and every report still says that
+  the test was AI-assisted.
 - **Exit codes:** a headless scan exits `0` only when it finished with a final report. A scan that
   stopped at `--max-budget`, was refused by the model, failed or ended early now exits `1` (`2` with
   findings that count). Before, a budget stop or a refusal exited `0`. The console and the report

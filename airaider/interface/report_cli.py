@@ -95,6 +95,13 @@ def _parser() -> argparse.ArgumentParser:
     render.add_argument("--tester-name", help="Testing company shown in the report")
     render.add_argument("--tester-logo", type=Path, metavar="PATH", help="PNG or JPEG file")
     render.add_argument("--pdf", type=Path, metavar="PATH", help="Also write a PDF, not encrypted")
+    render.add_argument(
+        "--show-cost",
+        action="store_true",
+        default=None,
+        help="State the LLM cost and the AI model names in the reports written now "
+        "(always: AIRAIDER_REPORT_SHOW_COST=true)",
+    )
     return parser
 
 
@@ -120,9 +127,9 @@ def _finished_run(name: str) -> RunFiles:
     return run
 
 
-def _write_reports(run_dir: Path) -> None:
-    write_markdown_report_from_dir(run_dir)
-    write_html_report_from_dir(run_dir)
+def _write_reports(run_dir: Path, *, show_cost: bool | None = None) -> None:
+    write_markdown_report_from_dir(run_dir, show_cost=show_cost)
+    write_html_report_from_dir(run_dir, show_cost=show_cost)
 
 
 # --- sign ---------------------------------------------------------------------------
@@ -268,7 +275,7 @@ def _render(args: argparse.Namespace) -> int:
         )
         write_branding(run.path, branding)
     if not signed:
-        _write_reports(run.path)
+        _write_reports(run.path, show_cost=args.show_cost)
         _out(f"Wrote penetration_test_report.md and report.html in {run.path}")
     if args.pdf is not None:
         # Loads the whole viewer, which 'verify' in a pipeline should not wait for.
@@ -277,7 +284,7 @@ def _render(args: argparse.Namespace) -> int:
         )
 
         path = args.pdf.expanduser()
-        pdf = generate_report_pdf(run.path)
+        pdf = generate_report_pdf(run.path, show_cost=args.show_cost)
         if in_run_directory(path):
             write_bytes(path, pdf)
         else:
