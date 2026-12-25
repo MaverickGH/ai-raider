@@ -41,6 +41,8 @@ All notable changes to this project are documented here. The format follows
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
   `~/.ai-raider`, env `AIRAIDER_*`.
 - Documentation is English-first with Russian kept as `*.ru.md` and a language switcher.
+- `benchmarks/README.md` attributes the inherited XBEN results to Strix; AI-Raider has no
+  published results of its own yet.
 - Telemetry off by default; the upstream managed-cloud client and its UI were removed.
 
 ### Fixed
@@ -62,8 +64,12 @@ All notable changes to this project are documented here. The format follows
 - An API key or extra header with a non-ASCII character is named before the scan starts.
 - MCP connection failures say what failed, target lists may start with a byte-order mark, and
   SARIF code regions keep their indentation.
+- GitHub Action: the `sarif` and `run-dir` outputs are written when the scan exits non-zero,
+  `fail-on-findings: "false"` works, and only the run created by the step is reported.
+- The test suite no longer writes run directories into the repository's `ai-raider_runs/`.
 
 ### Security
 - LiteLLM no longer loads a `.env` file from the scanned directory at import.
 - Other web pages can no longer frame the local run viewer.
+- GitHub Action: inputs reach the scripts through `env:` instead of being pasted into shell code.
 - Reports keep provider keys out of the tool (entered via env/Keychain, never printed).
