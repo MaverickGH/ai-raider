@@ -75,6 +75,8 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- One broken character (half of a UTF-16 pair) in a finding stopped every report from being written.
+- Control codes in a finding no longer reach the terminal of a headless scan.
 - `report sign` also covers `retest_findings.json`, and `--replace` works when the earlier
   `signoff.json` is damaged. Sign retested runs again.
 - A finding is suppressed as a duplicate only when the judge's answer is well-formed and

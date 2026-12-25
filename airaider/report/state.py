@@ -41,6 +41,7 @@ from airaider.report.writer import (
 )
 from airaider.telemetry import posthog, scarf
 from airaider.utils.git_command import GIT
+from airaider.utils.surrogates import writable
 
 
 if TYPE_CHECKING:
@@ -462,6 +463,7 @@ class ReportState:
             report["agent_id"] = agent_id
         if agent_name:
             report["agent_name"] = agent_name
+        report = writable(report)
 
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
@@ -528,7 +530,7 @@ class ReportState:
                     continue
             if report.get(key) == value:
                 continue
-            changed[key] = value
+            changed[key] = writable(value)
 
         superseded = {
             dependent
@@ -565,6 +567,7 @@ class ReportState:
         history.append(entry)
 
         revised = {**report, **changed}
+        history = writable(history)
         for dependent in superseded:
             revised.pop(dependent, None)
         revised["update_history"] = history
@@ -632,6 +635,7 @@ class ReportState:
         if deleted_by_agent_name:
             entry["agent_name"] = deleted_by_agent_name
 
+        entry = writable(entry)
         position = self.vulnerability_reports.index(report)
         was_saved = report_id in self._saved_vuln_ids
         history = self._deleted_vulnerability_reports()
@@ -787,6 +791,7 @@ class ReportState:
             "recommendations": recommendations.strip(),
             "success": True,
         }
+        self.scan_results = writable(self.scan_results)
 
         self.final_scan_result = self._format_final_scan_result(self.scan_results)
         self.run_record["scan_results"] = self.scan_results
@@ -980,7 +985,7 @@ class ReportState:
         """Write scan artifacts under ``run_dir``; a write failure is logged."""
         try:
             self._write_artifacts()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             logger.exception("Failed to save scan data")
 
     def _write_artifacts(self) -> None:

@@ -19,6 +19,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from airaider.config import load_settings
+from airaider.interface.terminal_text import sanitize_terminal_block, sanitize_terminal_text
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
 from airaider.utils.git_command import GIT
@@ -59,8 +60,37 @@ def format_token_count(count: float | None) -> str:
     return str(value)
 
 
+#: Fields that may span lines. In all others a line break could fake another field.
+_REPORT_PROSE = frozenset(
+    {
+        "description",
+        "impact",
+        "technical_analysis",
+        "poc_description",
+        "poc_script_code",
+        "remediation_steps",
+        "contextual_cvss_reasoning",
+        "snippet",
+        "fix_before",
+        "fix_after",
+    }
+)
+
+
+def _for_terminal(value: Any, key: str = "") -> Any:
+    """Report fields quote the target, which must not be able to control the terminal."""
+    if isinstance(value, str):
+        return (sanitize_terminal_block if key in _REPORT_PROSE else sanitize_terminal_text)(value)
+    if isinstance(value, dict):
+        return {name: _for_terminal(item, str(name)) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_for_terminal(item, key) for item in value]
+    return value
+
+
 def format_vulnerability_report(report: dict[str, Any]) -> Text:  # noqa: PLR0915
     field_style = "bold #4ade80"
+    report = _for_terminal(report)
 
     text = Text()
 

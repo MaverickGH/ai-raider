@@ -20,6 +20,7 @@ from pygments.util import ClassNotFound
 from airaider.core.paths import run_record_path
 from airaider.report.i18n import t
 from airaider.report.standards import map_finding
+from airaider.utils.surrogates import replace_surrogates
 
 
 if TYPE_CHECKING:
@@ -159,12 +160,11 @@ def write_executive_report(
     run_dir: Path, final_scan_result: str, retest: dict[str, Any] | None = None
 ) -> None:
     path = run_dir / "penetration_test_report.md"
-    with path.open("w", encoding="utf-8") as f:
-        f.write(f"# {t('report_title')}\n\n")
-        f.write(f"**{t('generated')}:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n")
-        f.write(f"{final_scan_result}\n")
-        if retest is not None:
-            f.write(f"\n{RETEST_MARKER}\n\n{render_retest_md(retest)}\n")
+    generated = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    text = f"# {t('report_title')}\n\n**{t('generated')}:** {generated}\n\n{final_scan_result}\n"
+    if retest is not None:
+        text += f"\n{RETEST_MARKER}\n\n{render_retest_md(retest)}\n"
+    atomic_write_text(path, text)
     logger.info("Saved final penetration test report to: %s", path)
 
 
@@ -323,7 +323,7 @@ def atomic_write_text(path: Path, payload: str) -> None:
 
     ``newline=""`` disables newline translation so *payload* lands byte-for-byte:
     the CSV index carries its own ``\\r\\n`` terminators, which text mode would turn
-    into ``\\r\\r\\n`` on Windows.
+    into ``\\r\\r\\n`` on Windows. The file is readable by its owner only.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -335,9 +335,15 @@ def atomic_write_text(path: Path, payload: str) -> None:
         suffix=".tmp",
         delete=False,
     ) as tmp:
-        tmp.write(payload)
         tmp_path = Path(tmp.name)
-    tmp_path.replace(path)
+        try:
+            tmp.write(replace_surrogates(payload))
+            tmp.close()
+            tmp_path.replace(path)
+        except BaseException:
+            tmp.close()
+            tmp_path.unlink(missing_ok=True)
+            raise
 
 
 def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PLR0915

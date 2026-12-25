@@ -51,10 +51,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
+
+from airaider.report.writer import atomic_write_text
 
 
 logger = logging.getLogger(__name__)
@@ -313,25 +314,17 @@ def write_sarif_report(
 ) -> None:
     """Write a SARIF report to disk, creating parent directories first.
 
-    Writes to a sibling temp file and atomically replaces the target, so a
+    The target is replaced atomically, so a
     crash or serialization error mid-write can never leave a truncated
     ``findings.sarif`` for CI to upload in place of the last complete snapshot.
     """
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     sarif = build_sarif_report(
         vulnerability_reports,
         tool_version=tool_version,
         repository_context=repository_context,
         coverage=coverage,
     )
-    tmp_path = output_path.with_name(f"{output_path.name}.{os.getpid()}.tmp")
-    try:
-        with tmp_path.open("w", encoding="utf-8") as sarif_file:
-            json.dump(sarif, sarif_file, ensure_ascii=False, indent=2)
-            sarif_file.write("\n")
-        tmp_path.replace(output_path)  # atomic on the same filesystem
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    atomic_write_text(output_path, json.dumps(sarif, ensure_ascii=False, indent=2) + "\n")
 
 
 def write_sarif(

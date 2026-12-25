@@ -36,7 +36,7 @@ from airaider.report.i18n import set_report_lang, t
 from airaider.report.lifecycle import without_withdrawn
 from airaider.report.markdown import read_prose
 from airaider.report.retest import load_retest_document
-from airaider.report.writer import standards_rows, triage_lines
+from airaider.report.writer import atomic_write_text, standards_rows, triage_lines
 
 
 if TYPE_CHECKING:
@@ -442,10 +442,7 @@ def write_html_report(
         run_record, [r for r in vulnerability_reports if isinstance(r, dict)]
     )
     context = audit or load_context(run_dir, run_record, findings)
-    path.write_text(
-        render_html_report(run_record, findings, exec_summary, retest, context),
-        encoding="utf-8",
-    )
+    atomic_write_text(path, render_html_report(run_record, findings, exec_summary, retest, context))
     return path
 
 

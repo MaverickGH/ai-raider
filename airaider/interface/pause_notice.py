@@ -5,6 +5,7 @@ from __future__ import annotations
 import shlex
 from typing import TYPE_CHECKING, Any
 
+from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.report.unfinished import unfinished_line
 
 
@@ -47,7 +48,7 @@ def stop_notice(run_record: Mapping[str, Any]) -> str | None:
     stop = stop if isinstance(stop, dict) else {}
     lines = [line]
     if detail := " ".join(str(stop.get("detail") or "").split()):
-        lines.append(detail[:300])
+        lines.append(sanitize_terminal_text(detail[:300]))
     if stop.get("reason") in ("budget_unknown", "budget_exceeded"):
         reason = "budget" if stop["reason"] == "budget_exceeded" else "budget_unknown"
         lines.append(f"{_CAUSES[reason][1]}, and resume it.")
@@ -85,7 +86,7 @@ def pause_notice(args: argparse.Namespace, run_record: Mapping[str, Any]) -> str
     if detail and reason == "budget_unknown":
         lines.append(detail)
     elif detail and reason != "budget":
-        lines.append(f"Provider message: {detail[:300]}")
+        lines.append(f"Provider message: {sanitize_terminal_text(detail[:300])}")
     lines += [
         "The scan is not finished. Findings and agent progress are saved.",
         f"{action}, then continue with:",
