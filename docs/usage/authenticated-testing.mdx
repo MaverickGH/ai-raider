@@ -13,7 +13,7 @@ ai-raider -n --auth-profile auth.yaml --target https://staging.example.com
 `auth-check` tries every identity without a scan, a sandbox or an LLM. It is not `ai-raider auth`, which signs in to a model provider.
 
 <Warning>
-Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test or from an untrusted pull request.
+Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test. In a [scan of a pull request](/usage/findings-lifecycle#what-else-a-pull-request-can-influence), `ai-raider` and `auth-check` refuse a profile, a secret file or a command that lies inside the change.
 </Warning>
 
 ## The profile
@@ -105,7 +105,11 @@ The check must fail without a login. If it also passes anonymously, the profile 
 - **Lockout safety:** after `max_login_attempts` failures in a row, no more logins are tried for that identity in this run. The count starts again with every run or `auth-check`. When the first login with a TOTP fails, it is tried once more with the next code, because sites refuse a code that was used moments ago.
 - Server errors and rate limits (`5xx`, `429`) are not treated as a logout, so they do not start new logins.
 
-If an identity failed, was lost, or had no session for a part of the scan, `coverage.json`, the report and SARIF say that authenticated coverage is incomplete, and a headless run without findings exits with `1`, not `0`. An identity no agent used is listed too, without changing the exit code. `run.json` has the details under `authentication`. To resume a run, pass `--auth-profile` again.
+If an identity failed, was lost, or had no session for a part of the scan, `coverage.json`, the report and SARIF say that authenticated coverage is incomplete, and a headless run without a finding that counts exits with `1`, not `0`. The WSTG coverage matrix then shows no category as tested, and identity, authentication, authorization and session management not even as "not applicable". An identity no agent used is listed too, without changing the exit code. `run.json` has the details under `authentication`. To resume a run, pass `--auth-profile` again.
+
+### Retest
+
+`ai-raider retest <run> --auth-profile auth.yaml` uses the identities to repeat the recorded proofs of concept. The profile is required when the original run had one, because a refused request looks like a fix. If a required identity cannot log in, nothing is tested, every verdict is `inconclusive` and the exit code is `3`. If any identity is lost during the retest, no finding is called `fixed`; one that was reproduced stays `still_vulnerable`.
 
 `auth-check` exits with `0` when all identities work, `1` when one failed, `2` for wrong arguments and `3` when none failed but some use `browser` and were not checked. Add `--json` for scripts.
 
@@ -114,11 +118,12 @@ If an identity failed, was lost, or had no session for a part of the scan, `cove
 What the design hides:
 
 - The agent asks for `get_session(identity)` and gets file paths. For every method except `browser` the login runs on your machine, so the password and the TOTP seed never enter the sandbox.
-- Known secrets are masked as `[REDACTED:user_a session]` in tool output before it reaches the model, and in every file of the run: prompts, history, logs, reports, SARIF and notes. This covers passwords, seeds, used codes, tokens and session cookies, also when they are URL-encoded, base64, hex or escaped.
+- Known secrets are masked as `[REDACTED:user_a session]` in tool output before it reaches the model, and in every file of the run: prompts, history, logs, reports, SARIF, notes and `workspace-changes.patch`. This covers passwords, seeds, used codes, tokens and session cookies, also when they are URL-encoded, base64, hex or escaped.
 
 What it does not hide:
 
 - **Sessions are in the sandbox.** An agent can read the files and run any command with them. Masking works on known values, so a value that is reversed, hashed, split or encrypted passes. So does a new cookie or token the application gives to a request made inside the sandbox. In these cases the session can reach the LLM provider.
+- **Your files are not masked.** Without `--protect-checkout`, agents write directly into a local target directory, so a session they save there stays there. With a copy, the patch is masked, and binary files that hold a known secret are left out of it. A compressed file is not recognized.
 - **Screenshots are not masked.** A page that shows a token shows it to the model.
 - **Personal data in responses** of the application (names, emails, orders) goes to the model as in any scan. User names from the profile are not treated as secrets.
 - **`browser` logins** type the password inside the sandbox. It passes through a private file and the command line of the browser tool for a moment, and it stays in the sandbox proxy history until the sandbox is removed. The page can read it, as with any login. Use `form` or `json` when the site allows it.

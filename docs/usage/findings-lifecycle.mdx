@@ -89,6 +89,8 @@ AI-Raider also does the following:
   the sandbox image and where the model key is sent. If one lies inside the change, also through a
   symbolic link, the scan stops with exit code `1`. Keep it outside the checkout.
   `--dangerously-trust-config-from-change` uses it anyway.
+- **Test accounts.** An `--auth-profile` can run commands too. The scan stops when the profile, a
+  secret file it names or a command it runs lies inside the change. The same option overrides it.
 - **Instructions and skills.** `--instruction-file` and `--skills-dir` inside the change are read
   from the base revision, like triage decisions. If they do not exist there, the scan stops.
 - **Hosts to test.** A `--target-list` inside the change is read from the base revision. An API
