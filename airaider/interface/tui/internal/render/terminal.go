@@ -83,6 +83,10 @@ func cleanShellOutput(output string) string {
 }
 
 func truncateShellLine(line string) string {
+	// The reason an action was held back is read in full to understand the decision.
+	if strings.HasPrefix(line, "Blocked by action approvals") || strings.HasPrefix(line, "Refused by the engagement policy") {
+		return line
+	}
 	if len(line) > maxLineLength {
 		return line[:maxLineLength-3] + "..."
 	}

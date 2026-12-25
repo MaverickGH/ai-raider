@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/MaverickGH/ai-raider/tui/internal/protocol"
 	"github.com/MaverickGH/ai-raider/tui/internal/render"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
@@ -50,12 +50,14 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 			m.closeModal()
 		}
 		m.syncMountPrompt()
+		approvalCmd := m.syncApprovalPrompt()
 		m.ensureAgentVisible()
 		m.ensureVulnerabilityVisible()
 		m.ready = true
 		// resize (not just refresh): status-row visibility changes the chat height.
 		m.resizeViewport()
 		m.resizeVulnerabilityViewport()
+		return approvalCmd
 	case "collection_bootstrap":
 		return m.handleCollectionBootstrap(envelope.Payload)
 	case "collection_delta":
@@ -77,6 +79,9 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 			return nil
 		}
 		if !result.OK {
+			if result.Command == "approval.decide" {
+				m.approvalSending = false
+			}
 			if result.Command == "collection.resync" {
 				if collection := m.resyncRequests[envelope.RequestID]; collection != "" {
 					m.resyncRequested[collection] = false

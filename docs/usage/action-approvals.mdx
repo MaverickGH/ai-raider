@@ -1,0 +1,53 @@
+---
+title: "Action approvals"
+description: "Hold back risky agent actions before they run"
+---
+
+Before a shell command, a replayed request, a patch or an MCP call runs, AI-Raider can check what it would do. Harmless actions run at once. Risky ones are asked about or blocked.
+
+The check guards against a careless agent, not a hostile one. The command text, the files it names and the list of test objects all come from the agent, and a script can hide what it does. The hard boundary is the [engagement gateway](/usage/engagement): it limits what the sandbox can reach, whatever the agent does.
+
+## Modes
+
+```bash
+ai-raider -t https://app.example.com --engagement rules.yaml                 # asks in the terminal
+ai-raider -n -t https://app.example.com --engagement rules.yaml              # blocks and records
+ai-raider -n -t https://app.example.com --action-approvals auto              # a model decides
+```
+
+| Mode | What happens to a risky action |
+| --- | --- |
+| `ask` | You allow or block it in the terminal. Without an answer in 5 minutes it is blocked |
+| `block` | It is blocked. It counts as risky when the rules or the model say so |
+| `auto` | The model alone decides, and what it calls risky is blocked. Its "safe" also overrides the rules |
+| `off` | It runs. Only actions the engagement policy forbids are still refused |
+
+Without the flag the mode is `off`. With `--engagement` it is `ask` in the terminal and `block` with `-n`, where nobody can answer. `ask` cannot be combined with `-n`. A resumed run does not remember the flag, so pass it again.
+
+## What counts as risky
+
+- changing or deleting data the scan did not create
+- creating or changing accounts, roles or credentials
+- writing files on the target
+- guessing passwords or tokens
+- sending requests in bulk, or anything that can degrade a service
+- copying real data out, or sending secrets to a third party
+- contacting real people
+
+Reads, ordinary probes, logins with test credentials and work inside the sandbox are not.
+
+Agents register what they create on the target, such as an account or a record. Actions on those objects are not held back. The list is in `test_objects.csv` in the run directory, so you can also see what to clean up. An agent can register something that is not its own; the check trusts it.
+
+## How the decision is made
+
+1. **Engagement policy.** An action of a class in `forbidden_actions` is refused. Nobody can approve it, and this holds in every mode.
+2. **Rules** recognize obvious forms: password guessing and load tools, `sqlmap --dump`, HTTP `DELETE`, `PUT` and `PATCH` on objects the test did not register, `DROP TABLE` and similar.
+3. **A model** judges what is left. It sees the command or request, the text of script files the command names, the agent's task and the targets. It does not see header values. That content can come from the target, so the model gets it marked as data.
+
+If the model fails, gives a malformed answer or takes longer than 2 minutes, the action is blocked. A request body over 64 KB cannot be checked in full, so it is blocked, or in `ask` mode it can only be denied.
+
+Recognizing a class is best effort, for the rules and for the model. A program an agent writes itself can do something forbidden without being noticed.
+
+The check uses the scan's model unless you set another one, and its cost counts toward `--max-budget`. See [Configuration](/advanced/configuration#action-approvals).
+
+The number of decisions of each kind is in `run.json` under `action_approvals`.

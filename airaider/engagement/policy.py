@@ -82,6 +82,10 @@ class ActionClass(StrEnum):
     LATERAL_MOVEMENT = "lateral_movement"
     SOCIAL_ENGINEERING = "social_engineering"
 
+    @property
+    def meaning(self) -> str:
+        return _ACTION_NOTES[self]
+
 
 _ACTION_NOTES = {
     ActionClass.DESTRUCTIVE: "deleting, overwriting or corrupting data or configuration",

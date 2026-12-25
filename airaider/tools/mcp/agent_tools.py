@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.core.action_approvals import guard_function_tool
 from airaider.tools.mcp.client import _errored_tool_output
 from airaider.tools.mcp.naming import namespaced_tool_name
 from airaider.tools.mcp.registry import MCP_REGISTRY_CONTEXT_KEY, McpRegistry
@@ -116,6 +117,7 @@ async def describe_mcp(ctx: RunContextWrapper, connection: str) -> str:
     return f"{header}\n{body}"
 
 
+@guard_function_tool
 @function_tool(timeout=120, strict_mode=False)
 async def call_mcp(
     ctx: RunContextWrapper,

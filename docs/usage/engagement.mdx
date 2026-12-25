@@ -100,7 +100,7 @@ network:                             # all false unless you set them
 | Wildcard exclusions, by address | **Not enforced**: the names under a wildcard cannot be listed. They still do not resolve |
 | Two host names on one address (CDN, shared hosting) | **Advisory**: see below |
 | Excluded URL paths | **Advisory**: request replay refuses them, and shell commands that contain an excluded URL are refused |
-| Forbidden action classes | **Advisory** |
+| Forbidden action classes | **Advisory**: actions recognized as forbidden are refused, but recognition is best effort. See [Action approvals](/usage/action-approvals) |
 
 ### Shared addresses
 

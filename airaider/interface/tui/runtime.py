@@ -255,6 +255,8 @@ class GoTuiRuntime:
                 budget_policy=getattr(self.args, "budget_policy", "stop"),
                 event_sink=self.capture_event,
                 mcp_status_sink=self.capture_mcp_status,
+                action_approvals=getattr(self.args, "action_approvals", None),
+                approval_event_sink=self.capture_approval,
             )
             await self._sync_agent_state()
             if self.controller.scan_state == "running":
@@ -286,6 +288,25 @@ class GoTuiRuntime:
 
     def capture_event(self, agent_id: str, event: Any) -> None:
         self.live_view.ingest_sdk_event(agent_id, event)
+        self.controller.notify_changed()
+
+    def capture_approval(self, event: dict[str, Any]) -> None:
+        """Show what was asked and what was held back in the acting agent's transcript."""
+        category = str(event.get("category", "")).replace("_", " ")
+        decision = event.get("decision")
+        content = ""
+        if event["type"] == "requested":
+            content = f"Waiting for approval: {event['summary']} ({category})"
+        elif event["type"] == "decided" and decision != "allowed":
+            content = {
+                "approved": "Approved by you",
+                "denied": "Denied by you",
+                "refused": f"Refused by the engagement policy: {event['reason']}",
+                "timed_out": "Blocked: nobody answered in time",
+                "blocked": f"Blocked automatically ({category}): {event['reason']}",
+            }.get(str(decision), "")
+        if content:
+            self.live_view.record_approval(str(event["agent_id"]), content)
         self.controller.notify_changed()
 
     def capture_mcp_status(self, roster: list[dict[str, Any]]) -> None:

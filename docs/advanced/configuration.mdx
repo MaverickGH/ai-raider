@@ -114,6 +114,34 @@ affecting the agents that do the actual testing.
   baseline when unset.
 </ParamField>
 
+## Action approvals
+
+These settings belong to the check described in [Action approvals](/usage/action-approvals).
+
+<ParamField path="AIRAIDER_ACTION_APPROVALS" type="string">
+  `off`, `ask`, `auto` or `block`. The `--action-approvals` flag wins over it. `ask` works as `block` in a headless run.
+</ParamField>
+
+<ParamField path="AIRAIDER_ACTION_APPROVAL_MODEL" type="string">
+  Model that judges actions. Defaults to the scan's model.
+</ParamField>
+
+<ParamField path="ACTION_APPROVAL_API_KEY" type="string">
+  Optional provider key for that model.
+</ParamField>
+
+<ParamField path="ACTION_APPROVAL_API_BASE" type="string">
+  Optional API base URL for that model.
+</ParamField>
+
+<ParamField path="AIRAIDER_ACTION_APPROVAL_TIMEOUT_SECONDS" default="300" type="number">
+  How long `ask` waits for an answer before it blocks the action.
+</ParamField>
+
+<ParamField path="AIRAIDER_ACTION_APPROVAL_JUDGE_TIMEOUT" default="120" type="number">
+  How many seconds the model has, retries included. After that the action is blocked.
+</ParamField>
+
 ## Optional Features
 
 <ParamField path="PERPLEXITY_API_KEY" type="string">

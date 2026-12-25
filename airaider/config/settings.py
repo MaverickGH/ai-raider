@@ -116,6 +116,31 @@ class DedupeSettings(BaseSettings):
     )
 
 
+ActionApprovalMode = Literal["off", "ask", "auto", "block"]
+
+
+class ActionApprovalSettings(BaseSettings):
+    """Checks of risky agent actions. Without a mode an engagement policy turns them on."""
+
+    model_config = _BASE_CONFIG
+
+    mode: ActionApprovalMode | None = Field(default=None, alias="AIRAIDER_ACTION_APPROVALS")
+    model: str | None = Field(default=None, alias="AIRAIDER_ACTION_APPROVAL_MODEL")
+    timeout_seconds: float = Field(
+        default=300, gt=0, allow_inf_nan=False, alias="AIRAIDER_ACTION_APPROVAL_TIMEOUT_SECONDS"
+    )
+    judge_timeout_seconds: float = Field(
+        default=120, gt=0, allow_inf_nan=False, alias="AIRAIDER_ACTION_APPROVAL_JUDGE_TIMEOUT"
+    )
+    api_key: str | None = Field(default=None, alias="ACTION_APPROVAL_API_KEY", repr=False)
+    api_base: str | None = Field(default=None, alias="ACTION_APPROVAL_API_BASE")
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, value: object) -> object:
+        return (value.strip().lower() or None) if isinstance(value, str) else value
+
+
 class ContextSettings(BaseSettings):
     """Context-window management: per-tool-output caps and history compaction."""
 
@@ -243,6 +268,7 @@ class Settings(BaseSettings):
 
     llm: LlmSettings = Field(default_factory=LlmSettings)
     dedupe: DedupeSettings = Field(default_factory=DedupeSettings)
+    action_approvals: ActionApprovalSettings = Field(default_factory=ActionApprovalSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)

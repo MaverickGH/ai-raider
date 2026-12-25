@@ -6,10 +6,10 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, get_args
 
 from airaider.config import apply_config_override
-from airaider.config.settings import DEFAULT_MAX_TURNS
+from airaider.config.settings import DEFAULT_MAX_TURNS, ActionApprovalMode
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.engagement.run import (
     RUN_RECORD_KEY,
@@ -301,6 +301,16 @@ Examples:
     )
 
     parser.add_argument(
+        "--action-approvals",
+        choices=get_args(ActionApprovalMode),
+        default=None,
+        help="Check risky agent actions before they run: 'ask' a person in the TUI, let a "
+        "model decide ('auto'), 'block' every one, or 'off'. Default: off; with --engagement "
+        "'ask' in the TUI and 'block' with -n. Actions the policy forbids are always refused. "
+        "Env: AIRAIDER_ACTION_APPROVALS.",
+    )
+
+    parser.add_argument(
         "--config",
         type=str,
         help="Path to a custom config file (JSON) to use instead of ~/.ai-raider/cli-config.json",
@@ -430,6 +440,12 @@ Examples:
 
     if args.fail_on and not args.non_interactive:
         parser.error("--fail-on only applies to headless runs; add -n/--non-interactive.")
+
+    if args.action_approvals == "ask" and args.non_interactive:
+        parser.error(
+            "--action-approvals ask needs someone to answer, and -n has nobody; "
+            "use block, auto or off."
+        )
 
     if args.budget_policy == "pause" and args.max_budget_usd is None:
         parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")

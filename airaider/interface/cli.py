@@ -14,6 +14,7 @@ from rich.text import Text
 
 from airaider.config import load_settings
 from airaider.config.settings import DEFAULT_MAX_TURNS
+from airaider.core.action_approvals import held_back_actions
 from airaider.core.runner import run_airaider_scan
 from airaider.report.state import ReportState, set_global_report_state
 from airaider.runtime import session_manager
@@ -229,6 +230,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
                     exit_when_paused=not bool(getattr(args, "interactive", False)),
                     max_turns=getattr(args, "max_turns", DEFAULT_MAX_TURNS),
                     status_sink=_note_startup_phase,
+                    action_approvals=getattr(args, "action_approvals", None),
                 )
             finally:
                 stop_updates.set()
@@ -242,6 +244,9 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
 
     if report_state.scan_ended_exit_reason == "testing_window_closed":
         console.print("[yellow]Stopped: the engagement's testing window has closed.[/]")
+
+    if held := held_back_actions(report_state.run_record):
+        console.print(f"[yellow]{held}[/]")
 
     if report_state.final_scan_result:
         console.print()

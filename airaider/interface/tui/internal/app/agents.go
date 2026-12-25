@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/MaverickGH/ai-raider/tui/internal/protocol"
 	"github.com/MaverickGH/ai-raider/tui/internal/render"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type agentTreeEntry struct {
@@ -162,6 +162,9 @@ func (m Model) agentsView(width, height int) string {
 		icon := statusIcons[agent.Status]
 		if icon == "" {
 			icon = "○"
+		}
+		if agent.ApprovalPending {
+			icon = "⏳"
 		}
 		vulnSuffix := ""
 		if count := m.agentVulnCount(agent.ID); count > 0 {

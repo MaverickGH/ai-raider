@@ -27,6 +27,7 @@
               "usage/scan-modes",
               "usage/instructions",
               "usage/engagement",
+              "usage/action-approvals",
               "usage/viewer",
               "usage/findings-lifecycle"
             ]

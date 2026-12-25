@@ -253,6 +253,7 @@ async def test_runtime_does_not_initialize_or_scan_before_ready(
                         "collection-deltas",
                         "structured-command-errors",
                         "agents-collection",
+                        "action-approvals",
                     ]
                 },
             },

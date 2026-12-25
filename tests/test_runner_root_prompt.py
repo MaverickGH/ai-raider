@@ -17,6 +17,7 @@ from openai import RateLimitError
 import airaider.tools.mcp as mcp_pkg
 import airaider.tools.notes.tools as notes_tools
 import airaider.tools.todo.tools as todo_tools
+from airaider.config.settings import ActionApprovalSettings
 from airaider.core import runner
 from airaider.core.agents import AgentCoordinator
 from airaider.core.hooks import LLM_MODEL_KEY
@@ -46,6 +47,7 @@ def _patch_engine_scaffold(
     monkeypatch.setattr(runner, "set_scan_id", lambda _scan_id: None)
 
     settings = types.SimpleNamespace(
+        action_approvals=ActionApprovalSettings(),
         llm=types.SimpleNamespace(
             model="openai/gpt-4o",
             effort_models=[],

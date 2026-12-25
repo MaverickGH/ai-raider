@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MaverickGH/ai-raider/tui/internal/render"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/MaverickGH/ai-raider/tui/internal/render"
 )
 
 var panelSeverityColors = map[string]lipgloss.Color{
@@ -207,6 +207,8 @@ func (m Model) modalView() string {
 		return m.confirmView("🛑 Stop '"+name+"'?", 30, mid, mid)
 	case modalConfirmMount:
 		return m.mountConfirmView()
+	case modalApproval:
+		return m.approvalView()
 	case modalVulnerability:
 		if len(m.snapshot.Vulnerabilities) == 0 {
 			return ""

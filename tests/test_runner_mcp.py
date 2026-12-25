@@ -17,6 +17,7 @@ from agents import ModelSettings
 import airaider.tools.mcp as mcp_pkg
 import airaider.tools.notes.tools as notes_tools
 import airaider.tools.todo.tools as todo_tools
+from airaider.config.settings import ActionApprovalSettings
 from airaider.core import runner
 from airaider.core.agents import AgentCoordinator
 from airaider.runtime import session_manager
@@ -25,6 +26,7 @@ from airaider.tools.mcp import McpConnectionConfig, McpConnectionRequest
 
 def _settings() -> Any:
     return types.SimpleNamespace(
+        action_approvals=ActionApprovalSettings(),
         llm=types.SimpleNamespace(
             model="openai/gpt-4o",
             effort_models=[],

@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
   a per-scan gateway container (`containers/egress-gateway/`). See `docs/usage/engagement.mdx`.
   A run that lost this enforcement exits 1 whatever it found, and never proves a fix. `retest`
   uses the original run's policy unless `--engagement` names another.
+- `--action-approvals`: risky agent actions are asked about, judged by a model or blocked before
+  they run, and actions the engagement policy forbids are refused. On by default with
+  `--engagement`, off otherwise. See `docs/usage/action-approvals.mdx`. (upstream #1731, #1879, #1959)
 - Finding lifecycle: stable fingerprints, a triage file (`.ai-raider/triage.yaml`), and the
   `findings`, `compare` and `retest` commands. Triaged-out findings stay in every report and no
   longer cause exit code 2; retest verdicts get their own report section (en, ru).

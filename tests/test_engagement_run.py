@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
+from agents.tool import FunctionTool
 
 from airaider.agents.factory import _wrap_exec_command, _wrap_write_stdin
 from airaider.agents.prompt import render_system_prompt
@@ -428,7 +429,9 @@ async def test_shell_tools_refuse_excluded_urls() -> None:
             calls.append(raw)
             return "ran"
 
-        tool: Any = wrap(SimpleNamespace(name="tool", description="", on_invoke_tool=invoke))  # type: ignore[arg-type]
+        tool = wrap(
+            FunctionTool(name="tool", description="", params_json_schema={}, on_invoke_tool=invoke)
+        )
         refused = await tool.on_invoke_tool(
             None, json.dumps({field: "curl https://app.example.com/admin"})
         )

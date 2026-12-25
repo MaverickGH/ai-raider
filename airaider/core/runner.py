@@ -29,6 +29,11 @@ from airaider.config.models import (
     uses_chat_completions_tool_schema,
 )
 from airaider.config.settings import DEFAULT_MAX_TURNS
+from airaider.core.action_approvals import (
+    ActionApprovalGuard,
+    build_execution_facts,
+    resolve_mode,
+)
 from airaider.core.agents import AgentCoordinator, BudgetPolicy
 from airaider.core.execution import (
     respawn_subagents,
@@ -72,6 +77,8 @@ if TYPE_CHECKING:
     from agents.memory import SQLiteSession
     from agents.result import RunResultBase
 
+    from airaider.config.settings import ActionApprovalMode
+    from airaider.core.action_approvals import ApprovalEventSink
     from airaider.runtime.status import StatusSink
     from airaider.tools.mcp import (
         ConnectedMcpServer,
@@ -150,6 +157,18 @@ async def _end_paused(
     report_state = get_global_report_state()
     if report_state is not None:
         report_state.mark_paused(reason, detail)
+
+
+def _record_action_approvals(approvals: ActionApprovalGuard) -> None:
+    """Keep the mode and the number of decisions of each kind with the run."""
+    report_state = get_global_report_state()
+    if report_state is not None and approvals.active:
+        report_state.run_record["action_approvals"] = {
+            "mode": approvals.mode,
+            "decisions": dict(approvals.counts),
+        }
+        with contextlib.suppress(Exception):
+            report_state.save_run_data()
 
 
 def _persist_mcp_status(roster: list[dict[str, Any]]) -> None:
@@ -245,6 +264,8 @@ async def run_airaider_scan(
     mcp_connection_requests: list[McpConnectionRequest] | None = None,
     mcp_status_sink: McpStatusSink | None = None,
     exit_when_paused: bool = False,
+    action_approvals: ActionApprovalMode | None = None,
+    approval_event_sink: ApprovalEventSink | None = None,
 ) -> RunResultBase | None:
     """Run or resume one AiRaider scan against a sandbox.
 
@@ -275,6 +296,10 @@ async def run_airaider_scan(
     command-line default) it reads ``~/.ai-raider/mcp-servers.json`` itself. Either
     way the engine does the connecting, so the caller passes inert configs plus
     metadata and never live sessions.
+    ``action_approvals`` overrides the action approval mode for this scan; see
+    :func:`airaider.core.action_approvals.resolve_mode` for the default.
+    ``approval_event_sink`` receives requested, resolved and decided events. Resolve
+    pending IDs through ``coordinator.action_approvals``.
     ``AIRAIDER_EFFORT_LLMS`` lists sub-agent models on the same provider from
     lowest to highest effort. Any agent that spawns a
     sub-agent, the root or a sub-agent itself, gives it an effort from 1 to the
@@ -339,9 +364,23 @@ async def run_airaider_scan(
         coordinator = AgentCoordinator()
     coordinator.set_snapshot_path(agents_path)
     coordinator.set_budget_policy(budget_policy)
+    approvals = ActionApprovalGuard(
+        settings.action_approvals,
+        mode=resolve_mode(
+            action_approvals, settings.action_approvals, policy, interactive=interactive
+        ),
+        event_sink=approval_event_sink,
+        default_model=resolved_model,
+    )
+    coordinator.action_approvals = approvals
+    logger.info("Action approvals: %s", approvals.mode)
 
     from airaider.tools.coverage.tools import hydrate_coverage_from_disk
     from airaider.tools.notes.tools import hydrate_notes_from_disk
+    from airaider.tools.test_objects.tools import (
+        hydrate_test_objects_from_disk,
+        seed_provisioned_accounts,
+    )
     from airaider.tools.threat_model.tools import hydrate_threat_models_from_disk
     from airaider.tools.todo.tools import hydrate_todos_from_disk
 
@@ -349,6 +388,9 @@ async def run_airaider_scan(
     hydrate_notes_from_disk(state_dir)
     hydrate_coverage_from_disk(state_dir)
     hydrate_threat_models_from_disk(state_dir)
+    hydrate_test_objects_from_disk(state_dir)
+    if approvals.active:
+        seed_provisioned_accounts(str(scan_config.get("user_instructions") or ""))
 
     root_id: str | None = None
     if is_resume:
@@ -479,6 +521,8 @@ async def run_airaider_scan(
         scope_context = build_scope_context(scan_config)
         if policy is not None:
             scope_context["engagement_policy"] = policy.prompt_lines()
+        if approvals.active:
+            scope_context["action_approvals"] = approvals.mode
 
         # Attach the run's MCP connections and hold their live sessions in a
         # per-run registry. The connections are source-agnostic: a caller
@@ -588,6 +632,7 @@ async def run_airaider_scan(
             system_prompt_context=root_context,
             instructions_override=root_instructions,
             effort_levels=effort_levels,
+            action_approvals=approvals.active,
         )
 
         if not is_resume:
@@ -608,6 +653,7 @@ async def run_airaider_scan(
             system_prompt_context=scope_context,
             # A sub-agent picks an effort for each of its own sub-agents too.
             effort_levels=effort_levels,
+            action_approvals=approvals.active,
         )
         child_agent_builder = child_factory_for(
             chat_completions_tools=chat_completions_tools,
@@ -659,6 +705,7 @@ async def run_airaider_scan(
             "interactive": interactive,
             "spawn_child_agent": spawn_child_agent,
             "scan_targets": build_scan_targets(scan_config),
+            "approval_execution_facts": build_execution_facts(scope_context, local_sources or []),
             "max_context_images": settings.runtime.max_context_images,
         }
 
@@ -811,6 +858,8 @@ async def run_airaider_scan(
                 await coordinator.set_status(root_id, "failed")
         raise
     finally:
+        approvals.block_pending()
+        _record_action_approvals(approvals)
         configure_spill_writer(None)
         # Settle descendants before closing sessions: on a clean finish a child
         # can still be mid-turn, and closing its session underneath it crashes it.

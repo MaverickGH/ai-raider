@@ -83,6 +83,10 @@ ai-raider (--target <target> | --target-list <path>) [options]
   Path to an engagement policy (rules of engagement, YAML). Every target must fall inside it, and the sandbox can then reach only what it allows. See [Engagement policy](/usage/engagement).
 </ParamField>
 
+<ParamField path="--action-approvals" type="string">
+  Check risky agent actions before they run: `ask`, `auto`, `block` or `off`. Default: `off`; with `--engagement` it is `ask` in the terminal and `block` with `-n`. See [Action approvals](/usage/action-approvals).
+</ParamField>
+
 <ParamField path="--fail-on" type="string">
   Headless mode only (requires `-n`). Minimum severity that makes the run exit
   `2`: `critical`, `high`, `medium`, `low`, or `info`. Findings below the

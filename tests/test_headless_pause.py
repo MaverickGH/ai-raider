@@ -15,6 +15,7 @@ import pytest
 from agents import ModelSettings
 from openai import RateLimitError
 
+from airaider.config.settings import ActionApprovalSettings
 from airaider.core import execution, runner
 from airaider.core.agents import AgentCoordinator
 from airaider.core.pause import ScanPausedError, run_until_paused
@@ -133,6 +134,7 @@ def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Provider:
     scripted = _Provider()
     monkeypatch.chdir(tmp_path)
     settings = types.SimpleNamespace(
+        action_approvals=ActionApprovalSettings(),
         llm=types.SimpleNamespace(
             model="openai/gpt-4o",
             effort_models=[],

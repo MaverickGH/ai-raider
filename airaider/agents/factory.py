@@ -8,7 +8,7 @@ import inspect
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from agents.agent import ToolsToFinalOutputResult
 from agents.sandbox import SandboxAgent
@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from airaider.agents.prompt import render_system_prompt
 from airaider.config import load_settings
 from airaider.config.tool_call_arguments import describe_malformed_arguments
+from airaider.core.action_approvals import check_action, separate_tool_timeout
 from airaider.engagement.run import refuse_text
 from airaider.tools.agents_graph.tools import (
     agent_finish,
@@ -60,6 +61,7 @@ from airaider.tools.reporting.tool import (
     update_vulnerability_report,
 )
 from airaider.tools.respond.tool import respond_to_user
+from airaider.tools.test_objects.tools import register_test_object, with_registration_reminder
 from airaider.tools.thinking.tool import think
 from airaider.tools.threat_model.tools import (
     amend_threat_model,
@@ -350,10 +352,24 @@ def _bound_custom_tool(tool: CustomTool) -> CustomTool:
     return tool
 
 
+def _wrap_apply_patch(tool: CustomTool | FunctionTool) -> None:
+    invoke_tool = (
+        separate_tool_timeout(tool) if isinstance(tool, FunctionTool) else tool.on_invoke_tool
+    )
+
+    async def invoke(ctx: Any, raw_input: str) -> Any:
+        blocked = await check_action(ctx, "apply_patch", {"input": raw_input})
+        return blocked if blocked is not None else await invoke_tool(ctx, raw_input)
+
+    tool.on_invoke_tool = invoke
+
+
 def _configure_filesystem_tools(
     toolset: Any, *, chat_completions: bool, strict_schemas: bool = True
 ) -> None:
     for name, tool in vars(toolset).items():
+        if isinstance(tool, CustomTool | FunctionTool) and tool.name == "apply_patch":
+            _wrap_apply_patch(tool)
         if chat_completions:
             if isinstance(tool, CustomTool):
                 setattr(toolset, name, _custom_tool_as_function_tool(tool))
@@ -481,10 +497,12 @@ _WORKDIR_MAX_CHARS = 4096
 
 
 def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
-    invoke_tool = tool.on_invoke_tool
+    invoke_tool = separate_tool_timeout(tool)
     tool.description = f"{tool.description.rstrip()} {_EXEC_COMMAND_DESCRIPTION_NOTE}"
 
-    async def invoke(ctx: Any, raw_input: str) -> Any:
+    async def invoke(  # noqa: PLR0911 - one return per reason not to run
+        ctx: Any, raw_input: str
+    ) -> Any:
         try:
             parsed = json.loads(raw_input)
         except (json.JSONDecodeError, TypeError):
@@ -503,6 +521,9 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                     "Re-issue the call with workdir set to a directory path only."
                 )
             raw_input = json.dumps(parsed)
+            blocked = await check_action(ctx, "exec_command", cast("dict[str, Any]", parsed))
+            if blocked is not None:
+                return blocked
         try:
             result = await invoke_tool(ctx, raw_input)
         except ValidationError as exc:
@@ -514,6 +535,7 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                 "(or omitted to use the turn's cwd). "
                 f"Got: {rel!r}."
             )
+        result = with_registration_reminder(ctx, result)
         if isinstance(parsed, dict):
             return _annotate_running_non_tty(parsed, result)
         return result
@@ -523,7 +545,7 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
 
 
 def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
-    invoke_tool = tool.on_invoke_tool
+    invoke_tool = separate_tool_timeout(tool)
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
         try:
@@ -537,8 +559,12 @@ def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
                 parsed["chars"] = _decode_chars_escape(parsed["chars"])
             _apply_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
+            if parsed.get("chars"):
+                blocked = await check_action(ctx, "write_stdin", cast("dict[str, Any]", parsed))
+                if blocked is not None:
+                    return blocked
         try:
-            return await invoke_tool(ctx, raw_input)
+            return with_registration_reminder(ctx, await invoke_tool(ctx, raw_input))
         except ValidationError as exc:
             return _format_validation_error(tool.name, exc)
 
@@ -740,6 +766,7 @@ def build_airaider_agent(
     extra_tools: Sequence[Tool] | None = None,
     instructions_override: str | None = None,
     effort_levels: int = 0,
+    action_approvals: bool = False,
 ) -> SandboxAgent[Any]:
     """Build a SandboxAgent for either root or child use.
 
@@ -755,6 +782,8 @@ def build_airaider_agent(
         effort_levels: When above zero, ``create_agent`` requires an effort
             from 1 to this number for each child it spawns; otherwise it
             takes none. Root and child agents get the same value.
+        action_approvals: Risky actions of this scan are checked, so agents get the
+            tool that registers what the test itself created.
     """
     if instructions_override is not None:
         instructions = instructions_override
@@ -770,6 +799,8 @@ def build_airaider_agent(
         )
 
     agent_tools = [*_EXTRA_TOOLS, *(extra_tools or [])]
+    if action_approvals:
+        agent_tools.append(register_test_object)
     if interactive:
         # Yielding to the user is only meaningful when one is attached.
         agent_tools.append(respond_to_user)
@@ -829,6 +860,7 @@ def make_child_factory(
     strict_tool_schemas: bool = True,
     system_prompt_context: dict[str, Any] | None = None,
     effort_levels: int = 0,
+    action_approvals: bool = False,
 ) -> Any:
     """Return the runner-owned builder used by ``spawn_child_agent``.
 
@@ -850,6 +882,7 @@ def make_child_factory(
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=system_prompt_context,
             effort_levels=effort_levels,
+            action_approvals=action_approvals,
         )
 
     return _factory
