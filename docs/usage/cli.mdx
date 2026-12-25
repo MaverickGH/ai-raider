@@ -60,6 +60,10 @@ airaider (--target <target> | --target-list <path>) [options]
   Run in headless mode without TUI. Ideal for CI/CD.
 </ParamField>
 
+<ParamField path="--engagement" type="string">
+  Path to an engagement policy (rules of engagement, YAML). Every target must fall inside it, and the sandbox can then reach only what it allows. See [Engagement policy](/usage/engagement).
+</ParamField>
+
 <ParamField path="--config" type="string">
   Path to a custom config file (JSON) to use instead of `~/.airaider/cli-config.json`.
 </ParamField>

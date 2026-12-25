@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `--engagement <file.yaml>`: rules of engagement with scope, exclusions, testing window, rate
+  limit and forbidden actions. The sandbox then reaches only what the policy allows, enforced by
+  a per-scan gateway container (`containers/egress-gateway/`). See `docs/usage/engagement.mdx`.
 - GitHub Action (`action.yml`) — run a scan in CI with `uses: MaverickGH/ai-raider@v1`.
 - `SECURITY.md`, `CODE_OF_CONDUCT.md`, and this `CHANGELOG.md`.
 - gRPC / Protobuf security knowledge pack (`airaider/skills/protocols/grpc.md`).

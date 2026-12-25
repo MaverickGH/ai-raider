@@ -1,0 +1,146 @@
+---
+title: "Engagement Policy"
+description: "Rules of engagement: what a scan may touch, when, and what is enforced"
+---
+
+An engagement policy is a YAML file with the rules agreed with the client. Give it with `--engagement`:
+
+```bash
+./containers/egress-gateway/build.sh      # once, needs Docker Engine 26 or newer
+ai-raider -n --engagement ./engagement.yaml -t https://app.example.com
+```
+
+With a policy:
+
+- The run does not start if any target is outside it, or if the testing window is closed.
+- The sandbox can reach only what the policy allows. A separate gateway container enforces this.
+- The agents see the rules in their instructions.
+- `run.json` records the policy text and its SHA-256, and `egress-gateway.jsonl` in the run directory records what the gateway opened, refused and blocked.
+
+Without `--engagement` nothing changes. The sandbox can then reach any host, and AI-Raider prints a warning for remote targets.
+
+## Example
+
+```yaml
+version: 1
+engagement:
+  name: Example web application test
+  client: Example Ltd
+  reference: SOW-2026-014            # optional
+authorization: Signed by J. Doe, CTO, 2026-01-05
+
+scope:
+  hosts:
+    - app.example.com                # this name only
+    - "*.staging.example.com"        # every name below it, not staging.example.com itself
+    - {host: mail.example.com, ports: [25, 587]}
+  networks:
+    - 203.0.113.0/24
+    - {cidr: 10.20.0.0/16, ports: [443, "8000-8100"]}
+  ports: [80, 443]                   # default for entries without their own; leave out for all
+  repositories:                      # Git targets
+    - github.com/example/shop
+    - github.com/example-tools/*
+  local_paths: [./src]               # directory targets, relative to this file
+
+exclusions:                          # always win over scope
+  hosts: [payments.staging.example.com]
+  networks: [203.0.113.10/32]
+  ports: [3389]
+  paths:                             # and everything below them
+    - /logout
+    - {host: app.example.com, path: /admin/billing}
+
+testing_window:
+  timezone: Europe/Kyiv
+  start: 2026-01-12T09:00
+  end: 2026-01-30T18:00
+  days: [mon, tue, wed, thu, fri]
+  daily: {start: "20:00", end: "06:00"}   # may run past midnight; quote the times
+
+limits:
+  max_requests_per_second: 20
+
+forbidden_actions: [destructive, dos, brute_force, data_exfiltration, persistence]
+
+contacts:
+  - {name: Jane Doe, role: Client security lead, phone: "+44 20 0000 0000"}
+
+network:                             # all false unless you set them
+  allow_host_gateway: false
+  allow_shared_excluded_ips: false
+  allow_mcp: false
+```
+
+`version`, `engagement.name`, `engagement.client`, `authorization` and a non-empty `scope` are required. Unknown keys, duplicate keys and values that do not parse are errors. The other action classes are `lateral_movement` and `social_engineering`.
+
+| `network` setting | Effect when `true` |
+| --- | --- |
+| `allow_host_gateway` | Lets `scope.hosts` list `localhost`, which the sandbox reaches as `host.docker.internal`. Only the listed ports open. |
+| `allow_shared_excluded_ips` | Keeps an address open even if an excluded host name resolves to it as well. |
+| `allow_mcp` | Keeps your MCP connections. They run outside the sandbox, so the gateway does not confine them. |
+
+## What is enforced
+
+"Enforced" means the sandbox cannot get around it, even as root with `NET_ADMIN`, which the agent has. "Advisory" means the agent is told the rule and some tools refuse to break it, but a command in the sandbox still could.
+
+| Rule | Status |
+| --- | --- |
+| Networks, addresses and ports, including exclusions | **Enforced** |
+| Host names: a name outside scope does not resolve, and an address no policy entry leads to is unreachable | **Enforced** |
+| Metadata services (`169.254.169.254` and similar), the Docker host, other Docker networks | **Enforced** |
+| Redirects to an out-of-scope host | **Enforced**, because the host is unreachable |
+| IPv6 | **Enforced**: none leaves the sandbox. IPv6 targets are refused |
+| End of the testing window | **Enforced**: the scan stops and the gateway shuts down by itself, even if AI-Raider was killed |
+| Rate limit | **Partly**: the gateway caps *new connections* per second. Many requests over one connection are advisory |
+| Two host names on one address (CDN, shared hosting) | **Advisory**: see below |
+| Excluded URL paths | **Advisory**: request replay refuses them, and shell commands that contain an excluded URL are refused |
+| Forbidden action classes | **Advisory** |
+
+### Shared addresses
+
+A firewall sees addresses, not names. If `app.example.com` is in scope and sits on a CDN address with thousands of other sites, a command in the sandbox could connect to that address and ask for another site by name.
+
+Excluded names get stricter treatment: the gateway looks them up every minute and closes their addresses, even for an in-scope name on the same address. That can make an in-scope host unreachable. The gateway log then says `address shared with an excluded host`. Set `allow_shared_excluded_ips: true` if the client accepts that risk. Wildcard exclusions cannot be looked up this way, and a CDN may give different addresses to different lookups, so list the exact names that matter.
+
+### Names and DNS
+
+The gateway is the sandbox's only DNS server. It answers for in-scope names, checks every address in every answer, and only then opens the address. A name that resolves to a private address stays closed unless `scope.networks` lists that address, so internal targets need both. An address stays open for ten minutes after its name stops resolving to it.
+
+### What the boundary does not cover
+
+- **The host process.** Model calls, web search, cloning a listed repository and fetching a Postman collection happen on your machine. The sandbox never needs access to the model.
+- **A break-out from Docker**, or a flaw in the Docker engine or kernel.
+- **In-scope systems that forward traffic.** If an in-scope server can be made to call another system, as in SSRF, that call comes from the server.
+- **The record itself.** The SHA-256 shows whether the recorded policy matches its hash. It is not a signature: someone who can edit `run.json` can change both.
+
+### Side effects
+
+Nothing outside scope is reachable, so installing packages, updating Nuclei templates and out-of-band callback services such as Interactsh do not work in the sandbox during a confined run.
+
+## Resuming
+
+`--resume` uses the policy recorded in `run.json`. It refuses to continue if you pass a different file, if the original file has been edited since, or if the recorded text does not match its hash. Start a new run to use a new policy. Targets and the testing window are checked again.
+
+## How the network is built
+
+```
+sandbox --(internal network)--> gateway --(uplink network)--> allowed targets
+AI-Raider --127.0.0.1--------------> gateway --> Caido in the sandbox
+```
+
+Each scan gets its own two networks and gateway. The internal network is a Docker `macvlan` without an uplink. Only the sandbox and the gateway are on it, and the Docker host has no interface there. The gateway forwards nothing by default. If any part cannot be set up, or the runtime backend is not Docker, the scan does not start.
+
+Everything is removed when the scan ends. If AI-Raider is killed, the next run with `--engagement` removes what was left (on Windows, remove it by hand). To see leftovers:
+
+```bash
+docker ps -a --filter label=airaider.egress.stack
+docker network ls --filter label=airaider.egress.stack
+```
+
+| Variable | Purpose |
+| --- | --- |
+| `AIRAIDER_EGRESS_GATEWAY_IMAGE` | Use another gateway image instead of `ai-raider-egress-gateway:1` |
+| `AIRAIDER_EGRESS_UPLINK_NETWORK` | Attach the gateway to an existing Docker network, to test containers on it. List their addresses in `scope.networks` |
+
+`AIRAIDER_DOCKER_SANDBOX_NETWORK` cannot be combined with `--engagement`.
