@@ -50,6 +50,7 @@ from airaider.report.authentication import (
     without_gap_results,
 )
 from airaider.report.coverage_evidence import lacks_evidence
+from airaider.report.not_tested import describe_not_tested, not_tested_in
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
@@ -398,6 +399,10 @@ def _completeness(
     caveats.extend(gap_caveats(run_record))
     caveats.extend(rotation_caveats(run_record))
 
+    complete = not caveats
+    # The scan did finish, so this is no reason to call it incomplete.
+    caveats += describe_not_tested(not_tested_in(run_record))
+
     return {
         "complete": complete,
         "scan_status": status,
@@ -489,6 +494,10 @@ def build_coverage_document(
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
         *authentication_gaps(run_record, entries),
+        *(
+            {"kind": "not_in_copy", "surface": "", "risk_area": "", "detail": line}
+            for line in describe_not_tested(not_tested_in(run_record))
+        ),
     ]
 
     return {

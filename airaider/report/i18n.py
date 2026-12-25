@@ -524,6 +524,27 @@ LABELS: dict[str, dict[str, str]] = {
         "ru": "Записи о покрытии по адресам вне области проверки: {n}. Они не считаются "
         "проверенными.",
     },
+    "lim_unreadable_fmt": {
+        "en": "Not tested in {target}, because the user running the scan may not read them ({n}): "
+        "{names}",
+        "ru": "Не проверено в {target}, так как у пользователя, запустившего скан, нет прав на "
+        "чтение ({n}): {names}",
+    },
+    "lim_excluded_fmt": {
+        "en": "Not tested in {target}, left out with --copy-exclude: {names}",
+        "ru": "Не проверено в {target}, исключено через --copy-exclude: {names}",
+    },
+    "lim_git_configuration_fmt": {
+        "en": "Not tested in {target}, Git configurations that are damaged or links: {names}",
+        "ru": "Не проверено в {target}, повреждённые настройки Git или ссылки: {names}",
+    },
+    "names_more_fmt": {"en": " and {n} more", "ru": " и ещё {n}"},
+    "cov_missing_part": {
+        "en": "Parts of the target were not tested, so no category is shown as fully tested. They "
+        "are listed under the limitations.",
+        "ru": "Часть цели не проверялась, поэтому ни одна категория не отмечена как проверенная. "
+        "Список приведён в ограничениях.",
+    },
     "lim_diff_scope": {
         "en": "Changed files were in focus, not the whole code base.",
         "ru": "Проверялись прежде всего изменённые файлы, а не весь код.",

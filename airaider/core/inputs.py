@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 
 _SPEC_TITLE_CHARS = 80
+_MAX_NOT_TESTED = 50
 
 
 def _accepts_required_tool_choice(model_name: str | None) -> bool:
@@ -130,6 +131,38 @@ def _directory_note(scan_config: dict[str, Any]) -> str:
     )
 
 
+def not_tested_note(scan_config: dict[str, Any]) -> str:
+    """What the disposable copies lack, for the root agent; empty if they are complete."""
+    lines = []
+    for source in scan_config.get("local_sources") or []:
+        part = source.get("not_tested") if isinstance(source, dict) else None
+        if not isinstance(part, dict):
+            continue
+        # File names come from the project under test, so they are quoted.
+        for label, names, count in (
+            ("not readable", part.get("unreadable"), part.get("unreadable_count")),
+            ("left out by the user", list(part.get("excluded") or {}), None),
+            ("Git configurations left out", part.get("git_configurations"), None),
+        ):
+            if not isinstance(names, list) or not names:
+                continue
+            total = count if isinstance(count, int) else len(names)
+            shown = json.dumps([str(name) for name in names[:_MAX_NOT_TESTED]], ensure_ascii=False)
+            more = f" and {total - _MAX_NOT_TESTED} more" if total > _MAX_NOT_TESTED else ""
+            place = json.dumps(str(source.get("workspace_subdir") or ""), ensure_ascii=False)
+            lines.append(f"- In {place}, {label}: {shown}{more}")
+    if not lines:
+        return ""
+    return "\n".join(
+        [
+            "Missing From Your Copy Of The Target:",
+            *lines,
+            "- You cannot test these. Never record them as covered or free of issues, and name "
+            "them as not tested in the final report.",
+        ]
+    )
+
+
 def build_root_task(scan_config: dict[str, Any]) -> str:
     targets = scan_config.get("targets", []) or []
     diff_scope = scan_config.get("diff_scope") or {}
@@ -204,6 +237,8 @@ def build_root_task(scan_config: dict[str, Any]) -> str:
         )
 
     parts.extend(_render_diff_scope(diff_scope))
+    if note := not_tested_note(scan_config):
+        parts.append(f"\n\n{note}")
 
     task = " ".join(parts)
     if user_instructions:

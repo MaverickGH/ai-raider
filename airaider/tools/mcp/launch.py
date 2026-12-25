@@ -52,16 +52,19 @@ def is_launcher(config: McpConnectionConfig) -> bool:
 
 def starts_launcher(words: list[str]) -> bool:
     """The same for the words of any command line."""
-    # Wrappers can be nested, such as "env sh -c 'exec npx ...'".
-    for _ in range(8):
-        while words and (words[0] == "exec" or re.match(r"[A-Za-z_]\w*=", words[0])):
-            words = words[1:]
-        if not words:
-            return False
-        if _program(words[0]) in _LAUNCHERS:
-            return True
-        words = _wrapped(_program(words[0]), words[1:])
-    return False
+    return _runs_launcher(words, depth=8)
+
+
+def _runs_launcher(words: list[str], depth: int) -> bool:
+    while words and (words[0] == "exec" or re.match(r"[A-Za-z_]\w*=", words[0])):
+        words = words[1:]
+    if not words or not depth:
+        return False
+    if _program(words[0]) in _LAUNCHERS:
+        return True
+    # Wrappers can be nested, such as "env sh -c 'cd /srv && exec npx ...'".
+    commands = _wrapped(_program(words[0]), words[1:])
+    return any(_runs_launcher(command, depth - 1) for command in commands)
 
 
 def _program(command: str) -> str:
@@ -69,17 +72,49 @@ def _program(command: str) -> str:
     return re.sub(r"\.(exe|cmd|bat|ps1)$", "", name)
 
 
-def _wrapped(program: str, args: list[str]) -> list[str]:
-    """The command line that a wrapper such as ``env`` or ``cmd /c`` starts; else nothing."""
+def _wrapped(program: str, args: list[str]) -> list[list[str]]:
+    """The commands that a wrapper such as ``env`` or ``cmd /c`` starts."""
     if program == "env":
-        return _after_env(args)
+        return [_after_env(args)]
+    if program == "nice":
+        return [_after_nice(args)]
+    if program == "mise" and args[:1] in (["exec"], ["x"]):
+        return [args[args.index("--") + 1 :] if "--" in args else []]
+    if re.fullmatch(r"py|python[\d.]*", program):
+        # "python -m uv" is the same program as "uv".
+        return [args[index + 1 :] for index, option in enumerate(args) if option == "-m"][:1]
     pattern = _COMMAND_OPTIONS.get(program)
     for index, option in enumerate(args if pattern else []):
         if re.fullmatch(str(pattern), option, re.IGNORECASE):
             following = args[index + 1 :]
             # What follows the text of a POSIX shell are its positional parameters.
-            return _split(" ".join(following[:1] if program in _SHELLS else following))
+            return _commands(" ".join(following[:1] if program in _SHELLS else following))
     return []
+
+
+def _commands(text: str) -> list[list[str]]:
+    """The commands of a shell line, such as ``source x && npx y``."""
+    lexer = shlex.shlex(text, posix="\\" not in text, punctuation_chars=";&|()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    commands: list[list[str]] = [[]]
+    try:
+        for word in lexer:
+            if set(word) <= set(";&|()\n"):
+                commands.append([])
+            else:
+                commands[-1].append(word)
+    except ValueError:
+        return [part.split() for part in re.split(r"[;&|()\n]+", text)]
+    return commands
+
+
+def _after_nice(args: list[str]) -> list[str]:
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        index += 2 if args[index] in ("-n", "--adjustment") else 1
+    return args[index:]
 
 
 def _after_env(args: list[str]) -> list[str]:

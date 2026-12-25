@@ -68,7 +68,7 @@ def guard_live_checkout(args: argparse.Namespace) -> list[str]:
     ]
     roots = [root for root in roots if root.is_dir()]
     if not roots:
-        return []
+        return _warn_servers_in_target(args)
     _refuse_commands(args, roots)
     for root in roots:
         _refuse_other_spelling(root)
@@ -146,6 +146,26 @@ def _in_target(directory: Path, name: str, roots: list[Path]) -> Path | None:
         return file if named and inside(roots, file) else None
     except (OSError, RuntimeError, ValueError):
         return None  # Not a file name: too long, or the home of an unknown user.
+
+
+def _warn_servers_in_target(args: argparse.Namespace) -> list[str]:
+    """In a copy the agents cannot reach the target, but its own files still count there."""
+    originals = [
+        Path(str(source["original_path"]))
+        for source in getattr(args, "local_sources", None) or []
+        if source.get("protect_metadata") and source.get("original_path")
+    ]
+    if is_isolated() or not originals or not inside(originals, Path.cwd()):
+        return []
+    servers = [config.name for config in load_user_mcp_configs() if config.transport == "stdio"]
+    if not servers:
+        return []
+    return [
+        f"WARNING: MCP server(s) {', '.join(servers)} start on this machine in {Path.cwd()}, which "
+        "belongs to the scanned directory. The agents cannot write there, but a server uses "
+        "settings and programs that the project itself has there, such as .npmrc. If you do not "
+        "trust the project, start the scan from another directory."
+    ]
 
 
 def _warn_named_files(args: argparse.Namespace, roots: list[Path]) -> list[str]:

@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import secrets
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from typing import Any
 from airaider.core.paths import run_record_path, runs_base_dir
 from airaider.core.run_files import read_text, write_text
 from airaider.utils.file_lock import file_lock
+from airaider.utils.git_command import run_git
 from airaider.utils.secret_files import write_secret_text
 
 
@@ -56,7 +58,13 @@ def record_run(
         copies: dict[str, Any] = {}
         if entry is None:
             # Runs of earlier versions. No agent of this scan is at work yet.
-            names = present
+            shipped = _tracked_by_git(base, present)
+            names = present - shipped
+            if shipped:
+                warnings.append(
+                    f"WARNING: Git tracks these runs in {base}, so they came with the project and "
+                    f"are not taken for yours: {json.dumps(sorted(shipped)[:10])[1:-1]}"
+                )
         elif _matches(entry, base):
             names = set(entry["runs"])
             copies = _copies(entry)
@@ -90,8 +98,8 @@ def record_run(
 def run_problem(run_dir: Path) -> str | None:
     """Why the run in *run_dir* may not be one of this user, or ``None``.
 
-    ``None`` also when nothing is known: runs of earlier versions, or a directory elsewhere
-    that the user named by its path.
+    ``None`` also when nothing is known: runs of earlier versions, unless Git tracks them, or
+    a directory elsewhere that the user named by its path.
     """
     base = _base()
     try:
@@ -101,7 +109,13 @@ def run_problem(run_dir: Path) -> str | None:
         return None
     entry = _load().get(str(base))
     if entry is None:
-        return None
+        if not _tracked_by_git(base, {run_dir.name}):
+            return None
+        return (
+            f"Git tracks the run {json.dumps(run_dir.name)}, so it came with the project. Its "
+            "content can be forged. If it is yours, take it out of the index with "
+            "'git rm -r --cached'"
+        )
     if not _matches(entry, base):
         problem = (
             f"{base} is not the directory your scans used. Something replaced it, possibly the "
@@ -160,6 +174,27 @@ def _run_names(base: Path) -> set[str]:
     with contextlib.suppress(OSError):
         return {child.name for child in base.iterdir() if run_record_path(child).is_file()}
     return set()
+
+
+def _tracked_by_git(base: Path, names: set[str]) -> set[str]:
+    """Those of the runs *names* that have a file in the index of a repository around *base*."""
+    if not names or not base.is_dir():
+        return set()
+    real = base.resolve()
+    if not any((place / ".git").exists() for place in (real, *real.parents)):
+        return set()
+    try:
+        result = run_git(base, "ls-files", "-z", env={"LC_ALL": "C"})
+    except FileNotFoundError:
+        # Without Git nobody cloned this directory.
+        return set()
+    except (OSError, subprocess.SubprocessError):
+        return names
+    if result.returncode != 0:
+        # Any other failure says nothing about the runs.
+        return set() if b"not a git repository" in result.stderr else names
+    tracked = {os.fsdecode(path).split("/", 1)[0] for path in result.stdout.split(b"\0") if path}
+    return names & tracked
 
 
 def _identifier(base: Path) -> str:

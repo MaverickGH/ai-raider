@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -119,10 +120,17 @@ def test_files_the_next_scan_would_trust_are_named(work: Path, tmp_path: Path) -
     assert "--live-checkout" in message
 
 
-def test_a_copy_needs_none_of_this(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _servers(work / "mcp.json", monkeypatch, files={"command": "npx"})
-    args = _args(work)
+def test_a_copy_only_warns_of_servers_that_start_in_the_target(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = _args(work, instruction_file=str(work))
     args.local_sources[0]["original_path"] = str(work)
+    assert guard_live_checkout(args) == []
+    _servers(work / "mcp.json", monkeypatch, files={"command": "npx"})
+    [message] = guard_live_checkout(args)
+    assert "MCP server(s) files start on this machine" in message
+    assert "agents cannot write there" in message
+    monkeypatch.chdir(tmp_path)
     assert guard_live_checkout(args) == []
 
 
@@ -449,6 +457,29 @@ def test_honest_runs_directories_stay_usable(work: Path) -> None:
     assert record_run("third") == []
 
 
+def test_runs_that_git_tracks_are_not_taken_for_own_ones(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """They came with a cloned project, whose author can have made them up."""
+    _forge(work / "ai-raider_runs")
+    git = ("git", "-C", str(work))
+    subprocess.run([*git, "init", "-q"], check=True)  # noqa: S603
+    subprocess.run([*git, "add", "-f", "ai-raider_runs"], check=True)  # noqa: S603
+    shutil.copytree(work / "ai-raider_runs/newest", work / "ai-raider_runs/own")
+    monkeypatch.setattr(sys, "argv", ["ai-raider", "-n", "--resume", "newest"])
+    for recorded in (False, True):
+        if recorded:
+            pin_runs_dir()
+            [message] = record_run("first")
+            assert "newest" in message
+            assert "own" not in message.split(": ")[-1]
+        with pytest.raises(SystemExit) as stopped:
+            parse_arguments()
+        assert stopped.value.code == 1
+        assert "can be forged" in capsys.readouterr().err
+        assert run_problem(run_dir_for("own")) is None
+
+
 def _resumed(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]] | None:
     """The files a headless resume places, or ``None`` when it refuses."""
     unpin_runs_dir()
@@ -579,6 +610,18 @@ def test_live_mode_needs_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
         ("corepack", ["pnpm", "dlx", "x"], True),
         ("poetry", ["run", "x"], True),
         ("npx", ["x"], True),
+        ("bash", ["-lc", "source ~/.nvm/nvm.sh && npx -y x"], True),
+        ("bash", ["-c", "cd /srv;uvx x"], True),
+        ("sh", ["-c", "cd /srv\nexec npx x"], True),
+        ("cmd", ["/c", "cd C:\\srv && npx x"], True),
+        ("nice", ["npx", "x"], True),
+        ("nice", ["-n", "5", "uvx", "x"], True),
+        ("mise", ["exec", "node@22", "--", "npx", "x"], True),
+        ("mise", ["x", "--", "npx", "x"], True),
+        ("python3", ["-m", "uv", "tool", "run", "x"], True),
+        ("python3.12", ["-I", "-m", "pipx", "run", "x"], True),
+        ("sh", ["-c", "echo 'a && npx b'"], False),
+        ("mise", ["run", "npx"], False),
         ("env", ["python", "npx"], False),
         ("sh", ["npx"], False),
         ("sh", ["-c", "'"], False),

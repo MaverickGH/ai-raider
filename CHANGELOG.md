@@ -103,6 +103,11 @@ All notable changes to this project are documented here. The format follows
   Edits they make are now saved as `workspace-changes.patch` in the run directory, and your files stay
   as they are. The copy holds uncommitted, untracked and ignored files too. `--live-checkout` restores
   the old behaviour, except in scans of a pull request. `--protect-checkout` still works and is the default.
+- `--copy-exclude` with a pattern that matches nothing stops a headless scan with exit code `1`, and the
+  option is refused together with `--live-checkout`.
+- Parts of a target that are not in the copy are named in `run.json` (`not_tested`) and in the limitations
+  of every report, and keep the coverage matrix from showing a category as fully tested.
+- Runs that Git tracks came with the project, so `--resume` refuses them unless a scan of yours made them.
 - `--resume` places `--workspace-file` files of the earlier run without asking only if that run worked in a
   copy and was started with this version. For `--live-checkout` and older runs, headless resumes must name
   them again.

@@ -35,6 +35,7 @@ from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matr
 from airaider.report.engagement import EngagementView, read_engagement
 from airaider.report.i18n import LABELS, t
 from airaider.report.lifecycle import proves_absence, without_withdrawn
+from airaider.report.not_tested import describe_not_tested, not_tested_in
 from airaider.report.severity import (
     SEVERITIES,
     count_severities,
@@ -117,6 +118,7 @@ class AuditContext:
             run_completed=self.completed,
             forbidden=self.policy.forbidden if self.policy else (),
             login_incomplete=identity_failed(self.record),
+            missing_part=bool(not_tested_in(self.record)),
         )
 
     @property
@@ -435,6 +437,7 @@ def _limitations(context: AuditContext) -> list[str]:
         items.append(t("lim_forbidden_fmt").format(actions=actions))
     if context.matrix.out_of_scope:
         items.append(t("lim_out_of_scope_fmt").format(n=context.matrix.out_of_scope))
+    items += describe_not_tested(not_tested_in(record))
     diff_scope = record.get("diff_scope")
     if isinstance(diff_scope, dict) and diff_scope.get("active"):
         items.append(t("lim_diff_scope"))
@@ -489,6 +492,8 @@ def coverage_blocks(context: AuditContext) -> list[Block]:
     blocks = [Block("text", t("cov_intro").format(wstg=catalog(WSTG)["version"]))]
     if not matrix.has_data:
         blocks.append(Block("warning", t("cov_no_data")))
+    if matrix.missing_part:
+        blocks.append(Block("warning", t("cov_missing_part")))
     blocks.append(Block("table", head=head, rows=rows, widths=(38, 19, 16, 13, 14)))
     blocks.append(_list([f"{t(f'cov_{s}')}: {t(f'cov_{s}_means')}" for s in STATUSES]))
     named = [f"{test} {title}" for row in matrix.rows for test, title in row.tests.items()]

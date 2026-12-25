@@ -1,10 +1,11 @@
 """The coverage matrix: what was tested, by OWASP WSTG category.
 
 It is built from the coverage ledger alone and leans towards "not tested". A category is
-"tested" only when every one of its WSTG tests has a closed record and the run completed;
-otherwise records make it "partly tested". Work that the rules of the engagement stopped, or
-that had no tool, is never counted as done, and a record of "no issue found" without evidence
-does not close anything. Nothing here says that a category passed.
+"tested" only when every one of its WSTG tests has a closed record, the run completed and
+the agents saw the whole target; otherwise records make it "partly tested". Work that the
+rules of the engagement stopped, or that had no tool, is never counted as done, and a record
+of "no issue found" without evidence does not close anything. Nothing here says that a
+category passed.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ class CoverageMatrix:
     unmatched: list[str]
     without_evidence: list[str]  # "surface (risk area)" of clean records that prove nothing
     out_of_scope: int = 0
+    missing_part: bool = False
 
     def count(self, status: str) -> int:
         return sum(row.status == status for row in self.rows)
@@ -90,10 +92,12 @@ def build_matrix(
     run_completed: bool = True,
     forbidden: Iterable[str] = (),
     login_incomplete: bool = False,
+    missing_part: bool = False,
 ) -> CoverageMatrix:
     """The keyword arguments come from the run record, which may be newer than the ledger.
 
-    ``forbidden`` are the action classes that the engagement policy rules out.
+    ``forbidden`` are the action classes that the engagement policy rules out. With
+    ``missing_part`` the agents did not see all of the target, so nothing is fully tested.
     """
     data = catalog(WSTG)
     titles: dict[str, str] = data["items"]
@@ -155,7 +159,8 @@ def build_matrix(
             findings=filed[category],
             tests={test: titles[test] for test in sorted(recorded[category])},
         )
-        row.status = _status(row, outcomes[category], closed[category], complete=complete)
+        whole = complete and not missing_part
+        row.status = _status(row, outcomes[category], closed[category], complete=whole)
         if login_incomplete and category in _NEEDS_LOGIN and row.status == NOT_APPLICABLE:
             # "Not applicable" may only mean that the agent never got past the login.
             row.status = NOT_TESTED
@@ -165,8 +170,15 @@ def build_matrix(
         for entry in entries
         if lacks_evidence(entry)
     ]
-    out_of_scope = len(recorded_entries) - len(entries)
-    return CoverageMatrix(rows, bool(entries), complete, unmatched, without_evidence, out_of_scope)
+    return CoverageMatrix(
+        rows,
+        bool(entries),
+        complete,
+        unmatched,
+        without_evidence,
+        out_of_scope=len(recorded_entries) - len(entries),
+        missing_part=missing_part,
+    )
 
 
 __all__ = [

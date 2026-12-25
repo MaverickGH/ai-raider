@@ -368,7 +368,8 @@ Examples:
         action="store_true",
         help="Mount local directories themselves, writable, instead of a disposable copy. The "
         "agents and the code they run can then change or delete your files. Refused when the "
-        "scan tests a pull request.",
+        "scan tests a pull request, and in a headless scan with --scope-mode diff. An "
+        "interactive scan with --scope-mode diff may use it.",
     )
 
     parser.add_argument(
@@ -378,7 +379,8 @@ Examples:
         metavar="PATTERN",
         help="Leave matching files and directories out of the disposable copy, so they are not "
         "tested (repeatable). Matches a name such as 'node_modules' or '*.iso', or with a slash "
-        "a path below the target such as 'data/raw'.",
+        "a path below the target such as 'data/raw'. A pattern that matches nothing stops a "
+        "headless scan with exit code 1. Not possible with --live-checkout.",
     )
 
     parser.add_argument(
@@ -539,6 +541,11 @@ Examples:
 
     if args.live_checkout and args.protect_checkout:
         parser.error("Cannot combine --live-checkout with --protect-checkout.")
+
+    if args.live_checkout and args.copy_exclude:
+        parser.error(
+            "Cannot combine --live-checkout with --copy-exclude: the agents would see every file."
+        )
 
     if args.budget_policy == "pause" and args.max_budget_usd is None:
         parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")
@@ -802,6 +809,8 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
     if not args.copy_exclude:
         stored = state.get("copy_exclude")
         args.copy_exclude = [str(item) for item in stored] if isinstance(stored, list) else None
+        # They matched when the run began. What they name may be gone since then.
+        args.copy_exclude_stored = True
     persisted_scan_mode = state.get("scan_mode")
     if persisted_scan_mode and args.scan_mode == "deep":
         args.scan_mode = persisted_scan_mode
