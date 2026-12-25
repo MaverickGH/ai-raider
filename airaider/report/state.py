@@ -42,7 +42,7 @@ from airaider.report.writer import (
     write_vulnerabilities,
 )
 from airaider.telemetry import posthog, scarf
-from airaider.utils.git_command import GIT
+from airaider.utils.git_command import run_git
 from airaider.utils.surrogates import writable
 
 
@@ -188,18 +188,12 @@ def _git_head(repo_path: str) -> tuple[str | None, str | None]:
 
     def _run(args: list[str]) -> str | None:
         try:
-            result = subprocess.run(  # noqa: S603
-                [*GIT, "-C", str(path), *args],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=5,
-            )
+            result = run_git(path, *args, timeout=5)
         except (OSError, subprocess.SubprocessError):
             return None
         if result.returncode != 0:
             return None
-        return result.stdout.strip() or None
+        return result.stdout.decode("utf-8", errors="replace").strip() or None
 
     commit = _run(["rev-parse", "HEAD"])
     branch = _run(["rev-parse", "--abbrev-ref", "HEAD"])

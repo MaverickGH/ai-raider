@@ -125,6 +125,9 @@ All notable changes to this project are documented here. The format follows
   `.ai-raider/triage.yaml` behind a link is refused too.
 - The sandbox sees an empty read-only directory in place of `ai-raider_runs`, whichever mounted
   target it lies in. A target inside the runs directory is mounted read-only.
+- Git on the host runs no program that a scanned repository names and fetches nothing for it. A
+  sandbox could make a repository claim missing objects whose "remote" is a command, which ran at
+  the next diff scope or triage lookup. Partial clones get a diff scope without rename detection.
 - Raw HTML and images in agent text no longer work in the Markdown report and the finding cards.
 - Only the agent that filed a report, or the root agent, can withdraw it if it was high or critical at
   any time. The console summary and the report list these withdrawals with the reason.

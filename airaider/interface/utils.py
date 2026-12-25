@@ -26,7 +26,7 @@ from airaider.report.severity import count_severities, serious_withdrawals, seve
 from airaider.report.url_masking import mask_urls
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
-from airaider.utils.git_command import GIT
+from airaider.utils.git_command import PARTIAL_CLONE_HINT, is_partial_clone, run_git
 
 
 logger = logging.getLogger(__name__)
@@ -622,25 +622,30 @@ class DiffScopeResult:
     complete_list: str = ""
 
 
-def _run_git_command(
-    repo_path: Path, args: list[str], check: bool = True
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603
-        [*GIT, "-C", str(repo_path), *args],
-        capture_output=True,
-        text=True,
-        check=check,
+def _run_git_command(repo_path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    result = run_git(repo_path, *args, timeout=None)
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.decode("utf-8", errors="replace"),
+        result.stderr.decode("utf-8", errors="replace"),
     )
 
 
-def _run_git_command_raw(
-    repo_path: Path, args: list[str], check: bool = True
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(  # noqa: S603
-        [*GIT, "-C", str(repo_path), *args],
-        capture_output=True,
-        check=check,
-    )
+def _changed_names(repo_path: Path, merge_base: str) -> subprocess.CompletedProcess[bytes]:
+    # Without the first option "ignore = all" in the change's own .gitmodules hides an update.
+    command = ("diff", "--name-status", "--ignore-submodules=none", "-z")
+    commits = f"{merge_base}...HEAD"
+    result = run_git(repo_path, *command, "--find-renames", "--find-copies", commits, timeout=None)
+    if result.returncode != 0 and is_partial_clone(repo_path):
+        # Finding renames needs file contents, which a partial clone may lack. A renamed
+        # file is then listed as a deleted and an added one.
+        result = run_git(repo_path, *command, "--no-renames", commits, timeout=None)
+    return result
+
+
+def _partial_clone_note(repo_path: Path) -> str:
+    return f" {PARTIAL_CLONE_HINT}" if is_partial_clone(repo_path) else ""
 
 
 def _is_ci_environment(env: dict[str, str]) -> bool:
@@ -671,12 +676,12 @@ def _is_pr_environment(env: dict[str, str]) -> bool:
 
 
 def _is_git_repo(repo_path: Path) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--is-inside-work-tree"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--is-inside-work-tree"])
     return result.returncode == 0 and result.stdout.strip().lower() == "true"
 
 
 def _is_repo_shallow(repo_path: Path) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--is-shallow-repository"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--is-shallow-repository"])
     if result.returncode == 0:
         value = result.stdout.strip().lower()
         if value in {"true", "false"}:
@@ -698,14 +703,12 @@ def _is_repo_shallow(repo_path: Path) -> bool:
 
 
 def _git_ref_exists(repo_path: Path, ref: str) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--verify", "--quiet", ref], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--verify", "--quiet", ref])
     return result.returncode == 0
 
 
 def _resolve_origin_head_ref(repo_path: Path) -> str | None:
-    result = _run_git_command(
-        repo_path, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], check=False
-    )
+    result = _run_git_command(repo_path, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
     if result.returncode != 0:
         return None
     ref = result.stdout.strip()
@@ -791,7 +794,7 @@ def _resolve_base_ref(repo_path: Path, diff_base: str | None, env: dict[str, str
 
 
 def _get_current_branch_name(repo_path: Path) -> str | None:
-    result = _run_git_command(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"])
     if result.returncode != 0:
         return None
     branch_name = result.stdout.strip()
@@ -1059,12 +1062,13 @@ def _resolve_repo_diff_scope(
         )
 
     base_ref = _resolve_base_ref(repo_path, diff_base, env)
-    merge_base_result = _run_git_command(repo_path, ["merge-base", base_ref, "HEAD"], check=False)
+    merge_base_result = _run_git_command(repo_path, ["merge-base", base_ref, "HEAD"])
     if merge_base_result.returncode != 0:
         stderr = merge_base_result.stderr.strip()
         raise ValueError(
             f"Unable to compute merge-base against '{base_ref}' for '{source_path}'. "
             f"{stderr or 'Ensure the base branch history is fetched and reachable.'}"
+            f"{_partial_clone_note(repo_path)}"
         )
 
     merge_base = merge_base_result.stdout.strip()
@@ -1074,25 +1078,13 @@ def _resolve_repo_diff_scope(
             "Ensure the base branch history is fetched and reachable."
         )
 
-    diff_result = _run_git_command_raw(
-        repo_path,
-        [
-            "diff",
-            "--name-status",
-            # Otherwise "ignore = all" in the change's own .gitmodules hides an update.
-            "--ignore-submodules=none",
-            "-z",
-            "--find-renames",
-            "--find-copies",
-            f"{merge_base}...HEAD",
-        ],
-        check=False,
-    )
+    diff_result = _changed_names(repo_path, merge_base)
     if diff_result.returncode != 0:
         stderr = diff_result.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(
             f"Unable to resolve changed files for '{source_path}'. "
             f"{stderr or 'Ensure the repository has enough history for diff-scope.'}"
+            f"{_partial_clone_note(repo_path)}"
         )
 
     entries = _parse_name_status_z(diff_result.stdout)

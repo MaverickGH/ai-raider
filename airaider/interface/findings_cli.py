@@ -10,7 +10,6 @@ import argparse
 import getpass
 import json
 import re
-import shutil
 import subprocess
 import sys
 from datetime import timedelta
@@ -50,6 +49,7 @@ from airaider.report.triage import (
 )
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text, md_inline, write_vulnerabilities
+from airaider.utils.git_command import run_git
 
 
 if TYPE_CHECKING:
@@ -170,17 +170,13 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _default_author() -> str:
-    git = shutil.which("git")
-    if git:
-        try:
-            result = subprocess.run(  # noqa: S603
-                [git, "config", "user.name"], capture_output=True, text=True, check=False, timeout=5
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-        else:
-            if name := result.stdout.strip():
-                return name
+    try:
+        result = run_git(None, "config", "user.name", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    else:
+        if name := result.stdout.decode("utf-8", errors="replace").strip():
+            return name
     try:
         return getpass.getuser()
     except (OSError, KeyError, ImportError):

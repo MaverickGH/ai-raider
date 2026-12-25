@@ -28,7 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from airaider.core.paths import run_dir_for, runs_base_dir
 from airaider.core.run_files import write_bytes
-from airaider.utils.git_command import GIT
+from airaider.utils.git_command import run_git
 
 
 if TYPE_CHECKING:
@@ -212,20 +212,15 @@ def _rebuild_config(path: Path) -> None:
 
 def _config_entries(path: Path) -> list[tuple[str, str]]:
     try:
-        result = subprocess.run(  # noqa: S603
-            [*GIT, "config", "--file", str(path), "--no-includes", "-z", "--list"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="surrogateescape",
-            check=False,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = run_git(None, "config", "--file", str(path), "--no-includes", "-z", "--list")
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"its git configuration could not be read: {exc}") from exc
     if result.returncode != 0:
-        raise ValueError(f"its git configuration could not be read: {result.stderr.strip()}")
-    pairs = (entry.partition("\n") for entry in result.stdout.split("\0") if entry)
+        raise ValueError(
+            f"its git configuration could not be read: {os.fsdecode(result.stderr).strip()}"
+        )
+    listing = result.stdout.decode("utf-8", errors="surrogateescape")
+    pairs = (entry.partition("\n") for entry in listing.split("\0") if entry)
     # A key without a value is a boolean that is on.
     return [(key, value if separator else "true") for key, separator, value in pairs]
 
@@ -429,13 +424,8 @@ def _ignored(original: Path, names: list[str]) -> set[str]:
     if not names:
         return set()
     try:
-        result = subprocess.run(  # noqa: S603
-            [*GIT, "-C", str(original), "check-ignore", "-z", "--stdin"],
-            input=b"\0".join(os.fsencode(name) for name in names) + b"\0",
-            capture_output=True,
-            check=False,
-            timeout=_GIT_TIMEOUT,
-        )
+        data = b"\0".join(os.fsencode(name) for name in names) + b"\0"
+        result = run_git(original, "check-ignore", "-z", "--stdin", data=data)
     except (OSError, subprocess.SubprocessError):
         return set()
     return {os.fsdecode(name) for name in result.stdout.split(b"\0") if name}

@@ -41,7 +41,7 @@ from airaider.report.triage import (
     resolve_triage_path,
 )
 from airaider.skills import env_skill_dirs
-from airaider.utils.git_command import GIT
+from airaider.utils.git_command import PARTIAL_CLONE_HINT, is_partial_clone, run_git
 
 
 if TYPE_CHECKING:
@@ -249,18 +249,20 @@ def _describe_file() -> list[str]:
 
 def git_output(repo: Path, *args: str) -> bytes:
     try:
-        result = subprocess.run(  # noqa: S603
-            [*GIT, "-C", str(repo), "--literal-pathspecs", *args],
-            capture_output=True,
-            check=False,
+        result = run_git(
+            repo,
+            *args,
+            options=("--literal-pathspecs",),
             timeout=60,
-            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
+            env={"GIT_NO_REPLACE_OBJECTS": "1"},
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise BaseRevisionError(f"git could not be run: {exc}") from exc
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
-        raise BaseRevisionError(detail or f"git {args[0]} failed")
+        # Not for lookups that may fail: they print nothing.
+        hint = f" {PARTIAL_CLONE_HINT}" if detail and is_partial_clone(repo) else ""
+        raise BaseRevisionError(f"{detail or f'git {args[0]} failed'}{hint}")
     return result.stdout
 
 

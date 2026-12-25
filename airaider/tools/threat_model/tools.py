@@ -31,7 +31,7 @@ from agents import RunContextWrapper, function_tool
 
 from airaider.core.agents import AgentCoordinator
 from airaider.core.run_files import read_text, write_text
-from airaider.utils.git_command import GIT
+from airaider.utils.git_command import run_git
 
 
 logger = logging.getLogger(__name__)
@@ -61,19 +61,13 @@ _REQUIRED_SECTIONS = (
 
 def _git(repo: Path, args: list[str]) -> str | None:
     try:
-        result = subprocess.run(  # noqa: S603
-            [*GIT, "-C", str(repo), *args],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_GIT_TIMEOUT_SECONDS,
-        )
+        result = run_git(repo, *args, timeout=_GIT_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError):
         logger.debug("git %s failed in %s", args, repo, exc_info=True)
         return None
     if result.returncode != 0:
         return None
-    return result.stdout.strip() or None
+    return result.stdout.decode("utf-8", errors="replace").strip() or None
 
 
 def _local_directory(target: str) -> Path | None:
@@ -149,7 +143,7 @@ def _target_identity(target: str) -> str:
     directory = _local_directory(target)
     if directory is None:
         return _normalize_remote_target(target).removesuffix(".git")
-    remote = _git(directory, ["config", "--get", "remote.origin.url"])
+    remote = _git(directory, ["config", "--no-includes", "--get", "remote.origin.url"])
     if remote:
         return _normalize_git_remote(remote)
     toplevel = _git(directory, ["rev-parse", "--show-toplevel"])
