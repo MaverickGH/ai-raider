@@ -234,7 +234,8 @@ def _serve(scenario: _Scenario) -> tuple[HTTPServer, type[_Gateway]]:
         {"scenario": scenario, "requests": [], "lock": threading.Lock()},
     )
     server = HTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # The default half-second poll would be spent on every shutdown of 360 cases.
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     return server, handler
 
 
@@ -242,6 +243,8 @@ def _serve(scenario: _Scenario) -> tuple[HTTPServer, type[_Gateway]]:
 def _reset_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in ("AIRAIDER_LLM", "LLM_DISABLE_STREAMING", "LLM_MAX_TOOL_CALLS_PER_TURN"):
         monkeypatch.delenv(key, raising=False)
+    # Claude routes otherwise fetch this config from GitHub on first use.
+    monkeypatch.setenv("LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS", "true")
     monkeypatch.setattr(loader, "_cached", None)
     monkeypatch.setattr(loader, "_override", None)
     # As ``configure_sdk_model_defaults`` sets it, so routes like ``zai/`` that
