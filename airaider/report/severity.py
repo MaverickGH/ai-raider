@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from airaider.report.i18n import t
+
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -71,12 +73,51 @@ def serious_withdrawals(run_record: Mapping[str, Any]) -> list[dict[str, Any]]:
     return serious
 
 
+def reduction(
+    before: Mapping[str, Any], after: Mapping[str, Any], *, triaged: bool = False
+) -> str | None:
+    """How a revision keeps a report that was ever high or critical from counting as such.
+
+    ``lowered`` when it takes the rating down to a level below high, ``triaged`` when the
+    report now matches a triage decision that did not cover it before (*triaged*).
+    """
+    if not is_serious(peak_severity(before)):
+        return None
+    if not is_serious(severity_of(after)) and severity_rank(after) > severity_rank(before):
+        return "lowered"
+    return "triaged" if triaged else None
+
+
+def serious_reductions(run_record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every such revision of the run, as it was recorded."""
+    entries = run_record.get("reduced_vulnerability_reports")
+    return (
+        [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
+    )
+
+
+def reduced_severity(entry: Mapping[str, Any]) -> str:
+    """The highest rating of a withdrawn or lowered report, and what became of it."""
+
+    def label(key: str) -> str:
+        return t(f"sev_{severity_of({'severity': entry.get(key)})}")
+
+    if "change" not in entry:
+        return label("peak_severity")
+    if entry["change"] == "triaged":
+        return f"{label('peak_severity')} → {t('reduced_triaged')}"
+    return f"{label('peak_severity')} → {label('severity')}"
+
+
 __all__ = [
     "SEVERITIES",
     "UNKNOWN",
     "count_severities",
     "is_serious",
     "peak_severity",
+    "reduced_severity",
+    "reduction",
+    "serious_reductions",
     "serious_withdrawals",
     "severity_of",
     "severity_rank",

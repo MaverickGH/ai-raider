@@ -477,6 +477,13 @@ async def _bring_up(
             await _discard_session(client, session)
             raise
 
+    if bind_mounts:
+        try:
+            await _check_copies(session, local_sources)
+        except BaseException:
+            await _discard_session(client, session)
+            raise
+
     if extra_file_archive is not None:
         report("Placing workspace files")
         try:
@@ -579,6 +586,27 @@ async def _close_egress(egress: EgressStack, scan_id: str) -> None:
     # A log that fails here is reported when the run closes it.
     with contextlib.suppress(AuditLogError):
         record_gateway_events(egress.final_events)
+
+
+async def _check_copies(session: BaseSandboxSession, sources: list[dict[str, Any]]) -> None:
+    """Stop when the sandbox sees an empty directory in place of a disposable copy.
+
+    Docker creates a missing mount source silently. That happens when the daemon has another
+    file system than this process, and an empty target would look like a clean one.
+    """
+    for source in sources:
+        if not source.get("original_path") or not source.get("workspace_subdir"):
+            continue
+        if not any(Path(source["source_path"]).iterdir()):
+            continue
+        target = f"{_WORKSPACE_ROOT}/{source['workspace_subdir']}"
+        result = await session.exec("ls", "-A", "--", target, timeout=_EXTRA_FILE_EXTRACT_TIMEOUT_S)
+        if result.ok() and not result.stdout.strip():
+            raise RuntimeError(
+                f"the sandbox does not see the copy of {source['original_path']}: Docker cannot "
+                f"reach {source['source_path']}. Set TMPDIR to a directory it can reach, or use "
+                "--live-checkout"
+            )
 
 
 async def _discard_session(client: Any, session: Any) -> None:

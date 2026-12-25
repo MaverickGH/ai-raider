@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from airaider.core.paths import run_dir_for
 from airaider.core.run_files import add_root
+from airaider.core.runs_registry import run_problem, warn_about_run
 from airaider.engagement import EngagementError
 from airaider.engagement.run import RUN_RECORD_KEY, require_in_policy, resume_policy
 from airaider.interface.change_trust import refuse_run_from_change
@@ -95,9 +96,10 @@ def resolve_run(name: str) -> Path:
     """A run name under ./ai-raider_runs, or a directory when it is given as a path."""
     if not name or name in (".", "..") or "\x00" in name:
         raise RunFilesError("Name a run or give a path to a run directory")
-    if "/" in name or "\\" in name:
-        return add_root(Path(name).expanduser())
-    return run_dir_for(name)
+    named_by_path = "/" in name or "\\" in name
+    run_dir = add_root(Path(name).expanduser()) if named_by_path else run_dir_for(name)
+    warn_about_run(run_dir)
+    return run_dir
 
 
 def _split_arguments(argv: list[str]) -> tuple[str, list[str], bool, list[str]]:
@@ -241,7 +243,11 @@ def _original_instruction(run: RunFiles) -> str:
 def build_retest_arguments(argv: list[str]) -> argparse.Namespace:
     """Turn ``retest`` arguments into scan arguments carrying a retest session."""
     name, finding_ids, reuse_instruction, options = _split_arguments(argv)
-    run = load_run(resolve_run(name))
+    run_dir = resolve_run(name)
+    if run_problem(run_dir):
+        # Its record would name the directories that this scan mounts.
+        raise RunFilesError(f"the run {name} may be forged")
+    run = load_run(run_dir)
     session = RetestSession.plan(run, finding_ids)
     targets = _original_targets(run)
     args = _parse_scan_arguments(run, targets, options)

@@ -91,13 +91,19 @@ All notable changes to this project are documented here. The format follows
 - Skills `internal_network`, `query_language_injection` and `opengrep`. The default sandbox
   image still ships Semgrep, so `semgrep` stays the default and `opengrep` falls back to it.
   (upstream #1897, #1720, #1625)
-- `--protect-checkout` lets the agents work in a disposable copy of local directories; their edits
-  are saved as `workspace-changes.patch` in the run directory.
+- `--live-checkout` and `AIRAIDER_LIVE_CHECKOUT` mount local directories themselves (see Changed), and
+  `--copy-exclude` leaves files out of the disposable copy.
 - Benchmark harness (`python -m benchmarks.harness`) for known vulnerable apps and XBEN, with
   spending limits, resume, scoring against ground truth and a free self-test. A result is
   release quality only after a person has confirmed the ground truth. No results yet.
 
 ### Changed
+- **Local directories are scanned in a disposable copy.** Before, the agents worked in your real files.
+  Edits they make are now saved as `workspace-changes.patch` in the run directory, and your files stay
+  as they are. The copy holds uncommitted, untracked and ignored files too. `--live-checkout` restores
+  the old behaviour, except in scans of a pull request. `--protect-checkout` still works and is the default.
+- `--resume` no longer places `--workspace-file` files of the earlier run without asking. Headless runs
+  must name them again.
 - Reports follow the engagement policy: work outside of the scope, or stopped by the policy or by
   action approvals, is never shown as tested in the coverage matrix, and the limitations name what was
   forbidden, what was stopped and whether network enforcement was lost.
@@ -208,6 +214,10 @@ All notable changes to this project are documented here. The format follows
   its source, and a base URL with spaces or line breaks is ignored. Both could pose as instructions.
 - Pull request scans read `--engagement` from the base revision, and refuse a policy that only the
   change has, or a recorded run that the change committed. Its author could otherwise widen the scope.
+- After a scan of a live checkout, `--resume` and `retest` refuse runs that the agents may have forged,
+  and commands that read runs warn. A changed `.git` file is put back.
+- In a live checkout, MCP launchers behind `cmd /c`, `env` or `sh -c`, and `corepack` and `poetry`, start in
+  an empty directory like `npx`. Other local servers that start in the target are named in a warning.
 - Files in a run directory are read and written without following links, in any part of their path
   below the runs directory, and only when they are regular files. A sandbox that can write to a
   scanned checkout could redirect reports, logs, databases, the audit log, the list of test objects
@@ -230,10 +240,22 @@ All notable changes to this project are documented here. The format follows
 - Raw HTML and images in agent text no longer work in the Markdown report and the finding cards.
 - Only the agent that filed a report, or the root agent, can withdraw it if it was high or critical at
   any time. The console summary and the report list these withdrawals with the reason.
+- The same rule and lists now cover lowering such a report below high, and changing it so that a
+  triage decision covers it. A high or critical finding is no longer dropped as a duplicate of a
+  report that is rated lower or triaged.
+- A triage decision no longer covers a snippet of two or three lines elsewhere in the file, an access
+  control finding on the same endpoint when no method was recorded, or a finding of another run that
+  has the same name. They show as a possible match.
+- Masking and finding identity no longer get slow on text with thousands of question marks or similar.
+- The management summary says again how many findings its table leaves out.
 - User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including
   the log, databases and patch, are readable only by their owner. `run.json` keeps the real target.
 - GitHub Action: `setup-uv` is pinned to a commit and installs a fixed version of uv.
+- The disposable copy holds only the parts of `.git` that git needs, without hooks, backups and logs.
+- A damaged git configuration in a project's test data no longer stops a pull request scan; it is
+  left out of the copy with a warning.
+- Resuming in a pull request scan says clearly when the runs directory is outside of the checkout.
 - The disposable copy gets a new git configuration built from a short list of harmless settings.
   Tokens in URL rewrites, proxies or included files no longer reach the sandbox, and the scan stops
   if the configuration cannot be rewritten.

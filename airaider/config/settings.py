@@ -203,6 +203,11 @@ class RuntimeSettings(BaseSettings):
         ge=0,
         validation_alias=AliasChoices("AIRAIDER_MAX_CONTEXT_IMAGES"),
     )
+    # Let agents write to local targets themselves instead of a disposable copy.
+    live_checkout: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("AIRAIDER_LIVE_CHECKOUT"),
+    )
 
 
 class TelemetrySettings(BaseSettings):

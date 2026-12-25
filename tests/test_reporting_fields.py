@@ -1439,6 +1439,8 @@ async def test_duplicate_verdict_rejects_without_touching_the_existing_report(
     """Deduplication only answers identity. A duplicate is rejected and points at the
     finding it matched; revising that finding is a separate, explicit operation."""
     _seed_weak_report(report_state)
+    # A critical finding is not dropped in favour of a medium one, see test_serious_reports.
+    report_state.vulnerability_reports[0]["severity"] = "high"
 
     async def fake_check_duplicate(
         _candidate: dict[str, Any], _existing: list[dict[str, Any]]
@@ -1459,7 +1461,7 @@ async def test_duplicate_verdict_rejects_without_touching_the_existing_report(
     assert "action" not in result
     assert len(report_state.vulnerability_reports) == 1
     report = report_state.vulnerability_reports[0]
-    assert report["severity"] == "medium", "a duplicate verdict never edits the matched finding"
+    assert report["severity"] == "high", "a duplicate verdict never edits the matched finding"
     assert "poc_script_code" not in report
     assert "update_history" not in report
 

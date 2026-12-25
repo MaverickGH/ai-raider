@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -11,8 +12,18 @@ from typing import Any
 
 import pytest
 
-from airaider.interface import scan_setup, utils
-from airaider.interface.live_checkout import find_new_metadata, guard_live_checkout
+from airaider.core.paths import run_dir_for
+from airaider.core.run_files import pin_runs_dir, unpin_runs_dir, write_text
+from airaider.core.runs_registry import record_run, run_problem
+from airaider.interface import live_checkout, scan_setup, utils
+from airaider.interface.cli_args import parse_arguments
+from airaider.interface.findings_cli import run_findings
+from airaider.interface.live_checkout import (
+    check_live_checkout,
+    check_runs_dir,
+    guard_live_checkout,
+)
+from airaider.interface.retest_cli import parse_retest_arguments
 from airaider.runtime.session_manager import build_bind_mounts
 from airaider.skills import SKILLS_DIR_ENV, load_skills
 from airaider.tools.mcp import launch
@@ -50,7 +61,8 @@ def test_launchers_do_not_read_settings_the_agents_wrote(
     work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     _servers(tmp_path / "mcp.json", monkeypatch, files={"command": command, "args": ["pkg"]})
-    [message] = guard_live_checkout(_args(work))
+    [warning, message] = guard_live_checkout(_args(work))
+    assert "can change or delete any file" in warning
     assert "files start in an empty directory" in message
     started = _started(command, "pkg", "./data")
     assert started.cwd is not None
@@ -69,7 +81,7 @@ def test_other_servers_and_places_start_as_before(
     assert _started("./server").cwd is None
     monkeypatch.setattr(launch, "_isolation", None)
     monkeypatch.chdir(tmp_path)
-    assert guard_live_checkout(_args(work)) == []
+    assert len(guard_live_checkout(_args(work))) == 1
     assert _started("npx").cwd is None
 
 
@@ -86,8 +98,8 @@ def test_skills_are_read_before_the_agents_can_change_them(
     monkeypatch.setenv(SKILLS_DIR_ENV, str(skills))
 
     messages = guard_live_checkout(_args(work))
-    assert "the agents can edit the skills directory" in messages[0]
-    assert "leak.md is not loaded" in messages[1]
+    assert "the agents can edit the skills directory" in messages[1]
+    assert "leak.md is not loaded" in messages[2]
     (skills / "team" / "method.md").write_text("planted", encoding="utf-8")
     loaded = load_skills(["method", "alias", "leak"])
     assert "reviewed" in loaded["method"]
@@ -99,10 +111,10 @@ def test_files_the_next_scan_would_trust_are_named(work: Path, tmp_path: Path) -
     inside, outside = work / "task.md", tmp_path / "config.json"
     inside.write_text("x", encoding="utf-8")
     outside.write_text("{}", encoding="utf-8")
-    [message] = guard_live_checkout(_args(work, instruction_file=str(inside), config=str(outside)))
+    _, message = guard_live_checkout(_args(work, instruction_file=str(inside), config=str(outside)))
     assert "instruction file" in message
     assert str(outside) not in message
-    assert "--protect-checkout" in message
+    assert "--live-checkout" in message
 
 
 def test_a_copy_needs_none_of_this(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,15 +137,15 @@ def test_triage_decisions_are_read_only_in_the_sandbox(work: Path) -> None:
 @pytest.mark.parametrize("name", [".git", ".ai-raider", ".codex"])
 def test_metadata_that_appears_during_the_scan_is_reported(work: Path, name: str) -> None:
     guard_live_checkout(_args(work))
-    assert find_new_metadata() == []
+    assert check_live_checkout() == []
     guard_live_checkout(_args(work))
     (work / name).mkdir()
-    [message] = find_new_metadata()
+    [message] = check_live_checkout()
     assert str(work / name) in message
-    assert find_new_metadata() == []
+    assert check_live_checkout() == []
     # It exists now, so the next scan mounts it read-only.
     guard_live_checkout(_args(work))
-    assert find_new_metadata() == []
+    assert check_live_checkout() == []
 
 
 def test_a_replaced_git_link_is_reported(work: Path, tmp_path: Path) -> None:
@@ -142,7 +154,7 @@ def test_a_replaced_git_link_is_reported(work: Path, tmp_path: Path) -> None:
     guard_live_checkout(_args(work))
     (work / ".git").unlink()
     (work / ".git").mkdir()
-    assert len(find_new_metadata()) == 1
+    assert len(check_live_checkout()) == 1
 
 
 @pytest.mark.parametrize("resume", [None, "earlier"])
@@ -220,9 +232,202 @@ identities:
     for directory in (work, tmp_path):
         (directory / "auth.yaml").write_text(text, encoding="utf-8")
         (directory / "pw").write_text("password-1", encoding="utf-8")
-    command, files = guard_live_checkout(_args(work, auth_profile=str(work / "auth.yaml")))
+    _, command, files = guard_live_checkout(_args(work, auth_profile=str(work / "auth.yaml")))
     assert "commands of user_a" in command
-    assert "--protect-checkout" in command
+    assert "leave out --live-checkout" in command
     assert "the auth profile" in files
     assert "the secret file of identity user_a" in files
-    assert guard_live_checkout(_args(work, auth_profile=str(tmp_path / "auth.yaml"))) == []
+    assert guard_live_checkout(_args(work, auth_profile=str(tmp_path / "auth.yaml")))[1:] == []
+
+
+# --- names and files the agents can replace --------------------------------------------
+
+
+def _ignores_case(directory: Path) -> bool:
+    (directory / "case").write_text("x", encoding="utf-8")
+    return (directory / "CASE").exists()
+
+
+def test_a_changed_git_file_is_put_back(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(live_checkout, "_refuse_other_spelling", lambda _root: None)
+    (work / ".git").write_text("gitdir: /somewhere/.git/worktrees/w\n", encoding="utf-8")
+    (work / ".git").chmod(0o640)
+    (work / ".agents").write_text("a", encoding="utf-8")
+    guard_live_checkout(_args(work))
+    assert check_live_checkout() == []
+
+    changes = (
+        lambda path: path.write_text("gitdir: evil\n", encoding="utf-8"),
+        lambda path: path.unlink(),
+        lambda path: (path.unlink(), path.mkdir(), (path / "config").write_text("evil")),
+        lambda path: (path.unlink(), path.symlink_to(work / "evil")),
+    )
+    for change in changes:
+        guard_live_checkout(_args(work))
+        change(work / ".git")
+        [message] = check_live_checkout()
+        assert f"{work / '.git'} was changed" in message
+        assert not (work / ".git").is_symlink()
+        assert (work / ".git").read_text(encoding="utf-8").startswith("gitdir: /somewhere")
+        assert (work / ".git").stat().st_mode & 0o777 == 0o640
+    # A directory in its place may hold something of the user.
+    [moved] = work.glob(".git.changed-*")
+    assert (moved / "config").is_file()
+
+
+def test_a_git_file_with_other_spellings_is_refused(work: Path) -> None:
+    ignores_case = _ignores_case(work)
+    (work / ".git").write_text("gitdir: x\n", encoding="utf-8")
+    if ignores_case:
+        with pytest.raises(ValueError, match="ignores case"):
+            guard_live_checkout(_args(work))
+        (work / ".git").unlink()
+        (work / ".git").mkdir()
+    guard_live_checkout(_args(work))
+
+
+FORGED = {
+    "run_name": "newest",
+    "targets_info": [{"type": "web_application", "details": {"target_url": "http://localhost"}}],
+}
+
+
+def _forge(runs: Path) -> None:
+    (runs / "newest/.state").mkdir(parents=True)
+    (runs / "newest/run.json").write_text(json.dumps(FORGED), encoding="utf-8")
+    (runs / "newest/vulnerabilities.json").write_text("[]", encoding="utf-8")
+    (runs / "newest/.state/agents.json").write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize("layout", ["linked", "renamed parent"])
+def test_a_forged_runs_directory_is_noticed(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    layout: str,
+) -> None:
+    (work / "sub").mkdir()
+    monkeypatch.chdir(work / "sub")
+    runs = work.resolve() / "sub/ai-raider_runs"
+    if layout == "linked":
+        (tmp_path / "disk").mkdir()
+        runs.symlink_to(tmp_path / "disk")
+    pin_runs_dir()
+    assert record_run("real") == []
+    write_text(run_dir_for("real") / "run.json", "{}")
+    assert check_runs_dir("real") == []
+    assert run_problem(run_dir_for("real")) is None
+
+    # What the agents did in the tests of the review.
+    if layout == "linked":
+        runs.unlink()
+        real = tmp_path / "disk"
+    else:
+        (work / "sub").rename(work / "old")
+        (work / "sub").mkdir()
+        real = work / "old/ai-raider_runs"
+    _forge(runs)
+    [message] = check_runs_dir("real")
+    assert f"{runs} was replaced" in message
+    if sys.platform in ("darwin", "linux"):
+        assert str(real.resolve() / "real") in message
+
+    # The next command of the user.
+    unpin_runs_dir()
+    monkeypatch.chdir(work / "sub")
+    monkeypatch.setattr(sys, "argv", ["ai-raider", "-n", "--resume", "newest"])
+    with pytest.raises(SystemExit) as stopped:
+        parse_arguments()
+    assert stopped.value.code == 1
+    assert "Its content can be forged" in capsys.readouterr().err
+    run_findings(["list"])
+    assert "Its content can be forged" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        parse_retest_arguments(["newest", "-n"])
+    assert "may be forged" in capsys.readouterr().err
+
+    # A new scan does not make the forged runs trusted.
+    pin_runs_dir()
+    [message] = record_run("another")
+    assert "cannot be resumed" in message
+    assert run_problem(run_dir_for("another")) is None
+    assert run_problem(run_dir_for("newest")) is not None
+
+
+def test_honest_runs_directories_stay_usable(work: Path) -> None:
+    runs = work.resolve() / "ai-raider_runs"
+    _forge(runs)
+    # Nothing is known about runs of earlier versions, or of another machine.
+    assert run_problem(run_dir_for("newest")) is None
+    pin_runs_dir()
+    assert record_run("second") == []
+    assert run_problem(run_dir_for("newest")) is None
+    # An external disk has another device number after a restart, a copy other inodes.
+    unpin_runs_dir()
+    runs.rename(work / "moved")
+    shutil.copytree(work / "moved", runs)
+    assert run_problem(run_dir_for("newest")) is None
+    # Deleted, and made again by the next scan.
+    shutil.rmtree(runs)
+    pin_runs_dir()
+    assert record_run("third") == []
+
+
+def test_live_mode_needs_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(_name: str) -> list[str]:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr("airaider.core.runs_registry.record_run", fail)
+    scan_setup._record_runs_dir(argparse.Namespace(run_name="r", live_checkout=False))
+    with pytest.raises(ValueError, match="--live-checkout needs"):
+        scan_setup._record_runs_dir(argparse.Namespace(run_name="r", live_checkout=True))
+
+
+# --- MCP servers ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "expected"),
+    [
+        ("cmd", ["/c", "npx", "-y", "x"], True),
+        ("C:\\Windows\\System32\\cmd.exe", ["/d", "/C", "npx -y x"], True),
+        ("cmd", ["/c", '"C:\\node\\npx.cmd" -y x'], True),
+        ("/usr/bin/env", ["npx", "-y", "x"], True),
+        ("env", ["-u", "HOME", "A=1", "uvx", "x"], True),
+        ("env", ["-S", "npx -y x"], True),
+        ("sh", ["-c", "npx -y x"], True),
+        ("bash", ["-lc", "A=1 exec npx -y x"], True),
+        ("env", ["sh", "-c", "exec uvx x"], True),
+        ("powershell", ["-Command", "npx", "x"], True),
+        ("corepack", ["pnpm", "dlx", "x"], True),
+        ("poetry", ["run", "x"], True),
+        ("npx", ["x"], True),
+        ("env", ["python", "npx"], False),
+        ("sh", ["npx"], False),
+        ("sh", ["-c", "'"], False),
+        ("env", [], False),
+        ("python", ["-m", "server"], False),
+    ],
+)
+def test_launchers_are_found_behind_wrappers(command: str, args: list[str], expected: bool) -> None:
+    config = McpConnectionConfig(name="x", transport="stdio", command=command, args=args)
+    assert launch.is_launcher(config) is expected
+
+
+def test_other_servers_are_named_in_one_warning(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _servers(
+        tmp_path / "mcp.json",
+        monkeypatch,
+        one={"command": "python", "args": ["-m", "one"]},
+        two={"command": "node", "args": ["two.js"]},
+        three={"command": "sh", "args": ["-c", "npx ./three"]},
+    )
+    messages = guard_live_checkout(_args(work))[1:]
+    assert "MCP server(s) one, two start on this machine" in messages[0]
+    assert "three start in an empty directory" in messages[1]
+    assert "relative path inside its command line" in messages[2]
+    assert _started("sh", "-c", "npx ./three").cwd is not None
+    assert _started("python").cwd is None

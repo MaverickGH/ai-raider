@@ -12,7 +12,8 @@ weakness is, and hashes those:
 - ``general`` - CWE, host and title, for findings that name no location at all.
 
 Two findings are the :data:`SAME` only on that evidence, and only when it is specific:
-a line number without the code, a part of a snippet, or a broad CWE on a route is not.
+a line number without the code, a part of a snippet, a short snippet far from its old
+line, a broad CWE on a route or an access control CWE without the method is not.
 Anything close but not certain is :data:`POSSIBLE` and is always shown to a person, never
 merged: a wrong merge would hide a live vulnerability behind an old triage decision.
 
@@ -79,6 +80,10 @@ _BROAD_CWES = frozenset(
     {16, 20, 74, 119, 200, 201, 209, 264, 269, 284, 285, 287, 310, 345, 400}
     | {610, 664, 668, 669, 682, 691, 693, 697, 703, 707, 710}
 )
+# So few lines are often boilerplate that a file repeats in many functions. They count only
+# near the old line, which leaves room for an import or a few lines added above.
+_SHORT_SNIPPET = 3
+_NEAR_LINES = 20
 # For these a missing parameter name means we do not know which input is affected.
 _PARAMETER_FAMILIES = frozenset({"sqli", "xss", "path", "exec", "ssrf", "redirect"})
 
@@ -89,17 +94,21 @@ _LONG_HEX_RE = re.compile(r"[0-9a-f]{16,}", re.IGNORECASE)
 _PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}|<[^<>]*>|\[[^\[\]]*\]|:[A-Za-z_]\w*|\$\{?\w+\}?")
 _ENDPOINT_SPLIT_RE = re.compile(r"\s*[,;\n]\s*|\s+(?:and|и)\s+")
 
+# Every repeat below has a limit, because these run over long text from a target.
 _NAME = r"([A-Za-z_][\w.\-]{0,63})"
 _KIND = r"(?:parameters?|params?|fields?|headers?|cookies?|arguments?)"
-_KIND_RU = r"(?:параметр|пол[еяю]|заголов|аргумент)[а-яё]*"
+_KIND_RU = r"(?:параметр|пол[еяю]|заголов|аргумент)[а-яё]{0,10}"
 _PARAMETER_RES = (
-    re.compile(rf"[`'\"«]{_NAME}[`'\"»]\s+(?:\w+\s+)?{_KIND}\b", re.IGNORECASE),
-    re.compile(rf"(?:\b{_KIND}|{_KIND_RU})\s*:?\s*[`'\"«]{_NAME}[`'\"»]", re.IGNORECASE),
+    re.compile(rf"[`'\"«]{_NAME}[`'\"»]\s{{1,9}}(?:\w{{1,40}}\s{{1,9}})?{_KIND}\b", re.IGNORECASE),
     re.compile(
-        rf"\b{_NAME}\s+(?:(?:query|body|path|form|json|url|post|get|request)\s+)?{_KIND}\b",
+        rf"(?:\b{_KIND}|{_KIND_RU})\s{{0,9}}:?\s{{0,9}}[`'\"«]{_NAME}[`'\"»]", re.IGNORECASE
+    ),
+    re.compile(
+        rf"\b{_NAME}\s{{1,9}}"
+        rf"(?:(?:query|body|path|form|json|url|post|get|request)\s{{1,9}})?{_KIND}\b",
         re.IGNORECASE,
     ),
-    re.compile(rf"{_KIND_RU}\s+{_NAME}\b", re.IGNORECASE),
+    re.compile(rf"{_KIND_RU}\s{{1,9}}{_NAME}\b", re.IGNORECASE),
 )
 _NOT_PARAMETERS = frozenset(
     {
@@ -496,12 +505,21 @@ def _related(a: Identity, b: Identity) -> bool:
 def _is_strong(a: Identity, b: Identity) -> bool:
     """Whether equal fingerprints are enough to call two findings the same.
 
-    A file and a line number describe a place, not the code in it, and one line such as
-    ``cursor.execute(query)`` can stand in several functions of a file.
+    A file and a line number describe a place, not the code in it, and a few lines such as
+    ``cursor.execute(query)`` can stand in several functions of a file. On one route,
+    reading and deleting the order of someone else are two access control findings, which
+    only the method tells apart.
     """
+    if a.kind == "route":
+        return bool(a.method) or _family(a.weakness) != "access"
     if a.kind != "code":
         return True
-    return bool(a.weakness and a.code) and (len(a.code) > 1 or a.line == b.line)
+    if not (a.weakness and a.code):
+        return False
+    moved = abs(a.line - b.line)
+    if len(a.code) == 1:
+        return moved == 0
+    return len(a.code) > _SHORT_SNIPPET or moved <= _NEAR_LINES
 
 
 def _possible(a: Identity, b: Identity) -> bool:  # noqa: PLR0911

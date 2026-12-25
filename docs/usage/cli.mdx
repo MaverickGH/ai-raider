@@ -17,7 +17,7 @@ ai-raider (--target <target> | --target-list <path>) [options]
   When the target is an API spec, AiRaider copies it into the agent's workspace and authorizes the base URLs it declares (including those resolved from a Postman environment) as in-scope hosts - so the agent reads the contract and tests the full declared surface instead of discovering endpoints by crawling. Pair the spec with the deployed base URL (e.g. `--target ./openapi.yaml --target https://api.example.com`) so the agent has a reachable host to attack.
 
   <Note>
-    A local directory is mounted into the sandbox live and **writable**, so the agent edits your real files (`.git` excepted). Commit or stash first, or use `--protect-checkout`. A scan of a pull request always works in a copy. The runs directory (`ai-raider_runs`) appears empty and read-only in the sandbox.
+    The agents work in a [disposable copy](#the-disposable-copy) of a local directory, so your files stay unchanged. Before, they worked in the directory itself; `--live-checkout` brings that back.
   </Note>
 
   <Note>
@@ -107,11 +107,20 @@ ai-raider (--target <target> | --target-list <path>) [options]
 </ParamField>
 
 <ParamField path="--protect-checkout" type="boolean">
-  Let the agents work in a disposable copy of local directories, so your files stay unchanged.
-  Their edits are saved as `workspace-changes.patch` in the run directory, and the copy is deleted
-  after the scan. Always on when the scan tests a pull request. See
-  [What else a pull request can influence](/usage/findings-lifecycle#what-else-a-pull-request-can-influence)
-  and [After a scan of a live checkout](#after-a-scan-of-a-live-checkout).
+  Let the agents work in a [disposable copy](#the-disposable-copy) of local directories. This is the
+  default now. The option still works and overrides `AIRAIDER_LIVE_CHECKOUT`.
+</ParamField>
+
+<ParamField path="--live-checkout" type="boolean">
+  Mount local directories themselves, writable, as older versions did. The agents, and any code of the
+  target that they run, can then change or delete your files. Refused in a scan of a pull request, and
+  not carried over by `--resume`. Read [After a scan of a live checkout](#after-a-scan-of-a-live-checkout)
+  first. `AIRAIDER_LIVE_CHECKOUT=true` makes it the default for your own scans.
+</ParamField>
+
+<ParamField path="--copy-exclude" type="string">
+  Leave matching files and directories out of the disposable copy. They are then not tested. Matches a
+  name (`node_modules`, `*.iso`), or with a slash a path below the target (`data/raw`). Repeatable.
 </ParamField>
 
 <ParamField path="--dangerously-trust-config-from-change" type="boolean">
@@ -259,6 +268,9 @@ The run exits `1` (or `2` when it already has findings that fail the build), and
 ai-raider -n --resume <run-name> --max-budget 40 --budget-policy pause
 ```
 
+A resume also needs `--workspace-file` again if the run had one; an interactive resume asks instead. A
+record can be forged, and these files come from your machine.
+
 A resume does not restore `--max-budget`, so pass it again. The spend of the earlier run counts toward the limit.
 
 In the TUI the agents stay parked. Send a message to continue; after a budget pause this raises the limit by the original amount.
@@ -308,9 +320,41 @@ ones. A retest that paused or stopped early cannot prove a fix, so its unverifie
 inconclusive and it exits `3`; resume it to get the remaining verdicts. An invalid command line also
 exits `2`, before any run directory exists.
 
+## The disposable copy
+
+Every scan of a local directory works in a copy, which is deleted after the scan.
+
+**What is in it.** The directory as it is when the scan starts: uncommitted, untracked and ignored
+files too, such as `node_modules` or `.env`, because the tests of a project often need them. These are
+not in it:
+
+- `ai-raider_runs`, sockets, pipes and devices, and what `--copy-exclude` names
+- files you may not read; the scan lists them
+- most of `.git`: hooks, logs, backup files, and all settings except those Git needs to read the
+  repository
+
+In a worktree or submodule, `.git` is a file that points to a repository outside of the target. The
+agents see the files, but no Git history. That was also the case without a copy.
+
+**What the agents changed.** If they edited files, the scan ends with the path of a patch,
+`workspace-changes.patch` in the run directory. Read it before you apply it. Without edits there is no
+patch. New files that `.gitignore` excludes are left out of it.
+
+**Where it is.** On the disk of the target if possible, since APFS, Btrfs and XFS can clone files. A clone
+takes almost no space. On an external SSD with APFS, 1 GB in 30,700 files took 13 seconds and 13 MB; a
+full copy took 170 seconds. On other disks, such as ext4, the copy needs as much space as the target.
+AI-Raider checks that first, and stops when it does not fit. Then use `--copy-exclude`, or
+`--live-checkout`.
+
+**Resume and retest** start from a fresh copy of the directory as it is then. Edits from the earlier part
+are only in its patch. If a scan was killed, the next one deletes its copy, and those edits are lost.
+
+Docker must be able to reach the copy. If it runs in another file system than AI-Raider, the scan stops
+with a message instead of testing an empty directory.
+
 ## After a scan of a live checkout
 
-Without `--protect-checkout` the agents, and any code of the target that they run, can write to the
+With `--live-checkout` the agents, and any code of the target that they run, can write to the
 directory you scan. AI-Raider itself does not run programs named by Git settings or hooks it finds
 there, and does not let Git fetch from there. `.git`, `.agents`, `.codex` and `.ai-raider` at the
 top of the target are read-only in the sandbox when they exist.
@@ -325,9 +369,16 @@ What you do in that directory later is not protected:
 - **The next scan.** An MCP configuration, `--config`, instruction file or skill inside the target may
   have been edited. AI-Raider names these files when a scan starts. Keep them outside of the target.
 
-AI-Raider warns when one of the four top-level names appeared during the scan. Compare the directory
-with a clean clone before you use it, or avoid the question with `--protect-checkout`: the agents then
-work in a copy, and you get their edits as a patch to read before you apply it.
+After the scan, AI-Raider puts back a changed `.git`, `.agents`, `.codex` or `.ai-raider` that is a file,
+and warns when one of these names appeared. A worktree or submodule on a disk that ignores case, as on
+most Macs, cannot be scanned live: the agents could reach its `.git` file under another spelling.
+
+The agents can also put a forged `ai-raider_runs` in place of yours if it is a link, or lies below the top
+of the target. So each scan notes its runs directory in `~/.ai-raider/runs-dirs.json`. When that does not
+match, `--resume` and `retest` refuse the run, and `findings`, `view`, `compare` and `report` warn.
+
+Compare the directory with a clean clone before you use it, or leave out `--live-checkout`: you then get
+the edits as a patch to read before you apply it.
 
 A scan does not fetch missing objects. In a partial clone (`git clone --filter=...`) the diff scope
 lists renamed files as deleted and added; if it cannot be computed at all, the error says how to

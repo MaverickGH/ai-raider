@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import latest_run_dir
 from airaider.core.run_files import read_text
+from airaider.core.runs_registry import warn_about_run
 from airaider.interface.retest_cli import resolve_run
 from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.report.fingerprint import FINGERPRINT_RE, SAME, compare_identities, identify_all
@@ -87,6 +88,7 @@ def _run_dir(name: str | None) -> Path:
     latest = latest_run_dir()
     if latest is None:
         raise RunFilesError("No runs found under ./ai-raider_runs")
+    warn_about_run(latest)
     return latest
 
 
@@ -138,7 +140,9 @@ def _state_text(finding: dict[str, Any]) -> str:
 
 def _list(args: argparse.Namespace) -> int:
     run = load_run(_run_dir(args.run))
-    findings = annotate(run.findings, find_triage(args.triage_file), run=run.name)
+    findings = annotate(
+        run.findings, find_triage(args.triage_file), run=run.name, started=run.started
+    )
     if args.state:
         findings = [
             f for f in findings if (f.get("triage") or {}).get("state", "open") == args.state
@@ -240,13 +244,15 @@ def _triage(args: argparse.Namespace) -> int:
             title=str(finding.get("title") or "")[:300].strip(),
             severity=str(finding.get("severity") or "")[:20].strip(),
             run=f"{run.name}/{finding['id']}",
+            run_started=run.started,
         )
         store.put(entry)
         _out(f"{finding['id']} is now {args.state}: {entry.fingerprint}")
         if compare_identities(entry.identity, entry.identity) != SAME:
             _out(
-                "  This finding records a line number but no code or no weakness, so the "
-                "decision applies to this run only. Later runs show it as a possible match."
+                "  This finding lacks code, a weakness, or the method of an access control "
+                "problem, so the decision applies to this run only. Later runs show it as a "
+                "possible match."
             )
     store.save()
     load_triage(path)
@@ -260,7 +266,7 @@ def _refresh_artifacts(run: RunFiles, store: TriageStore) -> None:
     if run.record.get("status") == "running":
         _out("The run has not finished, so its reports were not updated.")
         return
-    findings = annotate(run.findings, store, run=run.name)
+    findings = annotate(run.findings, store, run=run.name, started=run.started)
     set_report_lang(str(run.record.get("report_lang") or "en"))
     try:
         write_vulnerabilities(run.path, findings, set())

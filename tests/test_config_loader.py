@@ -446,3 +446,23 @@ def test_persist_current_sets_0600_mode(tmp_path: Path, monkeypatch: pytest.Monk
     loader.persist_current()
 
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_live_checkout_is_not_saved_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One scan with it must not make every later scan write to the user's files."""
+    target = tmp_path / "config.json"
+    target.write_text("{}", encoding="utf-8")
+    loader.apply_config_override(target)
+    monkeypatch.setenv("AIRAIDER_LIVE_CHECKOUT", "true")
+    assert loader.load_settings().runtime.live_checkout is True
+    loader.persist_current()
+    assert "AIRAIDER_LIVE_CHECKOUT" not in target.read_text(encoding="utf-8")
+
+    monkeypatch.delenv("AIRAIDER_LIVE_CHECKOUT")
+    target.write_text('{"env": {"AIRAIDER_LIVE_CHECKOUT": "true"}}', encoding="utf-8")
+    loader.apply_config_override(target)
+    loader.persist_current()
+    assert loader.load_settings().runtime.live_checkout is True
+    assert "AIRAIDER_LIVE_CHECKOUT" in target.read_text(encoding="utf-8")

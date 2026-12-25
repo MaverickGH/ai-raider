@@ -13,7 +13,7 @@ ai-raider -n --auth-profile auth.yaml --target https://staging.example.com
 `auth-check` tries every identity without a scan, a sandbox or an LLM. It is not `ai-raider auth`, which signs in to a model provider.
 
 <Warning>
-Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test. In a [scan of a pull request](/usage/findings-lifecycle#what-else-a-pull-request-can-influence), `ai-raider` and `auth-check` refuse a profile or a secret file that lies inside the change, and every `otp_command` and `magic_link_command`: nobody can tell from outside which files a command will run. In other scans, keep the profile and its scripts outside a target that is scanned without `--protect-checkout`: the agents can change files there, and a changed script runs on your machine at the next login. The scan warns about this.
+Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test. In a [scan of a pull request](/usage/findings-lifecycle#what-else-a-pull-request-can-influence), `ai-raider` and `auth-check` refuse a profile or a secret file that lies inside the change, and every `otp_command` and `magic_link_command`: nobody can tell from outside which files a command will run. In other scans, keep the profile and its scripts outside a target that is scanned with `--live-checkout`: the agents can change files there, and a changed script runs on your machine at the next login. The scan warns about this.
 </Warning>
 
 ## The profile
@@ -136,7 +136,7 @@ Credentials in URLs that are not from the profile are masked by their form: user
 What it does not hide:
 
 - **Sessions are in the sandbox.** An agent can read the files and run any command with them. Masking works on known values, so a value that is reversed, hashed, encrypted, or split over two lines or two commands passes. So does a new cookie or token the application gives to a request made inside the sandbox. In these cases the session can reach the LLM provider.
-- **Your files are not masked.** Without `--protect-checkout`, agents write directly into a local target directory, so a session they save there stays there. With a copy, the patch is masked, and binary files that hold a known secret are left out of it. A compressed file is not recognized.
+- **Your files are not masked.** With `--live-checkout`, agents write directly into a local target directory, so a session they save there stays there. In the disposable copy, which is the default, the patch is masked, and binary files that hold a known secret are left out of it. A compressed file is not recognized.
 - **Screenshots are not masked.** A page that shows a token shows it to the model.
 - **Personal data in responses** of the application (names, emails, orders) goes to the model as in any scan. User names from the profile are not treated as secrets, except for one given as a reference (`env:`), unless it is a plain word such as `admin`.
 - **`browser` logins** type the password inside the sandbox. It passes through a private file, deleted on every path, and the command line of the browser tool for a moment, and it stays in the sandbox proxy history until the sandbox is removed. The page can read it, as with any login. Use `form` or `json` when the site allows it.

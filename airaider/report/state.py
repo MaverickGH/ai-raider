@@ -43,13 +43,14 @@ from airaider.report.lifecycle import (
     active_triage,
     active_triage_source,
     annotate,
+    is_suppressed,
     proves_absence,
 )
 from airaider.report.markdown import write_markdown_report
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
-from airaider.report.severity import peak_severity
+from airaider.report.severity import peak_severity, reduction, serious_reductions
 from airaider.report.signoff import CHANGED, SIGNED
 from airaider.report.unfinished import STATUS_REASONS, is_finished
 from airaider.report.writer import (
@@ -79,6 +80,10 @@ _USAGE_SAVE_COST_MULTIPLE = 20.0
 _global_report_state: Optional["ReportState"] = None
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+class ReductionRefusedError(PermissionError):
+    """The caller may not take a report that was high or critical below that."""
 
 
 class ReportRollbackError(RuntimeError):
@@ -516,6 +521,7 @@ class ReportState:
         update_reason: str | None = None,
         updated_by_agent_id: str | None = None,
         updated_by_agent_name: str | None = None,
+        may_reduce: bool = True,
     ) -> dict[str, Any] | None:
         """Apply a revision to an existing report, keeping its id.
 
@@ -524,7 +530,9 @@ class ReportState:
         state a new rating beside the superseded reasoning for the old one.
 
         Returns the revised report, or ``None`` when the id is unknown or when
-        nothing in ``fields`` changes it.
+        nothing in ``fields`` changes it. A revision after which a report that was
+        ever high or critical no longer counts as such is listed in the run record.
+        Without *may_reduce* it raises :class:`ReductionRefusedError` instead.
         """
         report = next((r for r in self.vulnerability_reports if r.get("id") == report_id), None)
         if report is None:
@@ -588,10 +596,33 @@ class ReportState:
         revised["updated_at"] = entry["timestamp"]
         revised = redact_data(revised)
 
+        change = reduction(report, revised, triaged=self._newly_triaged(report, revised))
+        if change and not may_reduce:
+            raise ReductionRefusedError(report_id)
+
         # Persistence must accept the revision before local state changes. A
         # failed callback leaves the old evidence intact and the update retryable.
         if self.vulnerability_updated_callback:
             self.vulnerability_updated_callback(revised)
+        if change:
+            self.run_record["reduced_vulnerability_reports"] = [
+                *serious_reductions(self.run_record),
+                writable(
+                    {
+                        "id": report_id,
+                        "title": report.get("title"),
+                        "change": change,
+                        "previous_severity": report.get("severity"),
+                        "severity": revised.get("severity"),
+                        "peak_severity": peak_severity(report),
+                        "reduced_at": entry["timestamp"],
+                        "reason": entry.get("reason"),
+                        "filed_by_agent_id": report.get("agent_id"),
+                        "agent_id": updated_by_agent_id,
+                        "agent_name": updated_by_agent_name,
+                    }
+                ),
+            ]
         report.clear()
         report.update(revised)
 
@@ -607,6 +638,18 @@ class ReportState:
 
         self.save_run_data()
         return report
+
+    def _newly_triaged(self, report: dict[str, Any], revised: dict[str, Any]) -> bool:
+        """Whether a triage decision hides *revised* but not *report*."""
+        store = active_triage()
+        if store is None:
+            return False
+        index = self.vulnerability_reports.index(report)
+        after = list(self.vulnerability_reports)
+        after[index] = revised
+        return is_suppressed(annotate(after, store)[index]) and not is_suppressed(
+            annotate(self.vulnerability_reports, store)[index]
+        )
 
     def delete_vulnerability_report(
         self,

@@ -275,6 +275,7 @@ def prepare_run(args: argparse.Namespace) -> None:
         _pin_triage(args)
         _protect_checkout(args)
         _guard_live_checkout(args)
+        _record_runs_dir(args)
         return
 
     for target_info in args.targets_info:
@@ -305,6 +306,7 @@ def prepare_run(args: argparse.Namespace) -> None:
     attach_workspace_mount(args)
     _protect_checkout(args)
     _guard_live_checkout(args)
+    _record_runs_dir(args)
     _persist_run_record(args)
 
 
@@ -337,12 +339,23 @@ def _pin_triage(args: argparse.Namespace) -> None:
 
 
 def _protect_checkout(args: argparse.Namespace) -> None:
-    """Keep the agents away from the checkout when they test a proposed change."""
-    from airaider.interface.change_trust import is_change_scan
+    """Keep the agents away from the user's directories, unless the user wants them there."""
     from airaider.interface.checkout_copy import protect_checkout
 
-    if getattr(args, "protect_checkout", False) or is_change_scan(args):
+    args.live_checkout = _wants_live_checkout(args)
+    if not args.live_checkout:
         _tell(args, protect_checkout(args))
+
+
+def _wants_live_checkout(args: argparse.Namespace) -> bool:
+    from airaider.interface.change_trust import is_change_scan, refuse_live_checkout
+
+    if is_change_scan(args):
+        refuse_live_checkout(args)
+        return False
+    if getattr(args, "protect_checkout", False):
+        return False
+    return bool(getattr(args, "live_checkout", False) or load_settings().runtime.live_checkout)
 
 
 def _guard_live_checkout(args: argparse.Namespace) -> None:
@@ -352,10 +365,27 @@ def _guard_live_checkout(args: argparse.Namespace) -> None:
     _tell(args, guard_live_checkout(args))
 
 
+def _record_runs_dir(args: argparse.Namespace) -> None:
+    """Note this run outside of the checkout, so that a later command can notice a forged one."""
+    from airaider.core.runs_registry import record_run, registry_path
+
+    try:
+        _tell(args, record_run(args.run_name))
+    except OSError as exc:
+        if args.live_checkout:
+            raise ValueError(
+                f"--live-checkout needs {registry_path()}, to notice forged runs later: {exc}"
+            ) from exc
+        logger.warning("the runs directory is not recorded: %s", exc)
+
+
 def _tell(args: argparse.Namespace, messages: list[str]) -> None:
     for message in messages:
         logger.info("%s", message)
-        if args.non_interactive:
+        if not args.non_interactive:
+            # The terminal interface shows them once the run is prepared.
+            args.notices = [*(getattr(args, "notices", None) or []), message]
+        else:
             Console().print(message, markup=False, highlight=False, soft_wrap=True)
 
 
@@ -420,8 +450,9 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         # Persisted so --resume can remount the workspace: it is not a target,
         # so it cannot be rebuilt from targets_info.
         "workspace_mount": getattr(args, "workspace_mount", None),
-        # Persisted so --resume keeps the agents in a copy as well.
-        "protect_checkout": bool(getattr(args, "protect_checkout", False)),
+        # Not read by --resume, which must be given --live-checkout again.
+        "live_checkout": bool(getattr(args, "live_checkout", False)),
+        "copy_exclude": getattr(args, "copy_exclude", None) or [],
         "diff_scope": getattr(args, "diff_scope", {"active": False}),
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,

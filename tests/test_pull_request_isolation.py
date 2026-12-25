@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -371,6 +372,14 @@ def test_a_committed_run_cannot_be_resumed(
     parse_targets(monkeypatch, "-t", "svc")
 
 
+def test_runs_kept_outside_of_the_checkout_cannot_be_checked(work: Path, tmp_path: Path) -> None:
+    (tmp_path / "disk").mkdir()
+    (work / "ai-raider_runs").symlink_to(tmp_path / "disk")
+    args = argparse.Namespace(resume="r", target=[str(work)])
+    with pytest.raises(change_trust.ChangeTrustError, match="outside of the checkout"):
+        change_trust._check_committed_runs(args, {})
+
+
 # --- links that lead out of the checkout --------------------------------------------
 
 
@@ -527,16 +536,18 @@ def test_no_edits_leave_no_patch(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not list(run_dir_for(args.run_name).glob("*.patch"))
 
 
-def test_local_scans_keep_the_live_mount_unless_asked(
-    work: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_local_scans_get_a_copy_unless_asked(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     local_run(monkeypatch)
-    assert prepare(parse(monkeypatch, headless=False)) == work.resolve()
-    args = parse(monkeypatch, "--protect-checkout", headless=False)
-    first = prepare(args)
-    assert first != work.resolve()
+    assert prepare(parse(monkeypatch, "--live-checkout", headless=False)) == work.resolve()
+    for option in ((), ("--protect-checkout",)):
+        args = parse(monkeypatch, *option, headless=False)
+        first = prepare(args)
+        assert first != work.resolve()
 
-    # A resumed scan is protected again without repeating the option.
+    # A resumed scan is protected, also when the part before was not.
+    record = run_dir_for(args.run_name) / "run.json"
+    state = json.loads(record.read_text(encoding="utf-8")) | {"live_checkout": True}
+    record.write_text(json.dumps(state), encoding="utf-8")
     write(run_dir_for(args.run_name) / ".state" / "agents.json", "{}")
     monkeypatch.setattr(sys, "argv", ["ai-raider", "--resume", args.run_name])
     resumed = parse_arguments()
@@ -571,16 +582,25 @@ def test_the_copy_gets_a_new_git_configuration(work: Path, monkeypatch: pytest.M
         "remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*",
         "remote.https://TOKEN-F@github.com/a.fetch": "x",
         "remote.odd.url": "ext::sh -c TOKEN-G",
+        "remote.scp.url": "TOKEN-Q:x-oauth@github.com/o/r.git",
+        "remote.scp.fetch": "TOKEN-R",
+        "remote.fork.url": "git@github.com:o/fork.git",
         "remote.mirror.url": "ssh://git:TOKEN-H@github.com/o/r.git",
         "credential.helper": "store --file .git/credentials",
         "alias.x": "!echo TOKEN-I",
         "include.path": str(included),
         "made.up": "TOKEN-J",
+        "branch.main.remote": "https://ci:TOKEN-N@github.com/o/r.git",
+        "branch.next.remote": "origin",
+        "branch.local.remote": ".",
+        "branch.old.remote": "TOKEN-O",
         "branch.main.merge": 'refs/heads/we"ird\\name',
     }
     write(work / ".git/credentials", "https://u:TOKEN-K@github.com\n")
     write(work / ".git/FETCH_HEAD", "x branch of https://u:TOKEN-L@github.com/o/r\n")
     write(work / ".git/logs/HEAD", "clone: from https://u:TOKEN-M@github.com/o/r\n")
+    for name in ("config.bak", "hooks/pre-push", "info/notes", "lfs/x", "modules/x.bak"):
+        write(work / ".git" / name, "TOKEN-P\n")
     inner = work / "vendor/lib"
     inner.mkdir(parents=True)
     git(inner, "init", "-q")
@@ -601,7 +621,11 @@ def test_the_copy_gets_a_new_git_configuration(work: Path, monkeypatch: pytest.M
         names = {line.partition("=")[0] for line in kept.splitlines()}
         assert not {name for name in names if name.startswith(("url", "http", "cred", "inc"))}
         assert "remote.origin.url=https://github.com/o/r.git" in kept
+        assert "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*" in kept
+        assert "remote.fork.url=git@github.com:o/fork.git" in kept
         assert 'branch.main.merge=refs/heads/we"ird\\name' in kept
+        assert "branch.next.remote=origin\nbranch.local.remote=." in kept
+        assert kept.count("branch.") == 3
     assert git(copy, "rev-parse", "config") == git(work, "rev-parse", "config")
     assert git(copy, "status", "--porcelain", "--", "app.py", "build.sh") == ""
     finish_checkout_copies()
@@ -625,10 +649,63 @@ def test_a_configuration_that_cannot_be_cleaned_stops_the_scan(
     assert checkout_copy._active == []
 
 
+def test_git_works_in_the_copy(work: Path, tmp_path: Path) -> None:
+    """With submodules, worktrees and a bare repository that belongs to the project."""
+    git(tmp_path, "init", "-q", "-b", "main", "lib")
+    write(tmp_path / "lib/l.py", "1\n")
+    commit(tmp_path / "lib")
+    local = ("-c", "protocol.file.allow=always")
+    git(work, *local, "submodule", "--quiet", "add", str(tmp_path / "lib"), "libs/a")
+    commit(work)
+    git(work, "worktree", "add", "-q", "-b", "side", str(work / "side"))
+    git(work, "clone", "-q", "--bare", str(tmp_path / "lib"), str(work / "tests/fixture.git"))
+    git(work, "pack-refs", "--all")
+    write(work / "tests/fixture.git/hooks/update", "tested by the project\n")
+    tree = tmp_path / "copy"
+    shutil.copytree(work, tree, symlinks=True)
+    places = (".", "libs/a", "tests/fixture.git")
+    logs = [git(work / place, "log", "--all", "--format=%H") for place in places]
+
+    assert checkout_copy._clean_repositories(tree) == []
+    assert [git(tree / place, "log", "--all", "--format=%H") for place in places] == logs
+    assert git(tree, "status", "--porcelain") == git(work, "status", "--porcelain")
+    assert git(tree, "submodule", "status").split()[0] == git(tree / "libs/a", "rev-parse", "HEAD")
+    assert (tree / ".git/worktrees/side/HEAD").is_file()
+    assert (tree / "tests/fixture.git/hooks/update").is_file()
+    assert not list((tree / ".git").rglob("hooks"))
+    assert not list((tree / ".git").rglob("logs"))
+
+
+@pytest.mark.parametrize("damage", ["syntax", "link"])
+def test_a_damaged_repository_in_the_project_is_left_out(
+    work: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    for name in ("tests/fixture.git", "tests/other/.git"):
+        write(work / name / "HEAD", "ref: refs/heads/main\n")
+        (work / name / "objects").mkdir()
+        (work / name / "refs").mkdir()
+        if damage == "syntax":
+            write(work / name / "config", "[core\n url = TOKEN\n")
+        else:
+            (work / name / "config").symlink_to("/etc/hosts")
+    args = parse(monkeypatch)
+    scan_setup._pin_triage(args)
+    args.run_name, args.local_sources = "r", scan_setup.collect_local_sources(args.targets_info)
+    warning = checkout_copy.protect_checkout(args)[-1]
+    assert "WARNING" in warning
+    [copy] = checkout_copy._active
+    for name in ("tests/fixture.git/config", "tests/other/.git/config"):
+        assert name in warning
+        assert not os.path.lexists(copy.tree / name)
+        assert os.path.lexists(work / name)
+    assert finish_checkout_copies() == []
+
+
 def test_a_copy_that_fails_stops_the_scan(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     args = parse(monkeypatch)
     write(work / "scratch/x", "1\n")
     monkeypatch.setattr("tempfile.tempdir", str(work / "scratch"))
+    monkeypatch.setattr("airaider.interface.copy_place._candidates", lambda _: [work / "scratch"])
     with pytest.raises(ValueError, match="TMPDIR"):
         prepare(args)
     assert [path.name for path in (work / "scratch").iterdir()] == ["x"]

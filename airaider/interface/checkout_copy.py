@@ -1,9 +1,9 @@
 """Give the sandbox a disposable copy of the checkout.
 
 The sandbox mounts the scanned directory writable. An agent that was talked into it by text
-in the code could then change files that a later CI step runs. In a scan of a proposed
-change, or with ``--protect-checkout``, the agents therefore work in a copy that is deleted
-after the scan. What they changed in it is kept as a patch in the run directory.
+in the code could then change files that the user or a later CI step runs. The agents
+therefore work in a copy that is deleted after the scan, unless the user asks for
+``--live-checkout``. What they changed in it is kept as a patch in the run directory.
 
 The copy is made on the host before the sandbox starts and is read again after the sandbox
 is gone. Its content is untrusted by then: links in it are never followed.
@@ -21,7 +21,9 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
@@ -29,12 +31,14 @@ from urllib.parse import urlsplit, urlunsplit
 from airaider.authn.redaction import redact, redact_bytes
 from airaider.core.paths import run_dir_for, runs_base_dir
 from airaider.core.run_files import write_bytes
+from airaider.interface.copy_place import Place, make_place, remove_leftovers
 from airaider.utils.git_command import run_git
+from airaider.utils.tree_copy import copy_tree
 
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
 
 logger = logging.getLogger(__name__)
@@ -68,7 +72,13 @@ _ALLOWED = {
     "branch": frozenset({"remote", "merge"}),
     "submodule": frozenset({"url", "active"}),
 }
+# What git needs to read a repository. Hooks, backups, logs and files of other tools can
+# hold credentials, and the agents do not need them.
+_GIT_DIRECTORIES = frozenset({"objects", "refs", "reftable", "info", "modules", "worktrees"})
+_GIT_FILES = _CONFIGS | {"HEAD", "index", "packed-refs", "shallow", "commondir", "gitdir"}
+_GIT_INFO = frozenset({"exclude", "attributes", "sparse-checkout", "grafts"})
 _NAMED_SECTIONS = frozenset({"remote", "branch", "submodule"})
+_REF = re.compile(r"[+^]?(?:refs/|HEAD\b)")
 _PLAIN_VALUE = re.compile(r"[\w./-]{0,100}")
 
 
@@ -77,11 +87,20 @@ class CheckoutCopy:
     """One scanned directory and the copy that the sandbox gets instead."""
 
     original: Path
-    root: Path
+    place: Place
     label: str
     run_name: str
     # Path in the copy -> what changes when the file is written, and whether it is a file.
     before: dict[str, tuple[int, int, int, bool]] = field(default_factory=dict)
+    # Git configurations that could not be rebuilt and were left out.
+    left_out: list[str] = field(default_factory=list)
+    # Files the user may not read, and how many entries each --copy-exclude left out.
+    unreadable: list[str] = field(default_factory=list)
+    excluded: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def root(self) -> Path:
+        return self.place.root
 
     @property
     def tree(self) -> Path:
@@ -96,37 +115,87 @@ _active: list[CheckoutCopy] = []
 
 def protect_checkout(args: argparse.Namespace) -> list[str]:
     """Point local sources at disposable copies; raises ``ValueError`` when one fails."""
-    messages = []
+    messages = remove_leftovers(_delete)
     sources: list[dict[str, Any]] = []
-    for source in getattr(args, "local_sources", None) or []:
+    present = getattr(args, "local_sources", None) or []
+    reachable = [Path(str(source["source_path"])).expanduser().resolve() for source in present]
+    patterns = [
+        pattern
+        for item in getattr(args, "copy_exclude", None) or []
+        if (pattern := item.strip("/"))
+    ]
+    made: list[CheckoutCopy] = []
+    for source in present:
         # Clones and staged specs are temporary already; only the operator's own
         # directories ask for protected metadata.
         if not source.get("protect_metadata") or source.get("original_path"):
             sources.append(source)
             continue
         original = Path(str(source["source_path"])).expanduser().resolve()
-        copy = _make_copy(original, str(source.get("workspace_subdir") or ""), args.run_name)
+        label = str(source.get("workspace_subdir") or "")
+        try:
+            copy = _make_copy(original, label, args.run_name, reachable, patterns)
+        except BaseException:
+            # The interactive interface may go on and try again.
+            for earlier in made:
+                _discard(earlier)
+            raise
+        made.append(copy)
         sources.append({**source, "source_path": str(copy.tree), "original_path": str(original)})
-        messages.append(
-            f"The agents work in a disposable copy of {original}; your files stay unchanged. "
-            f"Edits they make are saved as {PATCH_NAME}.patch in the run directory."
-        )
+        messages += _describe(copy)
     args.local_sources = sources
     return messages
 
 
-def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
-    root = Path(tempfile.mkdtemp(prefix="ai-raider-checkout-")).resolve()
-    copy = CheckoutCopy(original, root, label, run_name)
+def _describe(copy: CheckoutCopy) -> list[str]:
+    messages = [
+        f"The agents work in a disposable copy of {copy.original}; your files stay unchanged. It "
+        "holds the directory as it is now, with uncommitted, untracked and ignored files such as "
+        ".env. If the agents edit files, the edits are saved as a patch in the run directory."
+    ]
+    if copy.excluded:
+        counts = ", ".join(f"{pattern} ({count})" for pattern, count in copy.excluded.items())
+        messages.append(f"Left out of the copy and not tested, by --copy-exclude: {counts}")
+    if copy.left_out:
+        messages.append(
+            "WARNING: the copy lacks these git configurations, because they are damaged or "
+            f"links: {_listed(copy.left_out)}"
+        )
+    if copy.unreadable:
+        messages.append(
+            "WARNING: these are not in the copy and not tested, because you may not read them: "
+            f"{_listed(copy.unreadable)}"
+        )
+    return messages
+
+
+def _listed(names: list[str]) -> str:
+    more = len(names) - _MAX_LISTED
+    shown = ", ".join(json.dumps(name, ensure_ascii=False) for name in names[:_MAX_LISTED])
+    return shown + (f" and {more} more" if more > 0 else "")
+
+
+def _make_copy(
+    original: Path, label: str, run_name: str, reachable: list[Path], patterns: list[str]
+) -> CheckoutCopy:
+    excluded: Counter[str] = Counter()
+    skip = _Skip(patterns, excluded)
+    try:
+        place = make_place(original, reachable, skip)
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"no copy of {original} could be made for the scan: {exc}. Leave out large directories "
+            "with --copy-exclude PATTERN, or let the agents work in the directory itself with "
+            "--live-checkout (not in a scan of a proposed change)"
+        ) from exc
+    excluded.clear()
+    copy = CheckoutCopy(original, place, label, run_name, excluded=excluded)
     _active.append(copy)
     try:
-        if root.is_relative_to(original):
-            raise ValueError(  # noqa: TRY301
-                f"the temporary directory {root.parent} lies inside {original}; set TMPDIR to a "
-                "directory outside of it"
-            )
-        shutil.copytree(original, copy.tree, symlinks=True, ignore=_skipped)
-        _clean_repositories(copy.tree)
+        copy.unreadable += copy_tree(original, copy.tree, skip, clone=place.clones)
+        if copy.unreadable[:1] == ["."]:
+            raise ValueError("you may not read it")  # noqa: TRY301
+        copy.left_out += _clean_repositories(copy.tree)
         copy.before = dict(_inventory(copy.tree))
     except OSError as exc:
         _discard(copy)
@@ -140,20 +209,32 @@ def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
     return copy
 
 
-def _skipped(directory: str, names: list[str]) -> set[str]:
-    """Leave out the runs directory, and entries that are no file, directory or link."""
-    # By identity: it may be a link to a directory elsewhere in the checkout.
-    runs = {(info.st_dev, info.st_ino) for info in _runs_dir_entries()}
-    skipped = set()
-    for name in names:
-        with contextlib.suppress(OSError):
-            info = os.lstat(os.path.join(directory, name))  # noqa: PTH118
-            mode = info.st_mode
-            if (info.st_dev, info.st_ino) in runs:
-                skipped.add(name)
-            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
-                skipped.add(name)
-    return skipped
+class _Skip:
+    """Leave out the runs directory, what the user named, and sockets, pipes and devices."""
+
+    def __init__(self, patterns: Iterable[str], excluded: Counter[str]) -> None:
+        self.patterns, self.excluded = list(patterns), excluded
+        # By identity: it may be a link to a directory elsewhere in the checkout.
+        self.runs = {(info.st_dev, info.st_ino) for info in _runs_dir_entries()}
+
+    def __call__(self, entry: os.DirEntry[str], name: str) -> bool:
+        for pattern in self.patterns:
+            if fnmatchcase(name if "/" in pattern else entry.name, pattern):
+                self.excluded[pattern] += 1
+                return True
+        if name == ".git/lfs":
+            # Can be large, and is removed from the copy anyway.
+            return True
+        inode = entry.inode()
+        if any(inode == number for _, number in self.runs):
+            with contextlib.suppress(OSError):
+                info = os.lstat(entry.path)
+                return (info.st_dev, info.st_ino) in self.runs
+        return not (
+            entry.is_symlink()
+            or entry.is_dir(follow_symlinks=False)
+            or entry.is_file(follow_symlinks=False)
+        )
 
 
 def _runs_dir_entries() -> Iterator[os.stat_result]:
@@ -163,26 +244,44 @@ def _runs_dir_entries() -> Iterator[os.stat_result]:
         yield runs.stat()
 
 
-def _clean_repositories(tree: Path) -> None:
-    """Rewrite the configuration of every repository in the copy; raises ``ValueError``.
+def _clean_repositories(tree: Path) -> list[str]:
+    """Rewrite the configuration of every repository in the copy; returns those left out.
 
     CI checkouts keep access tokens in many places of it: headers, remote URLs, URL
     rewrites, proxies, included files. So nothing is removed from the configuration,
     but a new one is built from the few settings that git needs to read the repository.
+    Raises ``ValueError`` when that fails for the scanned repository itself. In others,
+    such as the test data of a project that works with git, it is left out instead.
     """
+    left_out: list[str] = []
     for directory, names, files in os.walk(tree):
         here = Path(directory)
         # The second and third form are a bare or submodule repository, and a worktree.
         # Below them, "config" can also be the name of a branch.
         repository = "HEAD" in files and ({"objects", "refs"} <= set(names) or "commondir" in files)
+        inside = ".git" in here.relative_to(tree).parts
         if here.name != ".git" and not repository:
+            if inside:
+                # Between .git/modules and a submodule such as "libs/a".
+                _remove(here, files)
             continue
         for name in _CONFIGS.intersection((*files, *names)):
             path = here / name
-            if path.is_symlink():
-                raise ValueError(f"{path.relative_to(tree)} is a symbolic link")
-            if path.is_file():
-                _rebuild_config(path)
+            try:
+                if path.is_symlink():
+                    raise ValueError(f"{path.relative_to(tree)} is a symbolic link")  # noqa: TRY301
+                if path.is_file():
+                    _rebuild_config(path)
+            except ValueError as exc:
+                if here in (tree, tree / ".git"):
+                    raise
+                path.unlink()
+                files[:] = [file for file in files if file != name]
+                left_out.append(path.relative_to(tree).as_posix())
+                logger.warning("%s is not in the copy the agents see: %s", left_out[-1], exc)
+        if inside:
+            _keep_what_git_reads(here, names, files)
+            continue
         # Git writes the URL it fetched from into these. The agents do not need them.
         for name in files:
             if name == "FETCH_HEAD" or "credential" in name.lower():
@@ -190,18 +289,48 @@ def _clean_repositories(tree: Path) -> None:
         if "logs" in names and not (here / "logs").is_symlink():
             names.remove("logs")
             shutil.rmtree(here / "logs")
+    return left_out
+
+
+def _keep_what_git_reads(here: Path, names: list[str], files: list[str]) -> None:
+    """Reduce a git directory to :data:`_GIT_FILES`; *names* keeps what is walked next."""
+    _remove(
+        here,
+        [name for name in files if name not in _GIT_FILES and not name.startswith("sharedindex.")],
+    )
+    for name in set(names) - _GIT_DIRECTORIES:
+        _remove(here, [name])
+    info = here / "info"
+    if info.is_dir() and not info.is_symlink():
+        _remove(info, [entry.name for entry in info.iterdir() if entry.name not in _GIT_INFO])
+    names[:] = [name for name in names if name in ("modules", "worktrees")]
+
+
+def _remove(directory: Path, names: list[str]) -> None:
+    for name in names:
+        path = directory / name
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
 
 
 def _rebuild_config(path: Path) -> None:
     lines = [
         "# Written by AI-Raider: only what git needs, so that no credentials are left.",
     ]
+    settings = []
     for key, value in _config_entries(path):
         section, _, rest = key.partition(".")
         subsection, _, name = rest.rpartition(".")
         section, name = section.lower(), name.lower()
         kept = _allowed_value(section, subsection, name, value)
-        if kept is None:
+        if kept is not None:
+            settings.append((section, subsection, name, kept))
+    # "git push -u <url>" makes the whole URL the remote of a branch. "." is this repository.
+    remotes = {".", *(subsection for section, subsection, *_ in settings if section == "remote")}
+    for section, subsection, name, kept in settings:
+        if (section, name) == ("branch", "remote") and kept not in remotes:
             continue
         title = f"{section} {_quoted(subsection)}" if subsection else section
         lines += [f"[{title}]", f"\t{name} = {_quoted(kept)}"]
@@ -238,6 +367,8 @@ def _allowed_value(section: str, subsection: str, name: str, value: str) -> str 
     # A remote can be named by its URL.
     if "://" in subsection or "@" in subsection:
         return None
+    if name in ("fetch", "merge") and not _REF.match(value):
+        return None
     return _without_credentials(value) if name == "url" else value
 
 
@@ -250,7 +381,8 @@ def _without_credentials(url: str) -> str | None:
     """A URL that holds no password or token, or ``None`` when that is not certain."""
     if "://" not in url:
         # A local path, or the scp form user@host:path, which cannot hold a password.
-        return url if "::" not in url and url.count("@") <= 1 else None
+        user, _, host = url.rpartition("@")
+        return url if "::" not in url and not {"@", ":"} & set(user) else None
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -286,18 +418,25 @@ def finish_checkout_copies() -> list[str]:
 def _discard(copy: CheckoutCopy) -> None:
     if copy in _active:
         _active.remove(copy)
+    _delete(copy.root)
+    if not copy.root.exists():
+        copy.place.release()
 
+
+def _delete(root: Path) -> None:
     def retry(function: Any, path: str, _error: BaseException) -> None:
         # A directory without write permission keeps its entries from being removed.
         with contextlib.suppress(OSError):
             for place in (Path(path).parent, Path(path)):
-                if place.is_relative_to(copy.root) and not place.is_symlink():
+                if place.is_relative_to(root) and not place.is_symlink():
+                    if hasattr(os, "chflags"):
+                        os.chflags(place, 0)  # a file can be locked against changes
                     place.chmod(0o700)
             function(path)
 
-    shutil.rmtree(copy.root, onexc=retry)
-    if copy.root.exists():
-        logger.warning("the disposable copy %s could not be deleted completely", copy.root)
+    shutil.rmtree(root, onexc=retry)
+    if root.exists():
+        logger.warning("the disposable copy %s could not be deleted completely", root)
 
 
 def _inventory(tree: Path) -> Iterator[tuple[str, tuple[int, int, int, bool]]]:
@@ -351,7 +490,12 @@ def _read(root: Path, name: str) -> tuple[bytes, bool] | None:
 
 def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
     after = dict(_inventory(copy.tree))
-    names = sorted(n for n in {*copy.before, *after} if copy.before.get(n) != after.get(n))
+    names = sorted(
+        name
+        for name in {*copy.before, *after}
+        # What --copy-exclude left out would look new here.
+        if copy.before.get(name) != after.get(name) and not _is_excluded(copy, name)
+    )
     ignored = _ignored(
         copy.original,
         [
@@ -423,6 +567,15 @@ def _masked(
             return None
         versions.append((content, version[1]) if version and content is not None else None)
     return versions[0], versions[1]
+
+
+def _is_excluded(copy: CheckoutCopy, name: str) -> bool:
+    places = [PurePosixPath(name), *PurePosixPath(name).parents]
+    return any(
+        fnmatchcase(place.as_posix() if "/" in pattern else place.name, pattern)
+        for pattern in copy.excluded
+        for place in places
+    )
 
 
 def _versions(

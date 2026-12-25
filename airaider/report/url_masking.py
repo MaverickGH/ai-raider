@@ -27,8 +27,10 @@ _KNOWN = r"\[REDACTED:[^\]\n]*\]"
 _KNOWN_RE = re.compile(_KNOWN)
 _USERINFO_RE = re.compile(rf"(?<=://)((?:{_KNOWN}|(?!{_KNOWN})[^\s/?#<>\"`\\])+)@")
 _HOST_RE = re.compile(r"(?=.{1,64}\Z)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,10}")
-_QUERY_CHAR = rf"(?:{_KNOWN}|(?!{_KNOWN})[^\s<>\"`\\])"
-_QUERY_RE = re.compile(rf"[?#]{_QUERY_CHAR}*={_QUERY_CHAR}*")
+# The part before "=" stops at the next "?" or "#", or many of them would take quadratic time.
+_QUERY_RE = re.compile(
+    rf"[?#](?:{_KNOWN}|(?!{_KNOWN})[^\s<>\"`\\?#=])*=(?:{_KNOWN}|(?!{_KNOWN})[^\s<>\"`\\])*"
+)
 _PAIR_RE = re.compile(r"((?:^[?#]|[&;?#])(?:amp;)?)([^=&;?#]{1,100})=([^&;#']+)")
 
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
@@ -37,7 +39,8 @@ _SECRET_NAME_RE = re.compile(
     r"|private_key|auth|authorization|credentials?|session|sessionid|sessid|sid|jwt|sig"
     r"|signature|otp)(?:_|$)"
 )
-_JWT_RE = re.compile(r"eyJ[\w-]{8,}\.[\w-]{8,}")
+# Whole words only, for the same reason: a search inside of a long word would start over.
+_JWT_RE = re.compile(r"(?<![\w-])([\w-]{11,})\.(?=[\w-]{8})")
 _PAYLOAD_RE = re.compile(r"[\s'\"<>(){}|`$\\]|\.\./")
 _MIN_SECRET = 4
 #: "key" also names ordinary things, so there the value has to look like a key as well.
@@ -46,7 +49,7 @@ _MIN_KEY = 16
 
 def _is_secret(name: str, value: str) -> bool:
     value = _KNOWN_RE.sub("", value)
-    if _JWT_RE.search(value):
+    if any("eyJ" in match.group(1)[:-8] for match in _JWT_RE.finditer(value)):
         return True
     if len(value) < _MIN_SECRET or value == MARKER or _PAYLOAD_RE.search(unquote(value)):
         return False

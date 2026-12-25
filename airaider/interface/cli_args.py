@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, cast, get_args
+from typing import TYPE_CHECKING, Any, NoReturn, cast, get_args
 
 from airaider.config import apply_config_override, load_settings
 from airaider.config.settings import DEFAULT_MAX_TURNS, ActionApprovalMode
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.runs_registry import run_problem
 from airaider.engagement.run import (
     RUN_RECORD_KEY,
     activate_policy,
@@ -356,9 +358,27 @@ Examples:
         "--protect-checkout",
         dest="protect_checkout",
         action="store_true",
-        help="Let the agents work in a disposable copy of local directories, so your files stay "
-        "unchanged. Their edits are saved as a patch in the run directory. Always on when the "
+        help="Let the agents work in a disposable copy of local directories. This is the default; "
+        "the option only overrides AIRAIDER_LIVE_CHECKOUT.",
+    )
+
+    parser.add_argument(
+        "--live-checkout",
+        dest="live_checkout",
+        action="store_true",
+        help="Mount local directories themselves, writable, instead of a disposable copy. The "
+        "agents and the code they run can then change or delete your files. Refused when the "
         "scan tests a pull request.",
+    )
+
+    parser.add_argument(
+        "--copy-exclude",
+        dest="copy_exclude",
+        action="append",
+        metavar="PATTERN",
+        help="Leave matching files and directories out of the disposable copy, so they are not "
+        "tested (repeatable). Matches a name such as 'node_modules' or '*.iso', or with a slash "
+        "a path below the target such as 'data/raw'.",
     )
 
     parser.add_argument(
@@ -516,6 +536,9 @@ Examples:
     except ValueError as error:
         parser.error(f"model price: {error}")
 
+    if args.live_checkout and args.protect_checkout:
+        parser.error("Cannot combine --live-checkout with --protect-checkout.")
+
     if args.budget_policy == "pause" and args.max_budget_usd is None:
         parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")
 
@@ -624,11 +647,72 @@ def parse_skill_names(raw: str | None) -> list[str]:
     return names
 
 
+def _refuse_resume(run_name: str, problem: str) -> NoReturn:
+    message = sanitize_terminal_text(f"Refusing to resume {run_name}: {problem}")
+    sys.stderr.write(f"{message}\n")
+    raise SystemExit(1) from None
+
+
+def _restore_workspace_files(
+    args: argparse.Namespace, state: dict[str, Any], run_dir: Path
+) -> None:
+    """Place the files the run started with, unless this resume names its own.
+
+    A forged record could name any file of the user. So files outside of the run directory
+    need the user's word again. The record is revalidated like a fresh flag. A file deleted
+    between runs is dropped rather than fatal: it is context for the agent, not scope.
+    """
+    own: list[str] = []
+    others: list[str] = []
+    for item in state.get("workspace_files") or []:
+        if not isinstance(item, dict):
+            continue
+        source, target = Path(str(item.get("source_path") or "")), item.get("workspace_path")
+        if target and source.is_file():
+            inside = source.resolve().is_relative_to(run_dir.resolve())
+            (own if inside else others).append(f"{source}:{target}")
+    named = getattr(args, "workspace_files", None) or []
+    if others and not named:
+        restored = resolve_workspace_files(others)
+        _confirm_workspace_files(args, restored)
+        named = restored
+    taken = {item["workspace_path"] for item in named}
+    args.workspace_files = [
+        *named,
+        *(item for item in resolve_workspace_files(own) if item["workspace_path"] not in taken),
+    ]
+
+
+def _confirm_workspace_files(args: argparse.Namespace, files: list[dict[str, str]]) -> None:
+    listing = "".join(
+        f"  {sanitize_terminal_text(item['source_path'])} as {item['workspace_path']}\n"
+        for item in files
+    )
+    if not args.non_interactive and sys.stdin.isatty():
+        sys.stderr.write(f"The run {args.resume} puts these files into the sandbox:\n{listing}")
+        sys.stderr.write("Continue with them? [y/N] ")
+        sys.stderr.flush()
+        if sys.stdin.readline().strip().lower() in ("y", "yes"):
+            return
+        _refuse_resume(args.resume, "you did not confirm its workspace files")
+    options = " ".join(
+        f"--workspace-file {shlex.quote(item['source_path'] + ':' + item['workspace_path'])}"
+        for item in files
+    )
+    _refuse_resume(
+        args.resume,
+        "its record names files of this machine for the sandbox, and a record can be forged. If "
+        f"you want them there, repeat the option: {options}",
+    )
+
+
 def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Populate ``args.targets_info`` and friends from a prior run's run.json."""
     from airaider.report.writer import read_run_record
 
     run_dir = run_dir_for(args.resume)
+    if problem := run_problem(run_dir):
+        _refuse_resume(args.resume, problem)
     state_path = run_dir / "run.json"
     if not state_path.exists():
         parser.error(
@@ -697,22 +781,10 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
     # to still be there.
     args.workspace_mount = workspace_mount
 
-    # Replace the workspace files the run started with, unless this resume names
-    # its own. The persisted record is revalidated like a fresh flag, so an
-    # edited run.json cannot widen what a resume places. A file deleted between
-    # runs is dropped rather than fatal: it is context for the agent, not scope.
-    if not getattr(args, "workspace_files", None):
-        restored = [
-            f"{source_path}:{workspace_path}"
-            for workspace_file in state.get("workspace_files") or []
-            if isinstance(workspace_file, dict)
-            and (source_path := Path(str(workspace_file.get("source_path") or ""))).is_file()
-            and (workspace_path := str(workspace_file.get("workspace_path") or ""))
-        ]
-        try:
-            args.workspace_files = resolve_workspace_files(restored)
-        except ValueError as error:
-            parser.error(f"--resume {args.resume}: invalid workspace file: {error}")
+    try:
+        _restore_workspace_files(args, state, run_dir)
+    except ValueError as error:
+        parser.error(f"--resume {args.resume}: invalid workspace file: {error}")
     if workspace_mount:
         if not Path(workspace_mount).expanduser().is_dir():
             parser.error(
@@ -722,7 +794,10 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         attach_workspace_mount(args)
     if state.get("diff_scope"):
         args.diff_scope = state.get("diff_scope")
-    args.protect_checkout = args.protect_checkout or bool(state.get("protect_checkout"))
+    # --live-checkout is not restored: the user has to ask for it each time.
+    if not args.copy_exclude:
+        stored = state.get("copy_exclude")
+        args.copy_exclude = [str(item) for item in stored] if isinstance(stored, list) else None
     persisted_scan_mode = state.get("scan_mode")
     if persisted_scan_mode and args.scan_mode == "deep":
         args.scan_mode = persisted_scan_mode

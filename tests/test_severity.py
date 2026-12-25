@@ -11,6 +11,7 @@ import pytest
 from airaider.interface.main import findings_fail_build
 from airaider.interface.utils import build_final_stats_text
 from airaider.interface.viewer.report_pdf import generate_report_pdf
+from airaider.report.audit import AuditContext, management_blocks
 from airaider.report.i18n import LABELS, set_report_lang
 from airaider.report.severity import peak_severity, severity_of
 from airaider.report.state import ReportState
@@ -111,3 +112,14 @@ def test_serious_withdrawals_are_listed(
         for shown in ("Alpha", "Scout", "because1", LABELS["sev_critical"][lang]):
             assert shown in text
         assert "Bravo" not in text
+
+
+@pytest.mark.parametrize("withdrawn", [0, 1])
+def test_the_summary_says_how_many_findings_its_table_leaves_out(withdrawn: int) -> None:
+    findings = [{"id": f"vuln-{n:04}", "severity": "high"} for n in range(14)]
+    gone = [{"id": "vuln-0099", "severity": "high", "title": "Gone"}] * withdrawn
+    record = {"status": "completed", "deleted_vulnerability_reports": gone}
+    blocks = management_blocks(AuditContext(record=record, findings=findings, coverage={}))
+    kinds = [block.kind for block in blocks]
+    assert blocks[kinds.index("table") + 1].text == LABELS["mgmt_more_fmt"]["en"].format(n=4)
+    assert kinds.count("note") == 1

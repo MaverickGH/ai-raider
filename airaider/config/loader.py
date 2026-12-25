@@ -65,6 +65,11 @@ def apply_config_override(path: Path) -> None:
     logger.info("config override applied: %s", path)
 
 
+# Meant for one scan when it comes from the environment. Saved, it would silently let the
+# agents of every later scan write to the user's files. Set in the file, it does stay.
+_NOT_SAVED = frozenset({"AIRAIDER_LIVE_CHECKOUT"})
+
+
 def persist_current() -> None:
     """Merge currently-set env vars into the active config file (0o600).
 
@@ -85,7 +90,7 @@ def persist_current() -> None:
         for finfo in type(sub_model).model_fields.values():
             aliases = [alias.upper() for alias in _aliases_for(finfo)]
             active = next((alias for alias in aliases if alias in os.environ), None)
-            if active is None:
+            if active is None or active in _NOT_SAVED:
                 continue
             for alias in aliases:
                 env_block.pop(alias, None)

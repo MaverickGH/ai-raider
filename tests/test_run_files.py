@@ -20,6 +20,7 @@ from airaider.core.run_files import UnsafePathError
 from airaider.core.sessions import open_agent_session
 from airaider.core.untrusted import run_marker
 from airaider.interface.checkout_copy import CheckoutCopy, _save_changes
+from airaider.interface.copy_place import Place
 from airaider.interface.report_cli import run_report
 from airaider.interface.tui.history import load_session_history
 from airaider.interface.viewer.report_pdf import generate_report_pdf
@@ -275,7 +276,7 @@ def test_the_patch_does_not_follow_a_link(
     monkeypatch.setattr("airaider.interface.checkout_copy._diff", lambda _scratch: b"diff")
     (tmp_path / "copy" / "tree").mkdir(parents=True)
     (tmp_path / "copy" / "tree" / "new").write_text("x", encoding="utf-8")
-    copy = CheckoutCopy(tmp_path / "work", tmp_path / "copy", "", "run")
+    copy = CheckoutCopy(tmp_path / "work", Place(tmp_path / "copy", clones=False), "", "run")
     patch = _save_changes(copy, run_dir)
     assert patch == run_dir / "workspace-changes-2.patch"
     assert not victim.exists()
@@ -386,6 +387,8 @@ def test_modules_write_run_files_only_through_the_helper() -> None:
         # Its own helper script, read on the host and in the sandbox. Sessions go to the
         # sandbox only, never to a file of the run.
         *("authn/sandbox.py", "authn/sandbox_client.py"),
+        # Its list of runs directories lies in the user's home.
+        "core/runs_registry.py",
         # The handler that opens the log through the helper.
         "telemetry/logging.py",
         # The .git file of a checkout, to find what else to mount.

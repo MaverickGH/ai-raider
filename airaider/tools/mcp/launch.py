@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -25,15 +26,76 @@ if TYPE_CHECKING:
 
 #: Programs that look up what to run, and read settings from the current directory to do so.
 _LAUNCHERS = frozenset(
-    {"npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno", "uv", "uvx", "pipx"}
+    {
+        *("npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno", "corepack"),
+        *("uv", "uvx", "pipx", "poetry"),
+    }
 )
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+# The option after which a program takes a command line.
+_COMMAND_OPTIONS = {
+    **dict.fromkeys(_SHELLS, r"-[a-z]*c[a-z]*"),
+    "cmd": r"/[ckr]",
+    "powershell": r"-c(?:ommand)?",
+    "pwsh": r"-c(?:ommand)?",
+}
+# Options of "env" that take the next argument.
+_ENV_VALUES = frozenset({"-u", "--unset", "-C", "--chdir", "-P"})
 
 
 def is_launcher(config: McpConnectionConfig) -> bool:
+    """Whether the server starts through a launcher, also inside ``sh -c`` and the like."""
     if config.transport != "stdio" or not config.command:
         return False
-    name = re.split(r"[/\\\\]", config.command)[-1].lower()
-    return name.removesuffix(".exe").removesuffix(".cmd") in _LAUNCHERS
+    words = [config.command, *config.args]
+    # Wrappers can be nested, such as "env sh -c 'exec npx ...'".
+    for _ in range(8):
+        while words and (words[0] == "exec" or re.match(r"[A-Za-z_]\w*=", words[0])):
+            words = words[1:]
+        if not words:
+            return False
+        if _program(words[0]) in _LAUNCHERS:
+            return True
+        words = _wrapped(_program(words[0]), words[1:])
+    return False
+
+
+def _program(command: str) -> str:
+    name = re.split(r"[/\\]", command.strip("\"'"))[-1].lower()
+    return re.sub(r"\.(exe|cmd|bat|ps1)$", "", name)
+
+
+def _wrapped(program: str, args: list[str]) -> list[str]:
+    """The command line that a wrapper such as ``env`` or ``cmd /c`` starts; else nothing."""
+    if program == "env":
+        return _after_env(args)
+    pattern = _COMMAND_OPTIONS.get(program)
+    for index, option in enumerate(args if pattern else []):
+        if re.fullmatch(str(pattern), option, re.IGNORECASE):
+            following = args[index + 1 :]
+            # What follows the text of a POSIX shell are its positional parameters.
+            return _split(" ".join(following[:1] if program in _SHELLS else following))
+    return []
+
+
+def _after_env(args: list[str]) -> list[str]:
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        option = args[index]
+        text = re.fullmatch(r"(?:-S|--split-string=?)(.*)", option, re.DOTALL)
+        if text and text[1]:
+            return [*_split(text[1]), *args[index + 1 :]]
+        if text:
+            return [*_split(" ".join(args[index + 1 : index + 2])), *args[index + 2 :]]
+        index += 2 if option in _ENV_VALUES else 1
+    return args[index:]
+
+
+def _split(text: str) -> list[str]:
+    try:
+        return shlex.split(text, posix="\\" not in text)
+    except ValueError:
+        return text.split()
 
 
 class McpLaunchError(ValueError):
@@ -59,6 +121,11 @@ class IsolatedLaunch:
         notes: list[str] = []
         command = self._command(config, notes)
         args = [self._argument(config.name, argument, notes) for argument in config.args]
+        if any(_dotted(word) for arg in config.args if " " in arg for word in _split(arg)):
+            notes.append(
+                f"MCP server {config.name}: a relative path inside its command line is read from "
+                "an empty directory in this scan; write an absolute path"
+            )
         notes += [
             f"MCP server {config.name}: the relative path in the variable {name} is read from an "
             "empty directory in this scan; write an absolute path"

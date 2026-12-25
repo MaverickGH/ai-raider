@@ -55,7 +55,7 @@ ai-raider -n --target-list ./targets.txt --max-budget 30
 ai-raider -n -t https://staging.example.com --workspace-file ./wordlist.txt --max-budget 20
 ```
 
-A local path passed with `-t` is mounted into the sandbox **writable** — the agents can read and modify it, so point at a clean checkout, not uncommitted work you care about, or add `--protect-checkout` to give them a disposable copy.
+The agents work in a disposable copy of a local path passed with `-t`, so your files stay unchanged. This default changed: older versions mounted the path writable. The copy includes uncommitted, untracked and ignored files, such as `.env`. If it does not fit on the disk, leave large directories out with `--copy-exclude PATTERN`; they are then not tested. Do not add `--live-checkout` unless the user asks for it: it lets the agents change the real files.
 
 Key flags:
 
