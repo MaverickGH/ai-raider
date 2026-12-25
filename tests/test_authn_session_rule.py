@@ -543,3 +543,22 @@ async def test_identity_that_was_renamed_before_the_resume_keeps_its_open_period
     again = AuthManager(load_profile(file))
     again.restore(json.loads(json.dumps(resumed.record())))
     assert [gap for gap in _gaps(again) if gap[0] == "user_a"] == _gaps(resumed)[:1]
+
+
+@pytest.mark.parametrize("site", ["regenerate", "stamp"])
+async def test_new_login_on_a_site_that_also_changes_cookies_stays_a_gap(
+    app: AuthApp, tmp_path: Path, site: str
+) -> None:
+    app.remember = True
+    setattr(app, site, True)
+    manager = _manager(app, tmp_path)
+    manager.check_all()
+    sandbox, _ = _sandbox(manager, app, tmp_path / "box")
+    await sandbox.deliver("user_a")
+    for number in (1, 2, 3):
+        app.expire_sessions()
+        assert "user_a" in await sandbox.confirm_before_recording("root", ["user_a"])
+        assert len(_gaps(manager)) == number
+        # Without a new login there is no gap, whatever else changes.
+        assert await sandbox.confirm_before_recording("root", ["user_a"]) == ""
+    assert manager.state("user_a").rotating == ({"auth_token"} if site == "stamp" else set())
