@@ -113,6 +113,26 @@ mutation Promote($id:ID!){
 
 - Cached authorization decisions at edge leading to cross-user reuse; test with Vary and session swaps
 
+## Testing With Provided Identities
+
+When the run has test identities (`list_identities` and `get_session` are available), they are the actors of the matrix.
+
+1. Call `list_identities`, order the roles from least to most privileged, and call `get_session` for each. Always include `anonymous`.
+2. Build the action list **as the most privileged identity**: crawl its UI and API, and keep every endpoint, method and mutation that lower roles do not see. Those are the candidates.
+3. Replay each candidate unchanged as every lower role and as anonymous:
+
+```bash
+python3 /workspace/.ai-raider-auth/authn.py compare \
+  -i admin -i manager -i user_a -i anonymous https://app.example.com/api/admin/users
+```
+
+4. For actions that change state, prefer a harmless variant (your own test object, an invalid but well-formed value, a dry run). Reaching validation (`400`/`422`) as a low role while other calls give `403` shows that the check is missing, without doing the action.
+5. Confirm a success from the privileged side: read the object as the higher role and show that the low role changed it. `200` with an error body is not a success.
+6. Repeat the candidates that were denied with the variants below (method override, other content type, legacy route) as the **lowest** role that has a session.
+7. Before you conclude "denied", confirm that the low-privileged session still works on an endpoint it may use.
+
+Record coverage per action with every identity you sent in `identities`. An action checked as one role only is not covered for the others; an unavailable identity means `needs_follow_up`.
+
 ## Testing Methodology
 
 1. **Build Actor × Action matrix** - Unauth, basic, premium, staff/admin; enumerate actions per role

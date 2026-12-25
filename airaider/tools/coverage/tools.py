@@ -27,6 +27,9 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn import active_auth
+from airaider.authn.redaction import redact_file_text
+
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +128,7 @@ def _persist_locked() -> None:
             suffix=".tmp",
             delete=False,
         ) as tmp:
-            tmp.write(payload)
+            tmp.write(redact_file_text(path.name, payload))
             tmp_path = Path(tmp.name)
         tmp_path.replace(path)
     except Exception:
@@ -188,6 +191,22 @@ def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, A
     return None
 
 
+def _identity_errors(identities: list[str]) -> list[str]:
+    """Reject names that are not in the profile, so coverage cannot claim a made-up role."""
+    manager = active_auth()
+    if manager is None or not identities:
+        return []
+    known = {row["name"] for row in manager.matrix()}
+    unknown = sorted(set(identities) - known)
+    if not unknown:
+        return []
+    return [f"Unknown identities: {unknown}. Must be from: {sorted(known)}"]
+
+
+def _clean_identities(identities: list[str] | None) -> list[str]:
+    return list(dict.fromkeys(name.strip() for name in identities or [] if name.strip()))
+
+
 def _record_impl(
     *,
     surface: str,
@@ -196,10 +215,13 @@ def _record_impl(
     evidence: str,
     agent_id: str | None,
     agent_name: str | None,
+    identities: list[str] | None = None,
 ) -> dict[str, Any]:
     normalized, errors = _validate(
         surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
     )
+    used = _clean_identities(identities)
+    errors += _identity_errors(used)
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
 
@@ -211,6 +233,8 @@ def _record_impl(
     }
     if evidence.strip():
         entry["evidence"] = evidence.strip()
+    if used:
+        entry["identities"] = used
     if agent_id:
         entry["agent_id"] = agent_id
     if agent_name:
@@ -263,8 +287,10 @@ def _update_impl(
     evidence: str,
     agent_id: str | None,
     agent_name: str | None,
+    identities: list[str] | None = None,
 ) -> dict[str, Any]:
     key = (entry_id or "").strip()
+    used = _clean_identities(identities)
     with _coverage_lock:
         existing = _coverage_storage.get(key)
         if existing is None:
@@ -280,6 +306,7 @@ def _update_impl(
         normalized, errors = _validate(
             surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
         )
+        errors += _identity_errors(used)
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
 
@@ -299,6 +326,8 @@ def _update_impl(
         existing["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         if evidence.strip():
             existing["evidence"] = evidence.strip()
+        if used:
+            existing["identities"] = _clean_identities([*existing.get("identities", []), *used])
         if agent_id:
             existing["agent_id"] = agent_id
         if agent_name:
@@ -348,6 +377,8 @@ def _list_impl(
             "outcome": entry.get("outcome", ""),
             "created_at": entry.get("created_at", ""),
         }
+        if entry.get("identities"):
+            listing["identities"] = entry["identities"]
         evidence = str(entry.get("evidence", ""))
         if evidence:
             listing["evidence"] = (
@@ -381,6 +412,7 @@ async def record_coverage(
     risk_area: str,
     outcome: str,
     evidence: str = "",
+    identities: list[str] | None = None,
 ) -> str:
     """Record that you reviewed a surface, and how that review closed.
 
@@ -435,6 +467,11 @@ async def record_coverage(
             ``not_applicable``, and ``needs_follow_up``; recommended
             otherwise. Keep it to a sentence or two — name the control,
             the test performed, or the missing piece.
+        identities: Test identities you sent requests as, including
+            ``anonymous`` (e.g. ``["admin", "user_a", "anonymous"]``).
+            Pass it whenever the run has test identities, above all for
+            access control: a check made as one role says nothing about
+            the others.
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
@@ -445,6 +482,7 @@ async def record_coverage(
         evidence=evidence,
         agent_id=agent_id,
         agent_name=agent_name,
+        identities=identities,
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 
@@ -455,6 +493,7 @@ async def update_coverage(
     entry_id: str,
     outcome: str,
     evidence: str = "",
+    identities: list[str] | None = None,
 ) -> str:
     """Change how an already-recorded surface closed.
 
@@ -490,6 +529,8 @@ async def update_coverage(
             ``not_applicable``, and ``needs_follow_up``. Say what
             changed, not just what you concluded — the reader needs to
             know why this closed differently the second time.
+        identities: Test identities you used for this new conclusion.
+            They are added to the ones already recorded.
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
@@ -499,6 +540,7 @@ async def update_coverage(
         evidence=evidence,
         agent_id=agent_id,
         agent_name=agent_name,
+        identities=identities,
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 
