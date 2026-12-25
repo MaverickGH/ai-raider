@@ -74,6 +74,7 @@ network:                             # all false unless you set them
   allow_host_gateway: false
   allow_shared_excluded_ips: false
   allow_mcp: false
+  allow_page_fetch: false
 ```
 
 Write ports as plain decimal numbers. YAML would read `20:25` as 1225 and `010` as 8, so both are refused; a range is `"20-25"`. Dates and times need the forms shown above.
@@ -85,6 +86,7 @@ Write ports as plain decimal numbers. YAML would read `20:25` as 1225 and `010` 
 | `allow_host_gateway` | Lets `scope.hosts` list `localhost`, which the sandbox reaches as `host.docker.internal`. Only the listed ports open. |
 | `allow_shared_excluded_ips` | Keeps an address open even if an excluded host name resolves to it as well. |
 | `allow_mcp` | Keeps your MCP connections. They run outside the sandbox, so the gateway does not confine them. |
+| `allow_page_fetch` | Lets agents have the search provider (Exa) fetch a page they name with `web_get_contents`. The request comes from the provider, so the gateway does not see it. In-scope and excluded hosts are refused either way. |
 
 ## What is enforced
 
@@ -134,6 +136,8 @@ A wildcard such as `"*.pay.example.com"` cannot be looked up. Together with `sco
 
 The gateway is the sandbox's only DNS server. It answers for in-scope names, checks every address in every answer, and only then opens the address. A name that resolves to a private address stays closed unless `scope.networks` lists that address, so internal targets need both. An address stays open for ten minutes after its name stops resolving to it.
 
+Queries for other record types, such as TXT and MX, go to your DNS server unchanged when the name is in scope. With a wildcard such as `"*.example.com"` the sandbox can therefore send data in a name to whoever runs that zone, and read an answer. That zone is in scope itself; names outside of the scope are never passed on.
+
 ### The testing window
 
 Three things end the scan when the window closes: AI-Raider stops the agents, the gateway process shuts down, and a time limit in the gateway's firewall drops all traffic. The firewall limit also works while the gateway process is busy or paused.
@@ -164,6 +168,7 @@ Continue such a scan with `--resume`: it builds a new gateway. The run keeps the
 
 - **Your machine's own LAN address.** The addresses Docker uses for the host are closed, but if `scope.networks` covers the network your machine is in, its address there is in scope like any other. Add it to `exclusions.networks`.
 - **The host process.** Model calls, web search, cloning a listed repository and fetching a Postman collection happen on your machine. The sandbox never needs access to the model.
+- **Search queries.** `web_search` sends the agent's query to the search provider. The policy does not check its words.
 - **A break-out from Docker**, or a flaw in the Docker engine or kernel.
 - **In-scope systems that forward traffic.** If an in-scope server can be made to call another system, as in SSRF, that call comes from the server.
 - **The record itself.** The SHA-256 shows whether the recorded policy matches its hash. It is not a signature: someone who can edit `run.json` can change both.

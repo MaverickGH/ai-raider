@@ -41,6 +41,7 @@ from airaider.interface import utils as interface_utils
 from airaider.report.state import ReportState
 from airaider.runtime import backends, egress, session_manager
 from airaider.tools.proxy import tools as proxy_tools
+from airaider.tools.web_search import tool as web_search
 from tests.test_runner_interrupt import _root_status, _wire_runner
 
 
@@ -804,6 +805,59 @@ def test_an_uplink_without_a_host_address_is_refused() -> None:
     client.networks.create.return_value.attrs["IPAM"] = {"Config": [{"Subnet": "172.30.0.0/16"}]}
     with pytest.raises(egress.EgressError, match="no IPv4 gateway address"):
         stack_for(client).start()
+
+
+# ------------------------------------------------------------------------ page fetches
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        ("https://nvd.nist.gov/vuln/detail/CVE-2024-1", True),
+        ("nvd.nist.gov/vuln", True),
+        ("https://prod.example.com/x", False),
+        ("prod.example.com/x", False),
+        ("//prod.example.com/x", False),
+        ("PROD.example.com.:8443/x", False),
+        ("https://app.example.com/", False),  # in scope: only the sandbox may contact it
+        ("app.example.com", False),
+        ("https://reader.test/https://app.example.com/a", False),
+        ("https://reader.test/?u=https%3A%2F%2Fprod.example.com%2Fa", False),
+        ("https:/prod.example.com/x", False),
+        ("https:prod.example.com", False),
+        ("https://nvd.nist.gov/ https://prod.example.com/", False),
+        ("https://a@prod.example.com/", False),
+        ("2130706433", False),
+        ("", False),
+    ],
+)
+async def test_page_fetches_through_a_third_party_follow_the_policy(
+    monkeypatch: pytest.MonkeyPatch, url: str, allowed: bool
+) -> None:
+    fetched: list[list[str]] = []
+
+    def fetch(urls: list[str]) -> dict[str, Any]:
+        fetched.append(urls)
+        return {"success": True}
+
+    monkeypatch.setattr(web_search, "_do_get_contents", fetch)
+
+    async def call() -> str:
+        context: Any = SimpleNamespace(context={}, tool_name="web_get_contents", run_config=None)
+        return str(
+            await web_search.web_get_contents.on_invoke_tool(context, json.dumps({"urls": [url]}))
+        )
+
+    await call()
+    assert fetched == [[url]]  # without a policy nothing changes
+    fetched.clear()
+    set_active_policy(parse_policy(POLICY))
+    assert "allow_page_fetch" in await call()
+    assert fetched == []
+    set_active_policy(parse_policy(POLICY + "\nnetwork: {allow_page_fetch: true}\n"))
+    answer = await call()
+    assert bool(fetched) is allowed, answer
+    assert ("Refused by the engagement policy" in answer) is not allowed
 
 
 def test_other_backends_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:

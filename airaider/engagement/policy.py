@@ -318,6 +318,7 @@ class NetworkOptions(_Model):
     allow_host_gateway: bool = False
     allow_shared_excluded_ips: bool = False
     allow_mcp: bool = False
+    allow_page_fetch: bool = False
 
 
 class PolicyDocument(_Model):
@@ -365,6 +366,10 @@ class EngagementPolicy:
         """Whether ``host`` is in scope on ``port`` (on any port when ``None``)."""
         ports = self.rules.allowed_ports(host)
         return bool(ports) if port is None else has_port(ports, port)
+
+    def is_host_excluded(self, host: str) -> bool:
+        """Whether an exclusion names ``host``, on whatever port."""
+        return self.rules.excluded_ports_for(host) != self.rules.excluded_ports
 
     def is_url_allowed(self, url: str) -> bool:
         """Whether the URL's host, port and path are all in scope."""

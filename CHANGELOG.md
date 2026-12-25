@@ -167,6 +167,8 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- `web_get_contents` is refused under an engagement policy unless `network.allow_page_fetch` is set, and
+  never fetches in-scope or excluded hosts, also when the address has no scheme or stands inside another one.
 - Other containers on `AIRAIDER_EGRESS_UPLINK_NETWORK` can no longer connect to the sandbox's Caido
   through the gateway. The gateway image changes: build `ai-raider-egress-gateway:3`.
 - The title of an API specification reaches the agents as one short quoted line that names the file as

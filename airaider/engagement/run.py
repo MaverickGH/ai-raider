@@ -11,10 +11,12 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
 
 from airaider.audit.calls import POLICY, note_decision
 from airaider.core.untrusted import own_words
 from airaider.engagement import get_active_policy, set_active_policy
+from airaider.engagement.matching import normalize_host
 from airaider.engagement.policy import (
     EngagementError,
     TestingWindowClosedError,
@@ -25,7 +27,7 @@ from airaider.engagement.targets import check_targets, is_repository_in_scope
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Mapping
+    from collections.abc import Callable, Coroutine, Iterable, Mapping
 
     from airaider.engagement.policy import EngagementPolicy
 
@@ -160,6 +162,53 @@ def refuse_text(text: str) -> str | None:
                 "Do not request it by any other means."
             )
     return None
+
+
+def refuse_page_fetch(urls: Iterable[str]) -> str | None:
+    """Return why a third party must not fetch these pages, or ``None``.
+
+    The request comes from the search provider, not from the sandbox, so the gateway does not
+    see it. Hosts of the engagement are refused too: nobody but the tester may contact them
+    for this test, and a query string could carry an attack or data.
+    """
+    policy = get_active_policy()
+    if policy is None:
+        return None
+    if not policy.document.network.allow_page_fetch:
+        note_decision("refused", POLICY, "network.allow_page_fetch is not set")
+        return own_words(
+            "Refused by the engagement policy: fetching pages through the search provider is off "
+            "(network.allow_page_fetch). Work with the web_search summaries."
+        )
+    for url in urls:
+        if problem := _page_fetch_problem(policy, url):
+            note_decision("refused", POLICY, f"{url} {problem}")
+            return own_words(f"Refused by the engagement policy: {url} {problem}.")
+    return None
+
+
+def _page_fetch_problem(policy: EngagementPolicy, url: str) -> str:
+    # The provider may accept an address without a scheme, so it is read as one with it.
+    text = url.strip()
+    if not re.match(r"[a-z][a-z0-9+.-]*://", text, re.IGNORECASE):
+        text = f"https://{text.lstrip('/')}"
+    unclear = "is not a complete, plain web address"
+    try:
+        parts = urlsplit(text)
+        hosts = [parts.hostname or ""]
+        normalize_host(hosts[0])
+    except ValueError:
+        return unclear
+    if not re.search(r"[.:]", hosts[0]) or "@" in parts.netloc or re.search(r"[\s\\]", text):
+        return unclear
+    # Archives, translators and readers take the page to fetch as part of their own address.
+    hosts += re.findall(r"https?:/{0,3}([^\s/?#&:@]+)", unquote(text)[8:], re.IGNORECASE)
+    for host in hosts:
+        if policy.is_host_excluded(host):
+            return f"leads to {host}, which is excluded from testing"
+        if policy.is_host_allowed(host):
+            return f"leads to {host}, which only the sandbox may contact for this test"
+    return ""
 
 
 async def run_under_policy[T](
