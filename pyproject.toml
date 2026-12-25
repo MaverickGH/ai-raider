@@ -281,6 +281,7 @@ ignore = [
 "airaider/tools/authn/tools.py" = ["TC002"]
 # The agent factory and the sandbox runtime are imported only for a scan with a profile.
 "airaider/authn/run.py" = ["PLC0415"]
+"airaider/authn/sandbox.py" = ["PLC0415"]
 # The agents SDK is imported only once a retest starts, after the import warm-up.
 "airaider/interface/retest_cli.py" = ["PLC0415"]
 # Lazy imports of airaider.tools.mcp.client avoid a circular import (client imports

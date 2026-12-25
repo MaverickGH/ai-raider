@@ -8,16 +8,34 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import parse_qs, urlsplit
 
 from airaider.authn.totp import decode_seed, hotp
+
+
+if TYPE_CHECKING:
+    from airaider.authn.manager import AuthManager
 
 
 SEED = "JBSWY3DPEHPK3PXP"
 PASSWORDS = {"alice": "Tr0ub4dor&3 zebra", "bob": "c0rrect/horse+staple", "root": "s3cr3t-Admin!pw"}
 OWNERS = {"1001": "alice", "2002": "bob"}
 LOCKOUT = 5
+
+
+def hold(manager: AuthManager, *names: str) -> None:
+    """The session files of these identities are in the sandbox now."""
+    for name in names:
+        manager.delivered(name, manager.state(name).version)
+
+
+def check(manager: AuthManager, *names: str) -> None:
+    """What the health check does: verify, renew, and replace the files that changed."""
+    for name in names:
+        manager.refresh(name)
+        if manager.outdated(name):
+            hold(manager, name)
 
 
 def _segment(data: dict[str, Any]) -> str:
@@ -38,6 +56,10 @@ class AuthApp:
         self.status_override: int | None = None
         #: Like ``status_override``, but only for requests that carry a password.
         self.status_with_password: int | None = None
+        #: A "remember me" cookie that logs in again on /me, but not for the API.
+        self.remember = False
+        #: /me gives the session a new value every time; the old one goes on working.
+        self.rotate = False
         self.used_codes: set[tuple[str, str]] = set()
         app = self
 
@@ -147,7 +169,17 @@ class AuthApp:
             '<input name="code" autocomplete="one-time-code"></form>'
         )
         user = self._user(handler)
-        if self.status_override and path == "/me":
+        remembered = re.search(r"remember=(\w+)", handler.headers.get("Cookie", ""))
+        if path == "/me" and user is None and self.remember and remembered:
+            user = remembered.group(1)[::-1]
+            cookie = f"sid={self._new_session(user)}; Path=/; HttpOnly"
+            reply(200, f"Signed in as {user}", Set_Cookie=cookie)
+        elif path == "/me" and user and self.rotate:
+            cookie = f"sid={self._new_session(user)}; Path=/; HttpOnly"
+            reply(200, f"Signed in as {user}", Set_Cookie=cookie)
+        elif path == "/home" and self.remember and user:
+            reply(200, "home", Set_Cookie=f"remember={user[::-1]}; Path=/")
+        elif self.status_override and path == "/me":
             reply(self.status_override)
         elif self.status_with_password and path == "/me" and "Authorization" in handler.headers:
             reply(self.status_with_password)

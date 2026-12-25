@@ -37,6 +37,7 @@ from airaider.report.authentication import (
     authentication_caveats,
     authentication_gaps,
     gap_caveats,
+    rotation_caveats,
     session_gaps,
     without_gap_results,
 )
@@ -369,6 +370,7 @@ def _completeness(
     complete = not caveats and not any(gap.get("unrepeated") for gap in session_gaps(run_record))
     # A gap on which no result rests is worth reading, but nothing is missing because of it.
     caveats.extend(gap_caveats(run_record))
+    caveats.extend(rotation_caveats(run_record))
 
     return {
         "complete": complete,

@@ -24,7 +24,7 @@ from airaider.runtime.session_manager import stage_extra_files
 
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Coroutine
 
     from agents.sandbox.session import BaseSandboxSession
 
@@ -35,6 +35,8 @@ SANDBOX_DIR = "/workspace/.ai-raider-auth"
 HELPER_NAME = "authn.py"
 
 _BROWSER_TIMEOUT = 60.0
+#: Cleaning up holds back a cancelled scan, so it may not take long.
+_CLEANUP_TIMEOUT = 10.0
 
 
 def _archive(files: dict[str, str]) -> bytes:
@@ -60,9 +62,9 @@ class SandboxAuth:
         #: Held for a complete browser login, from the first page to the saved session.
         self._browser_lock = asyncio.Lock()
         self._browser_session = ""
-        self._delivered: dict[str, int] = {}
         self._helper_ready = False
         self._monitor: asyncio.Task[None] | None = None
+        manager.sandbox_emptied()
 
     def start(self) -> None:
         self._monitor = asyncio.create_task(self._watch())
@@ -83,12 +85,22 @@ class SandboxAuth:
                 logger.exception("Session health check failed; trying again later")
 
     async def check_health(self, names: Collection[str] | None = None) -> None:
-        """Verify the sessions in use, renew expired ones and replace their files."""
-        for name in await asyncio.to_thread(self.manager.refresh_issued, names):
-            if self.manager.state(name).session is not None:
-                await self.deliver(name)
+        """Verify the sessions in use, renew expired ones and replace their files.
 
-    async def confirm_before_recording(self, agent: str, names: list[str]) -> str:
+        A failure leaves a gap open and does not keep the other identities from their check.
+        """
+        for name in self.manager.in_use(names):
+            try:
+                await asyncio.to_thread(self.manager.refresh, name)
+                if self.manager.outdated(name):
+                    await self.deliver(name)
+            except Exception:
+                logger.exception("The session of identity %s could not be renewed", name)
+                self.manager.not_confirmed(name)
+
+    async def confirm_before_recording(
+        self, agent: str, names: list[str], *, refused: str = "Not recorded"
+    ) -> str:
         """Check the sessions a result may rest on; a text if the agent has to repeat work.
 
         Without ``names`` every session in use counts. Each gap is reported to an agent
@@ -96,10 +108,7 @@ class SandboxAuth:
         """
         if names and all(name == ANONYMOUS for name in names):
             return ""
-        try:
-            await self.check_health(names or None)
-        except Exception:
-            logger.exception("The session check before recording a result failed")
+        await self.check_health(names or None)
         gaps = self.manager.untold_gaps(agent, names)
         if not gaps:
             return ""
@@ -107,9 +116,9 @@ class SandboxAuth:
             f"{gap['identity']} from {gap['from']} to {gap['to'] or 'now'}" for gap in gaps
         )
         return (
-            f"Not recorded. These sessions were not confirmed to work: {periods}. A request "
+            f"{refused}. These sessions were not confirmed to work: {periods}. A request "
             "without its session is refused, which looks like working access control. Repeat "
-            "everything you tested as these identities in that time, then record the result "
+            "everything you tested as these identities in that time, then call this tool "
             "again. If a session still does not work, record needs_follow_up. If you sent "
             "nothing as these identities in that time, call this tool again unchanged; "
             "identities=['anonymous'] says that a coverage result used no login."
@@ -118,21 +127,22 @@ class SandboxAuth:
     async def remove_files(self) -> None:
         """Delete the sessions from the sandbox, which can outlive the scan."""
         await self._session.exec(f"rm -rf {shlex.quote(SANDBOX_DIR)}", timeout=_BROWSER_TIMEOUT)
-        self._delivered.clear()
         self._helper_ready = False
 
     async def deliver(self, name: str) -> dict[str, Any]:
         """Put a working session of ``name`` into the sandbox and describe its files."""
-        session, version = await asyncio.to_thread(self.manager.session, name)
+        await asyncio.to_thread(self.manager.session, name)
         state = self.manager.state(name)
-        data = session_files(state.identity, session)
         async with self._lock:
+            # Read here, or a slower delivery could put an older session over a newer one.
+            session, version = await asyncio.to_thread(self.manager.current, name)
+            data = session_files(state.identity, session)
             files: dict[str, str] = {}
             if not self._helper_ready:
                 files[HELPER_NAME] = (
                     Path(__file__).with_name("sandbox_client.py").read_text(encoding="utf-8")
                 )
-            if self._delivered.get(name) != version and not state.identity.is_anonymous:
+            if state.held != version and not state.identity.is_anonymous:
                 files[f"{name}.json"] = json.dumps(
                     {key: data[key] for key in ("name", "origin", "headers")}
                 )
@@ -141,17 +151,24 @@ class SandboxAuth:
                 )
                 files[f"{name}.state.json"] = json.dumps(data["storage_state"])
             if files:
-                await stage_extra_files(self._session, _archive(files))
+                try:
+                    await stage_extra_files(self._session, _archive(files))
+                except BaseException:
+                    # The agents go on with the session before this one.
+                    self.manager.not_confirmed(name)
+                    raise
                 self._helper_ready = True
-                self._delivered[name] = version
-        state.issued += 1
+            first = not state.held_ok_at
+            await asyncio.to_thread(self.manager.delivered, name, version)
+        if first and not state.identity.is_anonymous:
+            _save_run()
         return data
 
-    async def _run(self, *command: str) -> str:
+    async def _run(self, *command: str, timeout: float = _BROWSER_TIMEOUT) -> str:
         """Run a command in the sandbox. An error quotes its message, never the command."""
         try:
             result = await self._session.exec(
-                shlex.join(command) if len(command) > 1 else command[0], timeout=_BROWSER_TIMEOUT
+                shlex.join(command) if len(command) > 1 else command[0], timeout=timeout
             )
         except Exception as exc:  # noqa: BLE001 - every kind of failure ends the login
             # The text of the exception can quote the command.
@@ -198,6 +215,8 @@ class SandboxAuth:
         A shared one keeps its cookies, and the next identity would inherit this login.
         """
         async with self._browser_lock:
+            # The agent may have seen a logout that no check has seen yet.
+            await self.check_health([name])
             state = await asyncio.to_thread(self.manager.begin_browser_attempt, name)
             identity = state.identity
             chosen = {
@@ -224,7 +243,7 @@ class SandboxAuth:
                 )
                 raise
             finally:
-                await self._clean_up_browser(name)
+                await _finish(self._clean_up_browser(name))
             text = _to_host(text, scope.host_of(url), scope.host_of(identity.login_origin))
             await asyncio.to_thread(self.manager.accept_browser_state, name, text)
         return await self.deliver(name)
@@ -260,9 +279,10 @@ class SandboxAuth:
     async def _clean_up_browser(self, name: str) -> None:
         """Remove the password file and the saved state, and end the browser, on every path."""
         paths = (f"{SANDBOX_DIR}/{name}.fill", f"{SANDBOX_DIR}/{name}.browser.json")
-        for step in (self._run("rm", "-f", *paths), self._browser("close")):
+        close = ("agent-browser", "--session", self._browser_session, "close")
+        for command in (("rm", "-f", *paths), close):
             try:
-                await step
+                await self._run(*command, timeout=_CLEANUP_TIMEOUT)
             except IdentityUnavailableError as exc:
                 logger.warning("Cleaning up after a browser login: %s", exc)
 
@@ -270,6 +290,28 @@ class SandboxAuth:
         # A page that keeps polling never becomes idle; the health check decides anyway.
         with contextlib.suppress(IdentityUnavailableError):
             await self._browser("wait", "--load", "networkidle")
+
+
+async def _finish(work: Coroutine[Any, Any, None]) -> None:
+    """Wait until ``work`` is done, even if this task is cancelled again meanwhile."""
+    task = asyncio.create_task(work)
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None:
+        raise cancelled
+    task.result()
+
+
+def _save_run() -> None:
+    """Note in run.json that a session is in use, in case the process is killed."""
+    from airaider.report.state import get_global_report_state
+
+    if (state := get_global_report_state()) is not None:
+        state.save_run_data()
 
 
 def _to_host(state: str, sandbox_host: str, host: str) -> str:

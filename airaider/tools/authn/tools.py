@@ -102,8 +102,6 @@ async def get_session(ctx: RunContextWrapper, identity: str) -> str:
         return _dump({"success": False, "error": "This run has no auth profile"})
     try:
         data = await sandbox.deliver(identity)
-        inner = ctx.context if isinstance(ctx.context, dict) else {}
-        sandbox.manager.note_use(str(inner.get("agent_id") or ""), identity)
     except IdentityUnavailableError as exc:
         return _failure(identity, str(exc))
     return _dump(_description(identity, data))

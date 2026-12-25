@@ -10,12 +10,12 @@ import math
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from airaider.authn import scope
+from airaider.authn import clock, scope
 from airaider.authn.client import (
     LeftOriginError,
     OriginClient,
@@ -30,6 +30,7 @@ from airaider.authn.login import (
     log_in,
     parse_storage_state,
     register_session,
+    renewed_cookies,
 )
 from airaider.report.authentication import timestamp_of
 
@@ -88,7 +89,16 @@ class IdentityState:
     logins: int = 0
     interruptions: int = 0
     issued: int = 0
+    #: The last good check of ``session``.
     verified_at: float = 0.0
+    #: The version whose files are in the sandbox; 0 if there are none.
+    held: int = 0
+    #: The last good check of the session that the agents have; 0 while they have none.
+    held_ok_at: float = 0.0
+    #: Session cookies that the site changes although the session is alive.
+    rotating: set[str] = field(default_factory=set)
+    #: Also true if only an earlier part of a resumed run saw that.
+    rotates: bool = False
     #: Finished periods without a confirmed session, as they appear in run.json.
     gaps: list[dict[str, Any]] = field(default_factory=list)
     #: Start and kind of the period that has not ended yet.
@@ -118,20 +128,37 @@ class IdentityState:
         return None if self.issued else "unused"
 
     def open_gap(self, kind: str) -> None:
-        """The session is not confirmed any more, and it was not since the last good check."""
-        if not self.issued or not self.verified_at:
+        """The session of the agents is not confirmed, and was not since its last good check."""
+        if not self.held_ok_at:
             return  # No agent holds the session, so nothing was tested with it.
-        self.gap_since = self.gap_since or self.verified_at
+        self.gap_since = self.gap_since or self.held_ok_at
         if self.gap_kind != "expired":
             self.gap_kind = kind
 
-    def confirmed(self) -> None:
-        """A check just passed; this also ends a gap."""
-        now = time.time()
+    def confirmed(self, asked_at: float) -> None:
+        """``session`` passed a check that was sent at ``asked_at``."""
+        self.status, self.reason, self.verified_at = "ok", "", asked_at
+        self._settle()
+
+    def delivered(self, version: int) -> None:
+        """The files of ``version`` are in the sandbox now."""
+        if self.held != version:
+            if clock.now() - self.held_ok_at > _FRESH_SECONDS:
+                # Too long ago to say that the session before this one worked until now.
+                self.open_gap("unverified")
+            self.held = version
+        self.held_ok_at = self.held_ok_at or self.verified_at
+        if self.status == "ok":
+            self._settle()
+
+    def _settle(self) -> None:
+        """End a gap, but only once the agents have the session that was confirmed."""
+        if not self.held or self.held != self.version:
+            return
+        self.held_ok_at = self.verified_at
         if self.gap_since:
-            self.gaps.append(self._gap(now))
+            self.gaps.append(self._gap(clock.now()))
             self.gap_since, self.gap_kind = 0.0, ""
-        self.status, self.reason, self.verified_at = "ok", "", now
 
     def _gap(self, end: float) -> dict[str, Any]:
         return {
@@ -191,7 +218,6 @@ class AuthManager:
         #: Gaps of earlier parts of the run whose identity is no longer in the profile.
         self._earlier_gaps: list[dict[str, Any]] = []
         self._indicator_ok: set[tuple[str, ...]] = set()
-        self._first_use: dict[tuple[str, str], float] = {}
         self._told: set[tuple[str, ...]] = set()
 
     def __repr__(self) -> str:
@@ -205,8 +231,11 @@ class AuthManager:
             )
         return state
 
-    def _probe(self, state: IdentityState, session: Session) -> tuple[Health, str]:
-        """Ask the logged-in indicator. Redirects are not followed: they mean 'log in'."""
+    def _probe(self, state: IdentityState, session: Session) -> tuple[Health, str, Session]:
+        """Ask the logged-in indicator. Redirects are not followed: they mean 'log in'.
+
+        Also returns the session as the answer left it.
+        """
         identity = state.identity
         check = identity.check
         client = OriginClient({identity.origin}, verify_tls=self.profile.verify_tls)
@@ -214,7 +243,7 @@ class AuthManager:
         try:
             page = client.request("GET", identity.check_url, headers=session.headers)
         except (RequestFailedError, LeftOriginError) as exc:
-            return "error", f"the check request failed: {exc}"
+            return "error", f"the check request failed: {exc}", session
         finally:
             client.close()
             self._respect_wait(state, client)
@@ -224,21 +253,23 @@ class AuthManager:
             and (check.absent_text is None or check.absent_text not in page.text)
         )
         if logged_in and identity.check_user and not _names_user(page.text, identity.check_user):
-            return "expired", "the check page does not show the expected user"
+            return "expired", "the check page does not show the expected user", session
         if logged_in:
             # Servers with sliding sessions renew the cookie on any request.
             if session.cookies and client.cookies != session.cookies:
-                session.cookies = merge_cookies(session.cookies, client.cookies)
-            return "ok", ""
+                cookies = merge_cookies(session.cookies, client.cookies)
+                session = replace(session, cookies=cookies)
+            return "ok", "", session
         if page.status == 429 or page.status >= 500:
-            return "error", f"the check answered HTTP {page.status}"
+            return "error", f"the check answered HTTP {page.status}", session
         if page.status != check.status:
-            return "expired", f"the check answered HTTP {page.status}, expected {check.status}"
-        return "expired", "the check page does not show the expected text"
+            reason = f"the check answered HTTP {page.status}, expected {check.status}"
+            return "expired", reason, session
+        return "expired", "the check page does not show the expected text", session
 
     def _respect_wait(self, state: IdentityState, client: OriginClient) -> None:
         if client.wait:
-            state.account.wait_until = max(state.account.wait_until, time.time() + client.wait)
+            state.account.wait_until = max(state.account.wait_until, clock.now() + client.wait)
 
     def _require_meaningful_check(self, state: IdentityState) -> None:
         """An indicator that also passes without a login would hide every failure."""
@@ -246,7 +277,7 @@ class AuthManager:
         key = (identity.check_url, repr(identity.check), identity.check_user)
         if key in self._indicator_ok:
             return
-        health, reason = self._probe(state, Session())
+        health, reason, _ = self._probe(state, Session())
         if health == "ok":
             raise LoginError(
                 "the check also passes without a login, so it proves nothing; "
@@ -262,7 +293,7 @@ class AuthManager:
         client = OriginClient(
             {identity.origin, identity.login_origin},
             verify_tls=self.profile.verify_tls,
-            on_credentials=lambda: self._count_attempt(state),
+            on_credentials=lambda: self._spend_attempt(state),
         )
         try:
             self._require_attempt_left(state)
@@ -284,10 +315,16 @@ class AuthManager:
         with state.lock:
             state.account.failed_attempts += 1
 
+    def _spend_attempt(self, state: IdentityState) -> None:
+        """Check the limit and count in one step: identities can share an account."""
+        with state.lock:
+            self._require_attempt_left(state)
+            self._count_attempt(state)
+
     def _require_attempt_left(self, state: IdentityState) -> None:
         if state.exhausted:
             raise LoginError("no login attempt is left for this account")
-        wait = state.account.wait_until - time.time()
+        wait = state.account.wait_until - clock.now()
         if wait > 0:
             raise LoginError(
                 f"the server asked to slow down (HTTP 429); try again in {math.ceil(wait)} s"
@@ -305,46 +342,88 @@ class AuthManager:
         logger.warning("Login of identity %s: %s (%s)", state.identity.name, state.status, reason)
 
     def _accept(self, state: IdentityState, session: Session) -> None:
-        """Store a new session if the indicator confirms it, else raise ``LoginError``."""
-        health, reason = self._probe(state, session)
+        """Take a new session if the indicator confirms it, else raise ``LoginError``."""
+        asked_at = clock.now()
+        health, reason, session = self._probe(state, session)
+        if health == "ok" and session.cookies:
+            # The session is certainly alive now. A session cookie that changes all the same
+            # belongs to a site that rotates it, and says nothing in a later check.
+            second_at = clock.now()
+            health, reason, after = self._probe(state, session)
+            state.rotating |= renewed_cookies(session, after)
+            state.rotates = state.rotates or bool(state.rotating)
+            session = after
+            if health == "ok":
+                asked_at = second_at
+            elif health == "error":
+                health = "ok"  # The first answer counts.
         if health != "ok":
             raise LoginError(f"logged in, but {reason}")
-        self._store(state, session)
+        self._replace(state, session, asked_at, old_confirmed=self._old_session_works(state))
         state.logins += 1
         state.account.failed_attempts = 0
         logger.info("Identity %s is logged in", state.identity.name)
 
-    def _store(self, state: IdentityState, session: Session) -> None:
+    def _old_session_works(self, state: IdentityState) -> bool:
+        """Ask once more for the session that the agents have, right before it is replaced."""
+        if not state.held_ok_at or state.gap_since:
+            return True  # Nobody has one, or its gap is open already.
+        old = state.session
+        if old is None or state.held != state.version or state.account.wait_until > clock.now():
+            return False
+        asked_at = clock.now()
+        health, _, after = self._probe(state, old)
+        if health != "ok" or renewed_cookies(old, after) - state.rotating:
+            return False
+        state.held_ok_at = asked_at
+        return True
+
+    def _replace(
+        self, state: IdentityState, session: Session, asked_at: float, *, old_confirmed: bool
+    ) -> None:
+        """The only place where an identity gets another session, whatever the reason.
+
+        The time since the last good check is a gap unless the old session was confirmed
+        right before. The gap lasts until the new session is in the sandbox.
+        """
+        if not old_confirmed:
+            state.open_gap("unverified")
         register_session(state.identity, session)
         state.credentials |= credentials_in(state.identity, session)
         state.session = session
         state.version += 1
-        state.confirmed()
+        state.confirmed(asked_at)
 
     def _verify(self, state: IdentityState) -> Health:
         """Check the current session and record what we learned."""
         session = state.session
         if session is None:
             return "expired"
-        if state.account.wait_until > time.time():
+        if state.account.wait_until > clock.now():
             # The server asked for a pause, so nothing new can be learned now.
             state.status, state.reason = "unverified", "the server asked to slow down (HTTP 429)"
             state.open_gap("unverified")
             return "error"
-        cookies = session.cookies
-        health, reason = self._probe(state, session)
+        # Not the time of the answer: the session can end while that is on its way.
+        asked_at = clock.now()
+        health, reason, after = self._probe(state, session)
         if health == "expired" and state.identity.method == "basic":
             # Every request carries the password, so this was a failed login as well.
             self._count_attempt(state)
-        if health == "ok":
-            state.confirmed()
-            if session.cookies is not cookies:
-                self._store(state, session)
-        elif health == "error":
+        if health == "error":
             state.status, state.reason = "unverified", reason
             state.open_gap("unverified")
-        else:
+        elif health == "expired":
             state.open_gap("expired")
+        elif after is session:
+            state.confirmed(asked_at)
+        else:
+            # "Remember me" logs in again without a word, and the check then passes for a
+            # session that the agents do not have.
+            silent_login = renewed_cookies(session, after) - state.rotating
+            if not silent_login and state.held_ok_at and state.held == state.version:
+                state.held_ok_at = asked_at
+            self._replace(state, after, asked_at, old_confirmed=not silent_login)
         return health
 
     def refresh(self, name: str) -> IdentityState:
@@ -365,7 +444,7 @@ class AuthManager:
                 expires = session.expires_at
                 expiring = expires is not None and expires - time.time() < _EXPIRY_MARGIN
                 # A token that lives shorter than the margin is used until it is refused.
-                if expiring and time.time() - state.verified_at < _FRESH_SECONDS:
+                if expiring and clock.now() - state.verified_at < _FRESH_SECONDS:
                     expiring = False
                 # Also before a planned renewal: it must not hide a session that is gone.
                 health = self._verify(state)
@@ -379,7 +458,7 @@ class AuthManager:
                 return state
             self._log_in(state)
             first_failure = state.logins == 0 and state.failed_attempts == 1
-            waiting = state.account.wait_until > time.time()
+            waiting = state.account.wait_until > clock.now()
             if first_failure and state.identity.totp and not state.exhausted and not waiting:
                 # The first code may have been used moments ago, by auth-check or by a
                 # person. Servers accept a code once, so try the next one before failing.
@@ -390,7 +469,7 @@ class AuthManager:
         """A working session and its version, for delivery into the sandbox."""
         state = self.state(name)
         with state.lock:
-            fresh = state.status == "ok" and time.time() - state.verified_at < _FRESH_SECONDS
+            fresh = state.status == "ok" and clock.now() - state.verified_at < _FRESH_SECONDS
             if not fresh or state.session is None:
                 self.refresh(name)
             if state.session is None:
@@ -429,8 +508,8 @@ class AuthManager:
         return state
 
     def browser_credentials_leave(self, name: str) -> None:
-        """Count a browser login right before its password is typed."""
-        self._count_attempt(self.state(name))
+        """Count a browser login right before its password is typed, or refuse it."""
+        self._spend_attempt(self.state(name))
 
     def browser_attempt_failed(self, name: str, reason: str) -> None:
         state = self.state(name)
@@ -446,36 +525,67 @@ class AuthManager:
                 self.refresh(name)
         return list(self.states.values())
 
-    def refresh_issued(self, names: Collection[str] | None = None) -> list[str]:
-        """Health check of the sessions the agents hold; names whose session changed."""
-        changed = []
-        for name, state in self.states.items():
-            if names is not None and name not in names:
-                continue
-            if state.issued and not state.identity.is_anonymous:
-                version = state.version
-                self.refresh(name)
-                if state.version != version:
-                    changed.append(name)
-        return changed
+    def in_use(self, names: Collection[str] | None = None) -> list[str]:
+        """Identities, all or of ``names``, whose session an agent asked for."""
+        return [
+            name
+            for name, state in self.states.items()
+            if state.issued and not state.identity.is_anonymous and (names is None or name in names)
+        ]
 
-    def note_use(self, agent: str, name: str) -> None:
-        """Remember when an agent first asked for a session."""
-        self._first_use.setdefault((agent, name), time.time())
+    def current(self, name: str) -> tuple[Session, int]:
+        """The session as it is now, without a check."""
+        state = self.state(name)
+        with state.lock:
+            if state.session is None:
+                raise IdentityUnavailableError(state.reason or "no session")
+            return state.session, state.version
+
+    def outdated(self, name: str) -> bool:
+        """Whether the sandbox has an older session than this process."""
+        state = self.state(name)
+        with state.lock:
+            return state.session is not None and state.held != state.version
+
+    def delivered(self, name: str, version: int) -> None:
+        """The session files of ``version`` are in the sandbox."""
+        state = self.state(name)
+        with state.lock:
+            state.issued += 1
+            if not state.identity.is_anonymous:
+                state.delivered(version)
+
+    def not_confirmed(self, name: str) -> None:
+        """A check or a delivery broke off, so the session of the agents may be dead."""
+        state = self.state(name)
+        with state.lock:
+            state.open_gap("unverified")
+
+    def sandbox_emptied(self, *, work_is_over: bool = False) -> None:
+        """No session file is in the sandbox any more.
+
+        ``work_is_over`` after the last check of a scan: no agent can use a session until
+        the run is resumed, so that time is no gap.
+        """
+        for state in self.states.values():
+            with state.lock:
+                state.held = 0
+                if work_is_over and not state.gap_since:
+                    state.held_ok_at = 0.0
 
     def untold_gaps(self, agent: str, names: Collection[str]) -> list[dict[str, Any]]:
-        """Gaps that can concern the work of ``agent`` and that it was not told about yet."""
+        """Gaps that ``agent`` was not told about yet.
+
+        Also gaps before its own first request: it may record what another agent tested.
+        One that was told while it was open is told again when its end is known.
+        """
         found = []
         for name, state in self.states.items():
             if names and name not in names:
                 continue
             for gap in state.all_gaps:
                 key = (agent, name, str(gap["from"]), str(gap["to"]))
-                started_later = gap["to"] and (
-                    self._first_use.get((agent, name), 0.0)
-                    >= datetime.fromisoformat(gap["to"]).timestamp()
-                )
-                if key not in self._told and not started_later:
+                if key not in self._told:
                     self._told.add(key)
                     found.append(gap)
         return found
@@ -497,9 +607,12 @@ class AuthManager:
     def restore(self, earlier: dict[str, Any]) -> None:
         """Take over what an earlier part of a resumed run recorded.
 
-        An identity that had lost its session continues its gap, which a login ends now.
-        Any other problem stays: a resume that works does not undo it.
+        An identity that had lost its session continues its gap, until the agents have a new
+        one. If the run was cut off while a session was in use, nobody knows how long that
+        worked, so a gap starts at its last good check. Any other problem stays: a resume
+        that works does not undo it.
         """
+        times = [timestamp_of(earlier.get("recorded_at"))]
         for row in _rows(earlier, "identities"):
             if (state := self.states.get(str(row.get("name")))) is not None:
                 state.issued += _count(row.get("sessions_issued"))
@@ -507,16 +620,26 @@ class AuthManager:
                 state.account.failed_attempts = max(
                     state.failed_attempts, _count(row.get("failed_attempts"))
                 )
+                state.rotates = state.rotates or row.get("rotates_session_cookie") is True
+                last = timestamp_of(row.get("last_verified_at"))
+                times.append(last)
+                if last and state.issued and row.get("in_use") is not False:
+                    state.held_ok_at = last
+                    state.open_gap("unverified")
         continued = set()
         for gap in _rows(earlier, "gaps"):
             name = str(gap.get("identity"))
             start = timestamp_of(gap.get("from"))
+            times += [start, timestamp_of(gap.get("to"))]
             state = self.states.get(name)
             if state is None or start is None or gap.get("to"):
                 (self._earlier_gaps if state is None else state.gaps).append(gap)
                 continue
             state.gap_since, state.gap_kind = start, str(gap.get("kind"))
+            state.held_ok_at = state.held_ok_at or start
             continued.add(name)
+        # The clock can have been set back since.
+        clock.advance_to(max(moment or 0.0 for moment in times))
         problems: dict[tuple[str, str], dict[str, str]] = {}
         for item in [*_rows(earlier, "earlier_problems"), *_rows(earlier, "problems")]:
             entry = {key: str(item.get(key, "")) for key in ("identity", "problem", "reason")}
@@ -559,6 +682,7 @@ class AuthManager:
         blocking = [item for item in problems if item["problem"] != "unused"]
         return {
             "profile_sha256": self.profile.sha256,
+            "recorded_at": _iso(clock.now()),
             "complete": not blocking and not self.earlier_problems,
             "problems": problems,
             "earlier_problems": self.earlier_problems,
@@ -579,7 +703,10 @@ class AuthManager:
                     "failed_attempts": state.failed_attempts,
                     "interruptions": state.interruptions,
                     "sessions_issued": state.issued,
-                    "last_verified_at": _iso(state.verified_at),
+                    # Of the session that the agents have, where they have one.
+                    "last_verified_at": _iso(state.held_ok_at or state.verified_at),
+                    "in_use": bool(state.held_ok_at),
+                    "rotates_session_cookie": state.rotates,
                 }
                 for name, state in self.states.items()
             ],

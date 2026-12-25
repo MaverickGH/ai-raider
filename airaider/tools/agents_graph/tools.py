@@ -12,6 +12,7 @@ from typing import Any, Literal, get_args
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn import sandbox_auth
 from airaider.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
 from airaider.core.execution import notify_parent_on_terminal
 from airaider.core.hooks import LLM_TURN_KEY
@@ -617,7 +618,19 @@ async def create_agent(
     )
 
 
-@function_tool(timeout=30)
+async def _untold_session_gaps(agent_id: str) -> str:
+    """Periods without a session that concern the report of an agent to its parent.
+
+    The parent can have been told about them earlier and would not ask again, so the agent
+    that did the work has to hear about them before it hands the result over.
+    """
+    sandbox = sandbox_auth()
+    if sandbox is None:
+        return ""
+    return await sandbox.confirm_before_recording(agent_id, [], refused="Not finished")
+
+
+@function_tool(timeout=180)
 async def agent_finish(
     ctx: RunContextWrapper,
     result_summary: str,
@@ -699,6 +712,9 @@ async def agent_finish(
             ensure_ascii=False,
             default=str,
         )
+
+    if report_to_parent and (problem := await _untold_session_gaps(me)):
+        return json.dumps({"success": False, "error": problem}, ensure_ascii=False)
 
     filed_reports = _filed_reports_by(me)
     filed_report_ids = [str(r.get("id")) for r in filed_reports]

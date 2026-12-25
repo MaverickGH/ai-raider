@@ -80,6 +80,12 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "no recorded result rests on it",
         "ru": "ни один записанный результат на нём не основан",
     },
+    "auth_rotation_title": {
+        "en": "Identities whose session cookie the site changes during a session, so that a "
+        "silent new login after a lost session cannot be detected",
+        "ru": "Учётные записи, у которых сайт меняет сессионную cookie во время сессии, поэтому "
+        "незаметный повторный вход после потери сессии обнаружить нельзя",
+    },
     "auth_same_title": {
         "en": "Identities that may be the same account; access-control tests between them "
         "prove nothing",
