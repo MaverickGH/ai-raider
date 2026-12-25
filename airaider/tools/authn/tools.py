@@ -106,7 +106,7 @@ async def list_identities(ctx: RunContextWrapper) -> str:
         if state is not None and state.reason:
             row["reason"] = state.reason
     answer: dict[str, Any] = {"success": True, "identities": rows}
-    if warnings := manager.warnings():
+    if warnings := manager.same_accounts():
         answer["same_account_warnings"] = warnings
     return _dump(answer)
 

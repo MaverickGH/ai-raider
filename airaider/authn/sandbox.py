@@ -42,6 +42,8 @@ _BROWSER_TIMEOUT = 60.0
 _FORM_LIMIT = 10.0
 #: How long a login may take after its button was pressed.
 _LOGIN_LIMIT = 20.0
+#: What is wrong with a page that a script may still be building.
+_MAY_CHANGE = ("missing", "closed", "failed")
 #: Between two looks at the page.
 _LOOK_PAUSE = 0.3
 #: A page that changes has no answer for a moment, a broken browser has none at all.
@@ -278,7 +280,9 @@ class SandboxAuth:
             state = await asyncio.to_thread(self.manager.begin_browser_attempt, name)
             identity = state.identity
             chosen = {
-                kind: getattr(identity.auth, f"{kind}_selector") or selectors.get(kind, "")
+                kind: page.one_form(
+                    getattr(identity.auth, f"{kind}_selector") or selectors.get(kind, "")
+                )
                 for kind in ("username", "password", "submit", "otp")
             }
             missing = [kind for kind in ("username", "password", "submit") if not chosen[kind]]
@@ -314,6 +318,7 @@ class SandboxAuth:
             # Text of the target could talk the agent into the fields of a public form.
             inputs=[] if own["password"] else [("password", "password")],
             same_form=not (own["password"] and own["submit"]),
+            takes=["username"],
         )
         password, otp = identity.secrets["password"], chosen["otp"]
         code_form = page.Step(
@@ -321,13 +326,17 @@ class SandboxAuth:
             fields=[("otp", otp)],
             inputs=[] if own["otp"] else [("otp", "")],
             sends="otp",
+            takes=["otp"],
         )
         await self._open_login_page(name, url, form)
-        visitor = await self._first_look(name, chosen["password"], "", password)
+        visitor = await self._first_look(name, chosen["password"], otp, password)
         await asyncio.to_thread(self.manager.require_no_visitor, name, visitor.state)
         await self._type(name, form, "username", identity.username)
-        # Some pages go to another site once they know the user. That costs no attempt.
-        await self._require(form)
+        # Some pages go to another site once they know the user, or ask for the password in a
+        # second step. That costs no attempt.
+        await self._require(replace(form, takes=["password"]))
+        if visitor.code_field:
+            await self._require(code_form)
         await asyncio.to_thread(self.manager.browser_credentials_leave, name)
         await self._type(name, form, "password", password)
         before = await self._first_look(name, chosen["password"], otp, password)
@@ -335,7 +344,7 @@ class SandboxAuth:
             # One form asks for everything, so it is sent once.
             await self._type_code(name, code_form)
             before, otp = await self._first_look(name, chosen["password"], "", password), ""
-        sending = replace(form, fields=form.fields[1:])
+        sending = replace(form, fields=form.fields[1:], takes=[])
         problem, detail = await self._then(sending, "click", chosen["submit"])
         if problem != "ok":
             raise IdentityUnavailableError(_problem(problem, detail))
@@ -343,9 +352,10 @@ class SandboxAuth:
             return
         await self._require_login_page(name)
         # Some pages send the code as soon as its last digit is typed.
+        await self._require(code_form)
         before = await self._first_look(name, otp, "", password)
         code = await self._type_code(name, code_form)
-        problem, detail = await self._then(code_form, "press", "Enter")
+        problem, detail = await self._then(replace(code_form, takes=[]), "press", "Enter")
         if problem not in ("ok", "missing", "origin"):  # else the page sent it already
             raise IdentityUnavailableError(_problem(problem, detail))
         await self._wait_for_login(name, before, otp, "", code)
@@ -353,12 +363,13 @@ class SandboxAuth:
     async def _require(self, step: page.Step) -> None:
         """The page is right, twice in a row: a script may be leaving it just now."""
         good = 0
-        for _ in range(_MAX_FAILED_LOOKS):
+        deadline = time.monotonic() + _FORM_LIMIT
+        while True:
             problem, detail = await self._on_page(step)
             good = good + 1 if problem == "ok" else 0
             if good == 2:
                 return
-            if problem not in ("ok", "missing", "failed"):
+            if problem != "ok" and (problem not in _MAY_CHANGE or time.monotonic() >= deadline):
                 break
             await asyncio.sleep(_LOOK_PAUSE)
         raise IdentityUnavailableError(_problem(problem, detail))
@@ -381,13 +392,13 @@ class SandboxAuth:
             problem, detail = await self._on_page(form)
             while (
                 # A page that is just changing has no answer for a moment.
-                problem in ("missing", "failed") and status < 400 and time.monotonic() < deadline
+                problem in _MAY_CHANGE and status < 400 and time.monotonic() < deadline
             ):
                 await asyncio.sleep(_LOOK_PAUSE)
                 problem, detail = await self._on_page(form)
             if problem == "ok":
                 return
-            if problem not in ("missing", "failed"):
+            if problem not in _MAY_CHANGE:
                 raise IdentityUnavailableError(_problem(problem, detail))
             if status == 429:
                 self.manager.slow_down(name, retry_after(retry))
@@ -564,6 +575,13 @@ def _save_run() -> None:
         state.save_run_data()
 
 
+_TWO_STEPS = (
+    ". A login page that shows the password field only after a button such as Next is not "
+    "supported; use form or json, or import a storage_state"
+)
+_FIELD_NAMES = {"username": "user name", "otp": "one-time code"}
+
+
 def _problem(kind: str, detail: str) -> str:
     """What the user or the agent has to know about a page that was not used."""
     if kind in ("origin", "target"):
@@ -579,6 +597,11 @@ def _problem(kind: str, detail: str) -> str:
             "sent. If this address is yours, declare it as auth_origin"
         ),
         "missing": f"the page has no element for the {detail} selector",
+        "closed": (
+            f"the field of the {detail} selector takes no input: it is hidden, disabled or gives "
+            f"the focus away; the {_FIELD_NAMES.get(detail, detail)} was not typed"
+            f"{_TWO_STEPS if detail == 'password' else ''}"
+        ),
         "field": (
             f"the {detail} selector does not lead to an input for it"
             f"{' (type=password)' if detail == 'password' else ''}; nothing was typed. Choose "

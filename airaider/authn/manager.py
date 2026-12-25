@@ -237,10 +237,13 @@ class AuthManager:
             )
         return state
 
-    def _probe(self, state: IdentityState, session: Session) -> tuple[Health, str, Session]:
+    def _probe(
+        self, state: IdentityState, session: Session, *, visitor: bool = False
+    ) -> tuple[Health, str, Session]:
         """Ask the logged-in indicator. Redirects are not followed: they mean 'log in'.
 
-        Also returns the session as the answer left it.
+        Also returns the session as the answer left it. A site may fail for a ``visitor``,
+        with a 5xx, and that is no login either.
         """
         identity = state.identity
         check = identity.check
@@ -266,7 +269,7 @@ class AuthManager:
                 cookies = merge_cookies(session.cookies, client.cookies)
                 session = replace(session, cookies=cookies)
             return "ok", "", session
-        if page.status == 429 or page.status >= 500:
+        if page.status == 429 or (page.status >= 500 and not visitor):
             return "error", f"the check answered HTTP {page.status}", session
         if page.status != check.status:
             reason = f"the check answered HTTP {page.status}, expected {check.status}"
@@ -297,7 +300,7 @@ class AuthManager:
         """Many sites give every visitor a session. The check must not accept that one."""
         if not cookies_for(visitor.cookies, state.identity.check_url):
             return
-        health, reason, _ = self._probe(state, visitor)
+        health, reason, _ = self._probe(state, visitor, visitor=True)
         if health == "ok":
             raise LoginError(
                 "the check also passes with the cookies of the login page, before anybody logged "
@@ -497,19 +500,24 @@ class AuthManager:
     def _learn_renewal(
         self, state: IdentityState, session: Session, asked_at: float, names: set[str]
     ) -> tuple[Session, float]:
-        """See whether a cookie that changed once changes again, on a session that is alive.
+        """See which cookies that changed once go on changing, on a session that is alive.
 
-        The first change stays a gap: it may have been a new login. The next ones are none.
+        The first change stays a gap: it may have been a new login. Some sites change the
+        session id once more after a login, so only two more changes in a row count.
         """
-        time.sleep(_RENEWAL_PAUSE)
-        second_at = clock.now()
-        health, _, after = self._probe(state, session)
-        if health != "ok":
-            return session, asked_at
-        if renewed_cookies(session, after) & names:
-            state.rotating |= names
-            state.rotates = True
-        return after, second_at
+        for _ in range(2):
+            time.sleep(_RENEWAL_PAUSE)
+            next_at = clock.now()
+            health, _, after = self._probe(state, session)
+            if health != "ok":
+                return session, asked_at
+            names = names & renewed_cookies(session, after)
+            session, asked_at = after, next_at
+            if not names:
+                return session, asked_at
+        state.rotating |= names
+        state.rotates = True
+        return session, asked_at
 
     def refresh(self, name: str) -> IdentityState:
         """Make sure the identity is logged in, spending one login attempt at most.
@@ -690,6 +698,20 @@ class AuthManager:
         return found
 
     def warnings(self) -> list[dict[str, Any]]:
+        """What makes results doubtful although every login works."""
+        unnamed = [
+            name
+            for name, state in self.states.items()
+            if not state.identity.is_anonymous
+            and not state.identity.check_user
+            and state.identity.check.text is None
+        ]
+        found = self.same_accounts()
+        if unnamed:
+            found.append({"kind": "check_without_user", "identities": unnamed})
+        return found
+
+    def same_accounts(self) -> list[dict[str, Any]]:
         """Pairs of identities that look like one account, which makes comparing them useless."""
         found = []
         states = [state for state in self.states.values() if not state.identity.is_anonymous]

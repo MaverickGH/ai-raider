@@ -62,6 +62,13 @@ class AuthApp:
         self.rotate = False
         #: The login page gives everybody a session, and /me shows a page for it.
         self.visitors = False
+        #: /me answers a visitor with this status.
+        self.visitor_status = 0
+        #: After a login by "remember me" the next answer changes the session id once more,
+        #: or a second cookie appears that every answer changes.
+        self.regenerate = False
+        self.stamp = False
+        self._renew_once: set[str] = set()
         self.used_codes: set[tuple[str, str]] = set()
         app = self
 
@@ -171,10 +178,23 @@ class AuthApp:
             '<input name="code" autocomplete="one-time-code"></form>'
         )
         user = self._user(handler)
+        sent = re.search(r"sid=([^;]+)", handler.headers.get("Cookie", ""))
+        stamp = f"auth_token=token-{time.time_ns():x}; Path=/; HttpOnly"
         remembered = re.search(r"remember=(\w+)", handler.headers.get("Cookie", ""))
         if path == "/me" and user is None and self.remember and remembered:
             user = remembered.group(1)[::-1]
-            cookie = f"sid={self._new_session(user)}; Path=/; HttpOnly"
+            sid = self._new_session(user)
+            self._renew_once |= {sid} if self.regenerate else set()
+            second = {"set_cookie": stamp} if self.stamp else {}
+            cookie = f"sid={sid}; Path=/; HttpOnly"
+            reply(200, f"Signed in as {user}", Set_Cookie=cookie, **second)
+        elif path == "/me" and user == "visitor" and self.visitor_status:
+            reply(self.visitor_status)
+        elif path == "/me" and "auth_token=" in handler.headers.get("Cookie", ""):
+            reply(200, f"Signed in as {user}", Set_Cookie=stamp)
+        elif path == "/me" and sent and sent.group(1) in self._renew_once:
+            self._renew_once.clear()
+            cookie = f"sid={self._new_session(str(user))}; Path=/; HttpOnly"
             reply(200, f"Signed in as {user}", Set_Cookie=cookie)
         elif path == "/me" and user and self.rotate:
             cookie = f"sid={self._new_session(user)}; Path=/; HttpOnly"

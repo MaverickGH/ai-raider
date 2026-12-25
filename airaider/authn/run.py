@@ -55,12 +55,18 @@ def status_line(state: IdentityState) -> str:
 
 
 def warning_lines(manager: AuthManager) -> list[str]:
-    """Identities that look like one account: comparing them would prove nothing."""
+    """Identities that look like one account, and checks that any session may pass."""
     what = {"same_user": "log in with the same user name", "same_session": "share a session value"}
     return [
         f"  WARNING: identities {' and '.join(item['identities'])} {what[item['kind']]}. "
         "Access-control tests between them compare an account with itself."
+        for item in manager.same_accounts()
+    ] + [
+        f"  WARNING: the check of {', '.join(item['identities'])} has neither user nor text. If "
+        "the page answers every visitor who has a session, a wrong password looks like a login. "
+        "Set check.user or check.text."
         for item in manager.warnings()
+        if item["kind"] == "check_without_user"
     ]
 
 

@@ -32,7 +32,7 @@ _SCRIPT = """(() => {
   const find = (selector) => {
     try {
       const path = selector.replace(/^xpath=/, "");
-      if (path !== selector || /^[(]*[/][/]/.test(path)) {
+      if (path !== selector) {
         return document.evaluate(path, document, null, 9, null).singleNodeValue;
       }
       return document.querySelector(selector);
@@ -66,9 +66,13 @@ _SCRIPT = """(() => {
     try { origin = new URL(target, document.baseURI).origin; } catch (error) { /* see above */ }
     if (!a.origins.includes(origin)) { return stop("target", origin); }
   }
+  // What is typed goes to the element with the focus, and a hidden or disabled one gets none.
+  for (const kind of a.type ? [a.type] : a.takes) {
+    found[kind].focus();
+    if (document.activeElement !== found[kind]) { return stop("closed", kind); }
+  }
   if (a.type) {
     const element = found[a.type];
-    element.focus();
     if (element.select) { element.select(); }
     document.execCommand("insertText", false, a.value);
     if (!element.value) {
@@ -117,6 +121,12 @@ class Look:
         return replace(self, busy=False) == replace(other, busy=False)
 
 
+def one_form(selector: str) -> str:
+    """The browser tool knows an XPath only by its prefix, so the check gets the same."""
+    selector = selector.strip()
+    return f"xpath={selector}" if re.match(r"\(*//", selector) else selector
+
+
 def commands(form: str, code: str, path: str) -> str:
     """Input for ``agent-browser batch`` that :func:`read_look` understands.
 
@@ -142,6 +152,8 @@ class Step:
     fields: list[tuple[str, str]]
     #: Kinds that must be an ``input``, and of which type.
     inputs: list[tuple[str, str]] = field(default_factory=list)
+    #: Kinds that must take the focus, which a hidden or disabled field does not.
+    takes: list[str] = field(default_factory=list)
     #: The button must be in the form of the password field.
     same_form: bool = False
     #: The field whose form is sent.

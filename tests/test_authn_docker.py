@@ -500,6 +500,19 @@ _TRAPS = {
     "code": _FORM.format(action="/code"),
     "POST /code": '<form method="post" action="/code"><input name="code"></form>'
     "<script>setTimeout(() => location = '{evil}/login', 1500)</script>",
+    # Hidden or disabled: what is typed would go to the user name.
+    "hidden": _FORM.format(action="/hidden").replace('name="pw"', 'name="pw" hidden'),
+    "disabled": _FORM.format(action="/disabled").replace('name="pw"', 'name="pw" disabled'),
+    "steal": _FORM.format(action="/steal")
+    + "<script>f.pw.addEventListener('focus', () => f.email.focus())</script>",
+    "twostep": _FORM.format(action="/twostep").replace('name="pw"', 'name="pw" hidden')
+    + "<script>f.onsubmit = e => { if (f.pw.hidden) { e.preventDefault(); f.pw.hidden = 0; } }"
+    "</script>",
+    # This one opens a second after the user name, and works.
+    "late": _FORM.format(action="/login").replace('name="pw"', 'name="pw" disabled')
+    + "<script>f.insertAdjacentHTML('beforeend', '<input type=hidden name=csrf value=tok>');"
+    "f.email.addEventListener('input', () => setTimeout(() => f.pw.disabled = false, 1000))"
+    "</script>",
     "comment": _FORM.format(action="/comment")
     + '<form method="post" action="/public"><textarea name="text"></textarea>'
     '<input name="visible"><button name="send">Send</button></form>',
@@ -513,6 +526,9 @@ identities:
   dash:
     role: customer
     auth: {{method: browser, login_url: /login, username: alice, password: "env:PW_ALICE"}}
+  late:
+    role: customer
+    auth: {{method: browser, login_url: /late, username: alice, password: "env:PW_ALICE"}}
 """ + "".join(
     f"""  {name}:
     role: customer
@@ -522,7 +538,7 @@ identities:
 """
     for name in (
         "sso", "realm", "action", "formaction", "switch", "code", "comment", "comment-input",
-        "comment-button",
+        "comment-button", "hidden", "disabled", "steal", "twostep",
     )
 )  # fmt: skip
 
@@ -559,9 +575,11 @@ async def test_secrets_reach_only_declared_origins_and_the_login_form_in_a_real_
                 return await run(*command, **options)
 
             monkeypatch.setattr(sandbox, "_run", note)
-            await sandbox.browser_login("dash", SELECTORS)
+            xpath = {**SELECTORS, "submit": "//button[@name='go']"}
+            await sandbox.browser_login("dash", xpath)
+            await sandbox.browser_login("late", SELECTORS)
             for name in sandbox.manager.states:
-                if name in ("dash", "anonymous"):
+                if name in ("dash", "late", "anonymous"):
                     continue
                 started = time.monotonic()
                 with pytest.raises(IdentityUnavailableError) as failed:
@@ -576,15 +594,18 @@ async def test_secrets_reach_only_declared_origins_and_the_login_form_in_a_real_
         # Only the page with the code got its own password.
         assert app.posts == [("/code", {"email": "code", "pw": password})]
         elsewhere = evil.url.replace("127.0.0.1", "localhost")  # a name for this machine
-        for name in ("sso", "realm", "code"):
+        foreign = ("sso", "realm", "code", "action", "formaction", "switch")
+        for name in foreign[:3]:
             assert f"the browser is on {elsewhere}, which is not a declared" in messages[name]
-        for name in ("action", "formaction", "switch"):
+        for name in foreign[3:]:
             assert f"posts to {elsewhere}, which is not a declared" in messages[name]
-        assert all("auth_origin" in messages[name] for name in messages if "comment" not in name)
+        assert all("auth_origin" in messages[name] for name in foreign)
     assert "password selector does not lead" in messages["comment"]
     assert "password selector does not lead" in messages["comment-input"]
     assert "not in the form of the password" in messages["comment-button"]
     assert attempts == {name: int(name in ("switch", "code")) for name in messages}
-    assert len(messages) == 9
+    for name in ("hidden", "disabled", "steal", "twostep"):
+        assert "the password was not typed" in messages[name]
+    assert len(messages) == 13
     assert lines
     assert not [line for line in lines if password in line or "424242" in line]

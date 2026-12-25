@@ -175,6 +175,7 @@ def warning_texts(run_record: dict[str, Any]) -> list[str]:
         f"{', '.join(str(name) for name in item.get('identities') or [])}: "
         f"{t('auth_same_user' if item.get('kind') == 'same_user' else 'auth_same_session')}"
         for item in _problems(run_record, "warnings")
+        if item.get("kind") in ("same_user", "same_session")
     ]
 
 
