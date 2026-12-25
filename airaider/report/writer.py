@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
 import json
 import logging
@@ -31,6 +32,22 @@ _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 _FENCE_RE = re.compile(r"^```([^\n`]*)\r?\n(.*?)\r?\n?```$", re.DOTALL)
 _BACKTICK_RUN = re.compile(r"`+")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_MD_SPECIAL_RE = re.compile(r"([\\`*_\[\]|#!~])")
+
+# Everything after this line in the markdown report is generated, not model prose.
+RETEST_MARKER = "<!-- ai-raider:retest -->"
+
+
+def is_safe_id(value: Any) -> bool:
+    """Whether a finding id can be used as a file name."""
+    return isinstance(value, str) and _SAFE_ID_RE.fullmatch(value) is not None
+
+
+def md_inline(value: object) -> str:
+    """Return untrusted text as one line of inert markdown."""
+    text = html.escape(" ".join(str(value).split()), quote=False)
+    return _MD_SPECIAL_RE.sub(r"\\\1", text)
 
 
 def csv_safe(value: object) -> str:
@@ -137,13 +154,88 @@ def write_run_record(run_dir: Path, run_record: dict[str, Any]) -> None:
     )
 
 
-def write_executive_report(run_dir: Path, final_scan_result: str) -> None:
+def write_executive_report(
+    run_dir: Path, final_scan_result: str, retest: dict[str, Any] | None = None
+) -> None:
     path = run_dir / "penetration_test_report.md"
     with path.open("w", encoding="utf-8") as f:
         f.write(f"# {t('report_title')}\n\n")
         f.write(f"**{t('generated')}:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n")
         f.write(f"{final_scan_result}\n")
+        if retest is not None:
+            f.write(f"\n{RETEST_MARKER}\n\n{render_retest_md(retest)}\n")
     logger.info("Saved final penetration test report to: %s", path)
+
+
+def render_retest_md(document: dict[str, Any]) -> str:
+    """Render the retest section. Every value in it is untrusted."""
+    run = document["original_run"].get("run_name") or "unknown"
+    lines = [
+        f"# {t('retest_section')}\n",
+        t("retest_of_fmt").format(run=md_inline(run)),
+        "",
+        " | ".join(
+            f"**{t(f'retest_{verdict}')}:** {count}"
+            for verdict, count in document["summary"].items()
+        ),
+        "",
+    ]
+    for result in document["results"]:
+        lines.append(f"## {result['finding_id']}: {md_inline(result.get('title', ''))}\n")
+        lines.append(f"**{t('retest_verdict')}:** {t('retest_' + result['verdict'])}")
+        if result.get("reason"):
+            lines.append(f"({t('retest_why_' + result['reason'])})")
+        lines.append("")
+        for label, key in (
+            (t("retest_date"), "date"),
+            (t("severity"), "severity"),
+            (t("detected"), "detected"),
+            (t("target"), "target"),
+            (t("endpoint"), "endpoint"),
+            (t("method"), "method"),
+            ("CVE", "cve"),
+            ("CWE", "cwe"),
+        ):
+            if result.get(key):
+                lines.append(f"- **{label}:** {md_inline(result[key])}")
+        lines.append("")
+        for label, key in (
+            (t("retest_original_evidence"), "original_evidence"),
+            (t("retest_evidence"), "evidence"),
+            (t("retest_control"), "control_evidence"),
+        ):
+            if result.get(key):
+                fence = safe_fence(result[key])
+                lines.extend([f"**{label}:**\n", f"{fence}text", result[key], fence, ""])
+    return "\n".join(lines)
+
+
+def triage_lines(report: dict[str, Any]) -> list[tuple[str, str]]:
+    """The triage decision on a finding as ``(label, text)`` rows, empty when untriaged."""
+    triage = report.get("triage")
+    if not isinstance(triage, dict):
+        return []
+    rows: list[tuple[str, str]] = []
+    if triage.get("reason"):
+        state = t(f"triage_{triage.get('state')}")
+        note = triage.get("note")
+        rows.append((t("triage"), f"{state} ({t(f'triage_note_{note}')})" if note else state))
+        rows.extend(
+            (label, str(triage[key]))
+            for label, key in (
+                (t("reason"), "reason"),
+                (t("author"), "author"),
+                (t("date"), "date"),
+                (t("expires"), "expires"),
+            )
+            if triage.get(key)
+        )
+    possible = triage.get("possible_matches")
+    for match in possible if isinstance(possible, list) else []:
+        if isinstance(match, dict):
+            state = t(f"triage_{match.get('state')}")
+            rows.append((t("triage_possible"), f"{state}: {match.get('reason', '')}"))
+    return rows
 
 
 def write_vulnerabilities(
@@ -157,6 +249,10 @@ def write_vulnerabilities(
     new_reports = [r for r in vulnerability_reports if r["id"] not in saved_vuln_ids]
 
     for report in new_reports:
+        if not is_safe_id(report["id"]):
+            # Kept in the JSON and CSV index; only the file name would be dangerous.
+            logger.error("Finding id %r is not a safe file name; card not written", report["id"])
+            continue
         atomic_write_text(
             vuln_dir / f"{report['id']}.md",
             render_vulnerability_md(report),
@@ -170,9 +266,19 @@ def write_vulnerabilities(
     csv_path = run_dir / "vulnerabilities.csv"
     csv_buf = io.StringIO()
     fieldnames = ["id", "title", "severity", "timestamp", "file"]
+    triaged = any("triage" in report for report in sorted_reports)
+    if triaged:
+        fieldnames += ["state", "active", "reason", "fingerprint"]
     csv_writer = csv.DictWriter(csv_buf, fieldnames=fieldnames, lineterminator="\r\n")
     csv_writer.writeheader()
     for report in sorted_reports:
+        triage = report.get("triage") or {}
+        state_columns = {
+            "state": csv_safe(triage.get("state", "")),
+            "active": csv_safe("yes" if triage.get("active", True) else "no"),
+            "reason": csv_safe(triage.get("reason", "")),
+            "fingerprint": csv_safe(report.get("fingerprint", "")),
+        }
         csv_writer.writerow(
             {
                 "id": csv_safe(report["id"]),
@@ -180,6 +286,7 @@ def write_vulnerabilities(
                 "severity": csv_safe(report["severity"].upper()),
                 "timestamp": csv_safe(report["timestamp"]),
                 "file": csv_safe(f"vulnerabilities/{report['id']}.md"),
+                **(state_columns if triaged else {}),
             },
         )
     atomic_write_text(csv_path, csv_buf.getvalue())
@@ -258,6 +365,7 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
     for label, value in metadata:
         if value:
             lines.append(f"**{label}:** {value}")
+    lines.extend(f"**{label}:** {md_inline(value)}" for label, value in triage_lines(report))
 
     lines.append("")
     lines.append(f"## {t('description')}\n")
