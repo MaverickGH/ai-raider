@@ -158,6 +158,8 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- The title of an API specification reaches the agents as one short quoted line that names the file as
+  its source, and a base URL with spaces or line breaks is ignored. Both could pose as instructions.
 - Pull request scans read `--engagement` from the base revision, and refuse a policy that only the
   change has, or a recorded run that the change committed. Its author could otherwise widen the scope.
 - Files in a run directory are read and written without following links, in any part of their path

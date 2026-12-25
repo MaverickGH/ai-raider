@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from airaider.config.settings import ReasoningEffort
 
 
+_SPEC_TITLE_CHARS = 80
+
+
 def _accepts_required_tool_choice(model_name: str | None) -> bool:
     name = (model_name or "").strip().lower()
     for prefix in ("litellm/", "any-llm/"):
@@ -61,12 +64,14 @@ def _render_api_spec(details: dict[str, Any]) -> list[str]:
     The spec itself is in the workspace, so the task points at the file and lets
     the agent read the contract rather than restating a parsed summary of it.
     """
-    title = details.get("spec_title") or details.get("target_spec", "API")
+    # The title is the target's text, and this task is where the operator's words stand.
+    title = "".join(c if c.isprintable() else " " for c in str(details.get("spec_title") or "API"))
+    title = " ".join(title.split())[:_SPEC_TITLE_CHARS]
     workspace_path = details.get("workspace_path", "")
     lines = [
-        f"- {title} ({details.get('spec_format', 'api')} specification"
+        f"- {details.get('spec_format', 'api')} specification"
         + (f", available at: {workspace_path}" if workspace_path else "")
-        + ")"
+        + f" (the title in the file is {json.dumps(title, ensure_ascii=False)})"
     ]
     if base_urls := details.get("base_urls") or []:
         lines.append("  - Base URL(s): " + ", ".join(base_urls))
