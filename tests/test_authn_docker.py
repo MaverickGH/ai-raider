@@ -27,6 +27,7 @@ from airaider.authn.redaction import clear_secrets
 from airaider.authn.run import activate_auth
 from airaider.config import load_settings
 from airaider.core import runner
+from airaider.core.untrusted import unwrap
 from airaider.report.state import ReportState, set_global_report_state
 from tests.auth_app import PASSWORDS, SEED, AuthApp
 from tests.slow_login_app import SlowLoginApp
@@ -37,6 +38,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from airaider.authn.sandbox import SandboxAuth
+
+
+def _answer(text: str) -> dict[str, Any]:
+    """The JSON of a tool; its own advice to the agent may follow."""
+    data: dict[str, Any] = json.JSONDecoder().raw_decode(text)[0]
+    return data
 
 
 pytestmark = pytest.mark.skipif(
@@ -115,7 +122,8 @@ async def test_sessions_and_browser_login_in_a_real_sandbox(
                     tool_arguments=text,
                 )
                 shown.append(str(await tools[name].on_invoke_tool(context, text)))
-                return shown[-1]
+                # The model sees marks around the text of the target; the test reads what is inside.
+                return str(unwrap(shown[-1]))
 
             async def direct(command: str) -> str:
                 result = await session.exec(command, timeout=60)
@@ -132,10 +140,10 @@ async def test_sessions_and_browser_login_in_a_real_sandbox(
             raw["runs"] = await direct(
                 "cd /workspace/repo/ai-raider_runs && ls -A; touch planted 2>&1; echo $?"
             )
-            assert json.loads(await call("get_session", identity="admin"))["success"] is True
+            assert _answer(await call("get_session", identity="admin"))["success"] is True
             assert "order 1001" in await order("admin", 1001)
 
-            login = json.loads(
+            login = _answer(
                 await call(
                     "browser_login",
                     identity="user_a",
