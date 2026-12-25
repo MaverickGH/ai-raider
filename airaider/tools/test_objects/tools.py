@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.core.untrusted import add_notice
 from airaider.report.writer import csv_safe
 
 
@@ -202,6 +203,8 @@ def with_registration_reminder(ctx: Any, result: Any) -> Any:
     if guard is None or not guard.active:
         return result
     if isinstance(result, str) and _CREATED_RE.search(result):
+        if add_notice(_REGISTRATION_REMINDER):
+            return result
         return f"{result}\n{_REGISTRATION_REMINDER}"
     return result
 

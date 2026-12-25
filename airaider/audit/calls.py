@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from airaider.audit.log import AuditLogError, get_active_audit_log
 from airaider.audit.redaction import redact_text
 from airaider.core.tool_wrapping import with_invoke
+from airaider.core.untrusted import own_words
 
 
 if TYPE_CHECKING:
@@ -187,6 +188,8 @@ def result_status(  # noqa: PLR0911 - one return per kind of result
     tool: str, result: Any
 ) -> str:
     """A short status. Only the tool's own framing is read, not what a target answered."""
+    if isinstance(result, dict) and result.get("success") is False:
+        return "error"
     if not isinstance(result, str):
         return "ok"
     if result.startswith(_NOT_RUN_PREFIXES):
@@ -242,7 +245,7 @@ def audited[T: FunctionTool | CustomTool](tool: T) -> T:
             status = result_status(tool.name, result)
         except AuditLogError as exc:
             status = ""
-            return str(exc)
+            return own_words(str(exc))
         except Exception:
             status = "error"
             raise

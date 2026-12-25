@@ -17,6 +17,7 @@ from agents.tool import default_tool_timeout_error_message
 from caido_sdk_client import BaseError
 
 from airaider.core.action_approvals import check_action
+from airaider.core.untrusted import own_words
 from airaider.engagement.run import refuse_text, refuse_url
 from airaider.runtime.caido_handle import CaidoBootstrapHandle
 from airaider.tools.nullish import clean_optional
@@ -561,6 +562,8 @@ async def repeat_request(
         return default_tool_timeout_error_message(
             tool_name="repeat_request", timeout_seconds=_REPEAT_TIMEOUT_S
         )
+    except PermissionError as exc:
+        return own_words(_err("repeat_request", exc))
     except Exception as exc:  # noqa: BLE001
         return _err("repeat_request", exc)
 

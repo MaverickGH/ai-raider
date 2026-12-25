@@ -60,6 +60,7 @@ from airaider.core.inputs import (
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.core.pause import PauseReason, ScanPausedError, run_until_paused
 from airaider.core.sessions import open_agent_session
+from airaider.core.untrusted import run_marker, set_untrusted_marker
 from airaider.engagement import (
     EnforcementLostError,
     TestingWindowClosedError,
@@ -503,6 +504,7 @@ async def run_airaider_scan(
     else:
         root_id = uuid.uuid4().hex[:8]
 
+    marker = run_marker(state_dir)
     audit = _open_audit_log(
         run_dir,
         scan_config,
@@ -542,6 +544,7 @@ async def run_airaider_scan(
         return path
 
     configure_spill_writer(_spill_to_workspace)
+    set_untrusted_marker(marker)
 
     sessions_to_close: list[SQLiteSession] = []
     mcp_sessions: list[SupervisedMcpSession] = []
@@ -592,6 +595,7 @@ async def run_airaider_scan(
             coordinator.set_budget_extender(hooks.extend_budget)
 
         scope_context = build_scope_context(scan_config)
+        scope_context["untrusted_marker"] = marker
         if policy is not None:
             scope_context["engagement_policy"] = policy.prompt_lines()
         if approvals.active:
@@ -954,6 +958,7 @@ async def run_airaider_scan(
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.cancel_descendants(root_id)
+        set_untrusted_marker(None)
         for s in sessions_to_close:
             with contextlib.suppress(Exception):
                 s.close()

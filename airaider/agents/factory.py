@@ -23,6 +23,7 @@ from airaider.audit.calls import audited
 from airaider.config import load_settings
 from airaider.config.tool_call_arguments import describe_malformed_arguments
 from airaider.core.action_approvals import check_action, separate_tool_timeout
+from airaider.core.untrusted import add_notice, sandbox_base_instructions, with_boundaries
 from airaider.engagement.run import refuse_text
 from airaider.tools.agents_graph.tools import (
     agent_finish,
@@ -392,14 +393,14 @@ def _configure_filesystem_tools(
                     _with_strictness(_with_coerced_arguments(tool), strict_schemas)
                 ),
             )
-    _record_calls(toolset)
+    _finish_toolset(toolset)
 
 
-def _record_calls(toolset: Any) -> None:
-    """Put the audit log around every tool of a sandbox toolset, outside all other wrappers."""
+def _finish_toolset(toolset: Any) -> None:
+    """Record every call, then mark foreign text, outside all other wrappers of a tool."""
     for name, tool in list(vars(toolset).items()):
         if isinstance(tool, CustomTool | FunctionTool):
-            setattr(toolset, name, audited(tool))
+            setattr(toolset, name, with_boundaries(audited(tool)))
 
 
 def _make_filesystem_configurator(*, chat_completions: bool, strict_schemas: bool) -> Any:
@@ -495,6 +496,8 @@ def _annotate_running_non_tty(parsed: dict[str, Any], result: Any) -> Any:
             f"Note: yield_time_ms={int(requested)} was capped at {PTY_YIELD_TIME_MS_MAX} "
             f"({_EXEC_YIELD_CAP_S} s). " + notice.removeprefix("Note: ")
         )
+    if add_notice(notice):
+        return result
     if header is None:
         return f"{result}\n{notice}"
     return f"{result[: header.end()]}{notice}\n{result[header.end() :]}"
@@ -591,7 +594,7 @@ def _configure_shell_tools(toolset: Any, *, strict_schemas: bool = True) -> None
         elif tool.name == "write_stdin":
             wrapped = _wrap_write_stdin(wrapped)
         setattr(toolset, name, _function_tool_with_error_result(wrapped))
-    _record_calls(toolset)
+    _finish_toolset(toolset)
 
 
 def _make_shell_configurator(*, strict_schemas: bool) -> Any:
@@ -822,9 +825,11 @@ def build_airaider_agent(
         tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [
-        audited(
-            _with_bounded_result(
-                _with_strictness(_with_coerced_arguments(tool), strict_tool_schemas)
+        with_boundaries(
+            audited(
+                _with_bounded_result(
+                    _with_strictness(_with_coerced_arguments(tool), strict_tool_schemas)
+                )
             )
         )
         if isinstance(tool, FunctionTool)
@@ -844,6 +849,7 @@ def build_airaider_agent(
 
     return SandboxAgent(
         name=name,
+        base_instructions=sandbox_base_instructions(),
         instructions=instructions,
         tools=tools,
         tool_use_behavior=_finish_tool_use_behavior,

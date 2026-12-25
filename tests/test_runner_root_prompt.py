@@ -183,7 +183,8 @@ async def test_root_prompt_options_default_to_none(
 
     kwargs = captured["kwargs"]
     assert kwargs["instructions_override"] is None
-    assert kwargs["system_prompt_context"] == {"scope": "built-in"}
+    marker = (tmp_path / "untrusted-marker").read_text()
+    assert kwargs["system_prompt_context"] == {"scope": "built-in", "untrusted_marker": marker}
 
 
 @pytest.mark.asyncio

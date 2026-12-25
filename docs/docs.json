@@ -29,6 +29,7 @@
               "usage/engagement",
               "usage/action-approvals",
               "usage/audit-log",
+              "usage/untrusted-content",
               "usage/viewer",
               "usage/findings-lifecycle"
             ]

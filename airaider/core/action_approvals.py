@@ -49,6 +49,7 @@ from airaider.config.models import (
 from airaider.core.action_approval_files import command_files
 from airaider.core.action_rules import RuleMatch, classify
 from airaider.core.inputs import make_model_settings
+from airaider.core.untrusted import own_words
 from airaider.engagement import ActionClass, EngagementPolicy, get_active_policy
 from airaider.report.state import get_global_report_state
 from airaider.tools.test_objects.tools import matching_test_objects
@@ -82,6 +83,7 @@ CATEGORIES = frozenset(
 )
 
 BLOCKED_PREFIX = "Blocked by action approvals"
+_REASON_CHARS = 300
 _NOT_ASSESSED = "the approval judge could not assess the action"
 
 _TRUNCATED_FILE_CONTEXT = (
@@ -341,7 +343,11 @@ def parse_verdict(content: str) -> Verdict:
     if not isinstance(raw["action_classes"], list):
         raise TypeError("Invalid action classes")
     return Verdict(
-        risky, category, reason.strip(), frozenset(ActionClass(c) for c in raw["action_classes"])
+        risky,
+        category,
+        # The agent reads this outside the marks for foreign text, so it stays one short line.
+        " ".join(reason.split())[:_REASON_CHARS],
+        frozenset(ActionClass(c) for c in raw["action_classes"]),
     )
 
 
@@ -662,7 +668,7 @@ class ActionApprovalGuard:
             return None
         event.update(risky=True, action_classes=forbidden, reason=reason or event["reason"])
         self._decide(event, "refused", "engagement policy")
-        return (
+        return own_words(
             f"Refused by the engagement policy ({', '.join(forbidden)} is forbidden; "
             f"{event['reason']}): this action did not run and nobody can approve it. Do not "
             "attempt it another way. Record it as not tested because of the rules of engagement."
@@ -739,7 +745,7 @@ class ActionApprovalGuard:
 
     @staticmethod
     def _blocked(reason: str) -> str:
-        return (
+        return own_words(
             f"{BLOCKED_PREFIX} ({reason.rstrip('.')}): this action did not run. "
             "Do not retry it; find a non-destructive way to continue."
         )

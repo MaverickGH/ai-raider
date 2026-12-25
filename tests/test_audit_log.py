@@ -447,14 +447,20 @@ async def test_without_a_policy_a_lost_log_does_not_stop_the_work(tmp_path: Path
     assert log.head()["failure"]
 
 
+def _wrappers(made: Any) -> str:
+    """The functions around a tool's own, outermost first."""
+    names, current = [], made.on_invoke_tool
+    while hasattr(current, "__closure__") and "invoke_tool" in current.__code__.co_freevars:
+        names.append(current.__qualname__)
+        cells = dict(zip(current.__code__.co_freevars, current.__closure__, strict=True))
+        current = cells["invoke_tool"].cell_contents
+    return " ".join(names)
+
+
 def test_every_agent_tool_is_recorded() -> None:
     for is_root in (True, False):
         agent = factory.build_airaider_agent(is_root=is_root, interactive=True)
-        unrecorded = [
-            t.name
-            for t in agent.tools
-            if "audited" not in getattr(cast("Any", t).on_invoke_tool, "__qualname__", "")
-        ]
+        unrecorded = [t.name for t in agent.tools if "audited" not in _wrappers(t)]
         assert unrecorded == []
 
     async def run(_ctx: Any, _raw: str) -> str:
@@ -466,8 +472,8 @@ def test_every_agent_tool_is_recorded() -> None:
             view=tool("view_image", cast("Any", run)),
         )
         factory._configure_filesystem_tools(toolset, chat_completions=chat_completions)
-        assert "audited" in toolset.patch.on_invoke_tool.__qualname__
-        assert "audited" in toolset.view.on_invoke_tool.__qualname__
+        assert "audited" in _wrappers(toolset.patch)
+        assert "audited" in _wrappers(toolset.view)
 
 
 @pytest.mark.parametrize("chat_completions", [True, False])

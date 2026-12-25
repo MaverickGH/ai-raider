@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 from agents.tool import ToolOutputImage
 
 from airaider.core.paths import runtime_state_dir
+from airaider.core.untrusted import unwrap
 from airaider.interface.tui.history import load_session_history
 from airaider.tools.mcp import resolve_mcp_call
 
@@ -379,7 +380,7 @@ class TuiLiveView:
             )
             self._tool_event_by_agent_and_call_id[event_key] = event
 
-        result = _normalize_image_result(_parse_json_value(output["output"]))
+        result = _normalize_image_result(_parse_json_value(unwrap(output["output"])))
         event["data"]["result"] = result
         event["data"]["status"] = _tool_status_from_result(result)
         self._bump_event(event, timestamp=timestamp)

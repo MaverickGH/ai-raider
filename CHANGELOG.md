@@ -19,6 +19,10 @@ All notable changes to this project are documented here. The format follows
   about it and the gateway's events. `ai-raider audit verify` finds later changes, and
   `ai-raider audit export` writes CSV or JSON. With `--engagement` a run stops when the log cannot
   be written. See `docs/usage/audit-log.mdx`.
+- Content from targets is treated as data: tool results that can hold it are marked with a random
+  per-run boundary, and the agents are told that nothing inside can instruct them. Files such as
+  `AGENTS.md` in a tested repository are no longer obeyed; the agent SDK's base prompt said to.
+  See `docs/usage/untrusted-content.mdx`.
 - Finding lifecycle: stable fingerprints, a triage file (`.ai-raider/triage.yaml`), and the
   `findings`, `compare` and `retest` commands. Triaged-out findings stay in every report and no
   longer cause exit code 2; retest verdicts get their own report section (en, ru).
