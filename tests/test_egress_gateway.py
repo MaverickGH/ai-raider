@@ -395,6 +395,17 @@ def test_rendered_base_drops_by_default() -> None:
     assert "limit rate over 30/minute burst 1 packets" in render(0.5)
 
 
+async def test_a_name_with_other_bytes_is_refused_without_the_idna_package(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "idna", None)
+    gw = _Gateway(monkeypatch, WILDCARD, {})
+    query = gateway.build_query("a.example.com").replace(b"example", b"ex\xe4mple")
+    reply = await gw.answer(query, tcp=False)
+    assert reply is not None
+    assert reply[3] & 0x0F == gateway.RCODE_REFUSED
+
+
 def test_the_gateway_version_matches_the_host_side() -> None:
     from airaider.runtime.egress import (  # noqa: PLC0415
         DEFAULT_GATEWAY_IMAGE,

@@ -366,6 +366,17 @@ def test_the_sandbox_proxy_port_is_reachable_from_the_host_only(confined: Any) -
     assert host == "127.0.0.1"
     with urllib.request.urlopen(f"http://{host}:{port}/", timeout=10) as reply:
         assert reply.status == 200
+def test_a_name_that_is_not_ascii_is_answered(confined: Any) -> None:
+    script = (
+        "import socket, sys\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5)\n"
+        "name = b'\\x02\\xff\\xfe\\x05scope\\x04test\\x00'\n"
+        "s.sendto(b'\\x12\\x34\\x01\\0\\0\\x01' + bytes(6) + name + b'\\0\\x01\\0\\x01',"
+        " (sys.argv[1], 53))\n"
+        "print(s.recv(512)[3] & 15)\n"
+    )
+    command = ["python", "-c", script, confined.stack.gateway_ip]
+    assert confined.sandbox.exec_run(command).output.strip() == b"5"
 
 
 def test_the_rate_limit_throttles_new_connections(

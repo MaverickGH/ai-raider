@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,7 @@ from airaider.engagement.matching import (
     ScopeRules,
     merge_ports,
     normalize_host,
+    normalize_name,
     parse_ports,
     subtract_ports,
 )
@@ -544,3 +546,9 @@ def test_times_that_could_mean_another_moment_are_refused(window: str) -> None:
         )
 
 
+def test_a_name_that_is_not_ascii_is_invalid_where_idna_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "idna", None)
+    with pytest.raises(MatchError, match="not ASCII"):
+        normalize_name("b\u00fccher.example")

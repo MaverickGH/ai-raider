@@ -96,6 +96,8 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- The egress gateway answers queries for names with non-ASCII bytes (refused) instead of raising an
+  error.
 - Engagement policy: ports that YAML reads as another number (`20:25`, `010`) and dates or times that
   are only digits are refused. They silently meant port 1225, port 8 or a moment in 1970.
 - Audit log: more forms of a credential are replaced, among them `--password X`, `mysql -pX`,

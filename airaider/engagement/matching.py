@@ -135,8 +135,11 @@ def normalize_name(value: str) -> str:
     """Return a DNS name as lower-case ASCII without the root dot, or raise."""
     name = value.strip()
     if not name.isascii():
-        import idna  # noqa: PLC0415 - the gateway image only ever sees ASCII names
-
+        try:
+            import idna  # noqa: PLC0415
+        except ImportError:
+            # The gateway image has none and needs none: names arrive there as ASCII.
+            raise MatchError(f"invalid host name {value!r}: not ASCII") from None
         try:
             name = idna.encode(name, uts46=True).decode("ascii")
         except idna.IDNAError as exc:
