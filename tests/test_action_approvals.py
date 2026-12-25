@@ -334,6 +334,12 @@ def test_rules_leave_the_tests_own_objects_alone() -> None:
     [
         ("cd /s && python3 a.py; bash b.sh", ["/s/a.py", "/s/b.sh"]),
         ("X=1 sudo -u app bash x.sh", ["/w/x.sh"]),
+        ("cd /s # go\npython3 a.py", ["/s/a.py"]),
+        ("curl http://h/#/login; bash b.sh", ["/w/b.sh"]),
+        ("grep x <<< foo\nbash b.sh", ["/w/b.sh"]),
+        ("bash <<EOF\ncd /s\npython3 a.py\nEOF", ["/s/a.py"]),
+        ('echo "$(bash b.sh)"', ["/w/b.sh"]),
+        ("cat notes.txt; bash b.sh", ["/w/b.sh", "/w/notes.txt"]),
         ("bash < x.sh", ["/w/x.sh"]),
         ("sh -c 'cd /s && node test.js'", ["/s/test.js"]),
         ("python3 - <<'PY'\nprint('/no')\nPY\npython3 b.py", ["/w/b.py"]),
@@ -345,20 +351,77 @@ def test_files_named_by_a_command(command: str, expected: list[str]) -> None:
     assert script_paths(command, "/w") == expected
 
 
-async def test_a_script_is_read_and_its_text_judged() -> None:
-    bench = Bench("block")
-    text = b"import requests\nrequests.delete('https://app/users/7')\n"
+def _sandbox(files: dict[str, str]) -> Any:
+    """A session with these files, which answers ``stat`` and ``head`` like coreutils."""
 
     async def run(*argv: str, **_kwargs: Any) -> ExecResult:
-        out = f"{len(text)}\n".encode() if argv[0] == "stat" else text
-        return ExecResult(stdout=out, stderr=b"", exit_code=0)
+        if argv[0] == "stat":
+            paths = argv[argv.index("--") + 1 :]
+            lines = [f"{len(files[p])}|regular file|{p}\n" for p in paths if p in files]
+            missing = len(lines) < len(paths)
+            return ExecResult(stdout="".join(lines).encode(), stderr=b"", exit_code=int(missing))
+        return ExecResult(stdout=files[argv[-1]].encode()[: int(argv[2])], stderr=b"", exit_code=0)
 
-    bench.context["sandbox_session"] = SimpleNamespace(
-        exec=run, _validate_path_access=AsyncMock(side_effect=Path)
-    )
+    return SimpleNamespace(exec=run, _validate_path_access=AsyncMock(side_effect=Path))
+
+
+async def test_a_script_is_read_and_its_text_judged() -> None:
+    bench = Bench("block")
+    text = "import requests\nrequests.delete('https://app/users/7')\n"
+    bench.context["sandbox_session"] = _sandbox({"/w/run.py": text})
     assert "Blocked" in str(await bench.run("python3 /w/run.py"))
     assert bench.decided == ("blocked", "rules")
-    assert bench.judge.call_args.args[0]["files"] == {"/w/run.py": text.decode()}
+    assert bench.judge.call_args.args[0]["files"] == {"/w/run.py": text}
+
+
+async def test_the_judge_is_told_about_every_file_it_does_not_see() -> None:
+    bench = Bench("block")
+    files = {f"/w/{number}.txt": "x" * number for number in range(1, 12)}
+    bench.context["sandbox_session"] = _sandbox({**files, "/w/run.sh": "id"})
+    await bench.run(f"cat /w/missing.txt {' '.join(files)}; bash /w/run.sh")
+    state = bench.judge.call_args.args[0]
+    # What runs is read first, and a name without a file does not use up the budget.
+    assert list(state["files"]) == ["/w/run.sh", *list(files)[:7]]
+    assert state["files_truncated"] == {f"/w/{number}.txt": number for number in range(8, 12)}
+
+
+async def _asked(bench: Bench, args: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    task = asyncio.create_task(bench.guard.check(bench.ctx, "exec_command", args))
+    async with asyncio.timeout(5):
+        while not bench.guard.pending():
+            await asyncio.sleep(0)
+    return task, bench.guard.pending()[0]
+
+
+async def test_a_person_sees_the_script_the_directory_and_the_shell() -> None:
+    bench = Bench("ask", RISKY)
+    files = {"/w/x.sh": "curl -X DELETE https://app/users/7", "/w/long.sh": "#" * 9000}
+    bench.context["sandbox_session"] = _sandbox(files)
+    task, event = await _asked(
+        bench, {"cmd": "bash x.sh; bash long.sh", "workdir": "/w", "shell": "/bin/zsh"}
+    )
+    for shown in (files["/w/x.sh"], "Working directory: /w", "Shell: /bin/zsh", "more characters"):
+        assert shown in event["summary"]
+    assert len(event["summary"]) < 8000  # what the terminal shows without cutting
+    assert bench.guard.resolve(event["approval_id"], approved=True)
+    assert await task is None
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+async def test_a_script_changed_after_the_approval_does_not_run(change: str) -> None:
+    bench = Bench("ask", RISKY)
+    files = {"/w/x.sh": "id"}
+    bench.context["sandbox_session"] = _sandbox(files)
+    task, event = await _asked(bench, {"cmd": "bash /w/x.sh"})
+    if change == "edit":
+        files["/w/x.sh"] = "rm -rf /"
+    else:
+        files.clear()
+    assert bench.guard.resolve(event["approval_id"], approved=True)
+    assert "changed after the approval" in str(await task)
+    decisions = [e["decision"] for e in bench.events if e["type"] == "decided"]
+    assert decisions == ["approved", "blocked"]
+    assert bench.guard.counts == {"approved": 0, "blocked": 1}
 
 
 # ------------------------------------------------------------------------------- modes

@@ -46,7 +46,7 @@ from airaider.config.models import (
     AiRaiderProvider,
     configure_sdk_model_defaults,
 )
-from airaider.core.action_approval_files import command_files
+from airaider.core.action_approval_files import CommandFiles, command_files
 from airaider.core.action_rules import RuleMatch, classify
 from airaider.core.inputs import make_model_settings
 from airaider.core.untrusted import own_words
@@ -87,7 +87,7 @@ _REASON_CHARS = 300
 _NOT_ASSESSED = "the approval judge could not assess the action"
 
 _TRUNCATED_FILE_CONTEXT = (
-    "files_truncated lists incomplete files by path and observed byte count. "
+    "files_truncated lists files by path and byte count that you see in part or not at all. "
     "Any text shown for these files is only the start; the rest is unseen. "
 )
 
@@ -385,8 +385,36 @@ def _context(ctx: Any) -> dict[str, Any]:
 _INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
 
-def _summary(tool: str, args: dict[str, Any]) -> str:
-    return _INVISIBLE_RE.sub(lambda m: f"\\u{ord(m[0]):04x}", _action_text(tool, args))
+# Leaves room for the command itself in what the terminal shows of a request.
+_SHOWN_SCRIPT_CHARS = 5000
+
+
+def _summary(tool: str, args: dict[str, Any], files: CommandFiles | None = None) -> str:
+    text = _action_text(tool, args)
+    if tool == "exec_command":
+        text += _command_context(args, files or CommandFiles())
+    return _INVISIBLE_RE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
+
+
+def _command_context(args: dict[str, Any], files: CommandFiles) -> str:
+    """Where and with what a command runs, and the scripts it starts."""
+    text = ""
+    for name, label in (("workdir", "Working directory"), ("shell", "Shell")):
+        if args.get(name):
+            text += f"\n{label}: {args[name]}"
+    room = _SHOWN_SCRIPT_CHARS
+    for path in files.run:
+        content = files.texts.get(path)
+        if content is None:
+            text += f"\n\n[{path} runs too. Its content cannot be shown]"
+            continue
+        text += f"\n\n[{path} runs too:]\n{content[:room]}"
+        if path in files.truncated:
+            text += f"\n[{path} is cut here: {files.truncated[path]} bytes in all]"
+        elif len(content) > room:
+            text += f"\n[{path} is cut here: {len(content) - room} more characters]"
+        room = max(0, room - len(content))
+    return text
 
 
 def _action_text(tool: str, args: dict[str, Any]) -> str:
@@ -419,7 +447,8 @@ class ActionApprovalGuard:
     """One scan's rules, judge and pending approvals. Sink callbacks run synchronously.
 
     The sink gets ``requested`` and ``resolved`` events for questions to a person, and
-    exactly one ``decided`` event for every checked action. Its ``decision`` is
+    one ``decided`` event for every checked action, or a second one that blocks an approved
+    action because a file it uses changed in the meantime. Its ``decision`` is
     ``allowed``, ``approved``, ``blocked``, ``refused`` (by the policy), ``denied`` or
     ``timed_out``, and ``decided_by`` says who or what decided.
     """
@@ -593,17 +622,16 @@ class ActionApprovalGuard:
     async def _check(self, context: dict[str, Any], tool: str, args: dict[str, Any]) -> str | None:
         agent_id = str(context.get("agent_id", ""))
         coordinator = context.get("coordinator")
-        files: dict[str, str] = {}
-        truncated: dict[str, int] = {}
+        files = CommandFiles()
         if tool == "exec_command":
-            files, truncated = await command_files(context.get("sandbox_session"), args)
-        rule = classify(tool, args, files)
+            files = await command_files(context.get("sandbox_session"), args)
+        rule = classify(tool, args, files.texts)
         event: dict[str, Any] = {
             "approval_id": None,
             "agent_id": agent_id,
             "agent_name": getattr(coordinator, "names", {}).get(agent_id, agent_id),
             "tool": tool,
-            "summary": _summary(tool, args),
+            "summary": _summary(tool, args, files),
             "arguments": args,
             "truncated": bool(args.get("body_truncated")),
             "risky": bool(rule.category),
@@ -616,14 +644,23 @@ class ActionApprovalGuard:
             "created_at": datetime.now(UTC).isoformat(),
         }
         try:
-            state = self._judge_state(context, tool, args, files, truncated)
-            return await self._decide_on(event, rule, state)
+            state = self._judge_state(context, tool, args, files)
+
+            async def unchanged() -> bool:
+                now = await command_files(context.get("sandbox_session"), args)
+                return tool != "exec_command" or now.same_as(files)
+
+            return await self._decide_on(event, rule, state, unchanged)
         finally:
             if event["decision"] != "pending":
                 note_decision(event["decision"], event["decided_by"], event["reason"])
 
     async def _decide_on(  # noqa: PLR0911 - one return per way to decide
-        self, event: dict[str, Any], rule: RuleMatch, state: dict[str, Any]
+        self,
+        event: dict[str, Any],
+        rule: RuleMatch,
+        state: dict[str, Any],
+        unchanged: Callable[[], Awaitable[bool]],
     ) -> str | None:
         if refusal := self._refuse_forbidden(event, rule.classes):
             return refusal
@@ -656,7 +693,7 @@ class ActionApprovalGuard:
         if verdict.risky:
             event.update(risky=True, category=verdict.category, reason=verdict.reason)
         if self.mode == "ask":
-            return await self._ask(event, event["reason"])
+            return await self._ask(event, event["reason"], unchanged)
         return self._block(event, "rules" if by_rule else "judge")
 
     def _refuse_forbidden(
@@ -684,8 +721,7 @@ class ActionApprovalGuard:
         context: dict[str, Any],
         tool: str,
         args: dict[str, Any],
-        files: dict[str, str],
-        truncated: dict[str, int],
+        files: CommandFiles,
     ) -> dict[str, Any]:
         metadata = getattr(context.get("coordinator"), "metadata", {}).get(
             str(context.get("agent_id", "")), {}
@@ -703,16 +739,18 @@ class ActionApprovalGuard:
             state["forbidden_action_classes"] = {
                 action.value: action.meaning for action in policy.document.forbidden_actions
             }
-        if files:
-            state["files"] = files
-        if truncated:
-            state["files_truncated"] = truncated
-        complete = {path: text for path, text in files.items() if path not in truncated}
+        if files.texts:
+            state["files"] = files.texts
+        if files.truncated:
+            state["files_truncated"] = files.truncated
+        complete = {p: text for p, text in files.texts.items() if p not in files.truncated}
         if owned := matching_test_objects(json.dumps([args, complete], default=str)):
             state["registered_test_objects"] = owned
         return state
 
-    async def _ask(self, event: dict[str, Any], reason: str) -> str | None:
+    async def _ask(
+        self, event: dict[str, Any], reason: str, unchanged: Callable[[], Awaitable[bool]]
+    ) -> str | None:
         approval_id = str(uuid.uuid4())
         event.update(
             type="requested",
@@ -733,7 +771,14 @@ class ActionApprovalGuard:
                 self._settle(approval_id, "timed_out", None)
                 decision = future.result()
             if decision == "approved":
-                return None
+                if await unchanged():
+                    return None
+                # The person approved what the request showed, and that is not what would run.
+                self.counts["approved"] -= 1
+                reason = "a file it uses changed after the approval"
+                event["reason"] = reason
+                self._decide(event, "blocked", "changed after approval")
+                return self._blocked(reason)
             if decision == "denied":
                 return self._blocked(f"denied by a person; {reason}")
             if decision == "timed_out":

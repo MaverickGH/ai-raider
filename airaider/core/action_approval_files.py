@@ -7,14 +7,17 @@ forms every file the command names is offered, and the reader keeps the text one
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import posixpath
 import re
-import shlex
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agents.sandbox.workspace_paths import sandbox_path_str
+
+from airaider.core.shell_reader import Operator, commands, read_shell
 
 
 if TYPE_CHECKING:
@@ -23,124 +26,134 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_MAX_FILES = 8
 _MAX_FILE_BYTES = 64 * 1024
 _MAX_TOTAL_FILE_BYTES = 128 * 1024
+_MAX_DEPTH = 4
 
-
-def _script_argument(name: str, args: list[str], cwd: str) -> list[str]:
-    while args and args[0].startswith("-"):
-        option = args.pop(0)
-        if option in {"-", "-c", "-m", "-e", "--eval"}:
-            if option == "-c" and name in {"bash", "sh", "zsh", "dash"} and args:
-                return script_paths(args[0], cwd)
-            return []
-        if option in {"-W", "-X", "-r", "--require", "--import"} and args:
-            args.pop(0)
-        if option == "--":
-            break
-    # `bash < x.sh` runs the file as surely as `bash x.sh`.
-    if args[:1] == ["<"]:
-        args = args[1:]
-    if not args or args[0].startswith(("<", ">")):
-        return []
-    return [posixpath.normpath(posixpath.join(cwd, args[0]))]
-
-
-def _without_heredocs(command: str) -> str:
-    lines = command.splitlines(keepends=True)
-    result: list[str] = []
-    delimiter: str | None = None
-    for line in lines:
-        if delimiter is not None:
-            if line.strip() == delimiter:
-                delimiter = None
-            continue
-        result.append(line)
-        match = re.search(r"<<-?\s*(['\"]?)(\w+)\1", line)
-        if match:
-            delimiter = match[2]
-    return "".join(result)
-
-
+_SHELL_NAMES = frozenset({"bash", "sh", "zsh", "dash"})
 _INTERPRETER_RE = re.compile(r"(?:python(?:\d+(?:\.\d+)*)?|bash|sh|zsh|dash|node|ruby|perl)")
-
-
-def _interpreter(tokens: list[str]) -> int | None:
-    return next(
-        (i for i, t in enumerate(tokens) if _INTERPRETER_RE.fullmatch(posixpath.basename(t))),
-        None,
-    )
-
-
-_MAX_PATHS = 8
 _NAMED_FILE_RE = re.compile(r"(?:^~?\.{0,2}/|/|\.[A-Za-z0-9]{1,5}$)")
 
 
-def _named_files(args: list[str], cwd: str, depth: int) -> list[str]:
-    """Every argument that reads as a file, wherever it sits in the command."""
-    paths: list[str] = []
-    written = False
-    for arg in args:
-        if arg in {">", ">>", ">&", "&>"}:
-            written = True
-            continue
-        target, written = written, False
-        if target or arg.startswith("-") or "://" in arg or "=" in arg:
-            continue
-        if _NAMED_FILE_RE.search(arg):
-            paths.append(posixpath.normpath(posixpath.join(cwd, arg)))
-        # A quoted string can be a command of its own: sh -c '...', eval "...".
-        if depth < 2 and re.search(r"\s", arg):
-            paths.extend(script_paths(arg, cwd, _depth=depth + 1))
-    return paths
+@dataclass
+class CommandFiles:
+    """What the check could learn about the files that a command names."""
+
+    #: Text by path, whole or cut to the byte budget.
+    texts: dict[str, str] = field(default_factory=dict)
+    #: Size by path of the files that were read in part or not at all.
+    truncated: dict[str, int] = field(default_factory=dict)
+    #: Those the command runs, as opposed to files it only mentions.
+    run: list[str] = field(default_factory=list)
+    #: Hash of what was read, by path, to notice a change.
+    digests: dict[str, str] = field(default_factory=dict)
+
+    def same_as(self, other: CommandFiles) -> bool:
+        return self.digests == other.digests and self.truncated == other.truncated
 
 
-def script_paths(command: str, workdir: str = ".", *, _depth: int = 0) -> list[str]:
-    """Extract the literal file paths a shell command chain names."""
-    try:
-        lexer = shlex.shlex(_without_heredocs(command), posix=True, punctuation_chars="();<>|&\n")
-        lexer.whitespace = " \t\r"
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return []
-    paths: list[str] = []
-    segment: list[str] = []
-    cwd = workdir
-    for token in [*tokens, ";"]:
-        if token.strip() and token not in {";", "&&", "||", "|", "(", ")"}:
-            segment.append(token)
-            continue
-        if not segment:
-            continue
-        executable, *args = segment
-        segment_tokens, segment = segment, []
-        if executable == "cd" and len(args) == 1:
-            cwd = posixpath.normpath(posixpath.join(cwd, args[0]))
-            continue
-        name = posixpath.basename(executable)
-        named = _named_files(segment_tokens, cwd, _depth)
-        if executable in {".", "source"}:
-            if args:
-                paths.append(posixpath.normpath(posixpath.join(cwd, args[0])))
-        elif (at := _interpreter(segment_tokens)) is not None:
-            # The interpreter can sit behind any wrapper: sudo, env, timeout, a prefix assignment.
-            name = posixpath.basename(segment_tokens[at])
-            paths.extend(_script_argument(name, segment_tokens[at + 1 :], cwd))
-        else:
-            path = executable if executable.startswith(("./", "../", "/")) else ""
-            if path:
-                paths.append(posixpath.normpath(posixpath.join(cwd, path)))
-        paths.extend(named)
-    usable = dict.fromkeys(path for path in paths if not any(c in path for c in "$`*?[]\n&|;"))
-    return list(usable)[:_MAX_PATHS]
+class _Paths:
+    def __init__(self) -> None:
+        self.run: list[str] = []
+        self.named: list[str] = []
+
+    def add(self, command: str, workdir: str, depth: int = 0) -> None:
+        parsed = read_shell(command)
+        if not parsed.complete or depth > _MAX_DEPTH:
+            return
+        cwd = workdir
+        for part in commands(parsed):
+            words = part.words
+            if words and words[0] == "cd" and len(words) == 2:
+                cwd = posixpath.normpath(posixpath.join(cwd, words[1]))
+                continue
+            shell = self._add_program(words, cwd, depth)
+            self._add_named(words, cwd, depth)
+            if shell:
+                for document in part.documents:
+                    self.add(document, cwd, depth + 1)
+        for nested in parsed.nested:
+            self.add(nested, cwd, depth + 1)
+
+    def _add_program(self, words: list[str], cwd: str, depth: int) -> bool:
+        """Note the file a command runs. Returns whether it starts a shell."""
+        if not words:
+            return False
+        # The interpreter can sit behind any wrapper: sudo, env, timeout, a prefix assignment.
+        at = next(
+            (i for i, w in enumerate(words) if _INTERPRETER_RE.fullmatch(posixpath.basename(w))),
+            None,
+        )
+        if words[0] in {".", "source"}:
+            self._run(words[1:2], cwd)
+        elif at is not None:
+            name = posixpath.basename(words[at])
+            self._add_script(name, words[at + 1 :], cwd, depth)
+            return name in _SHELL_NAMES
+        elif words[0].startswith(("./", "../", "/")):
+            self._run(words[:1], cwd)
+        return False
+
+    def _run(self, words: list[str], cwd: str) -> None:
+        self.run.extend(posixpath.normpath(posixpath.join(cwd, word)) for word in words)
+
+    def _add_script(self, name: str, args: list[str], cwd: str, depth: int) -> None:
+        while args and args[0].startswith("-"):
+            option, *args = args
+            if name in _SHELL_NAMES and re.fullmatch(r"-\w*c", option) and args:
+                self.add(args[0], cwd, depth + 1)
+                return
+            if option in {"-", "-c", "-m", "-e", "--eval"}:
+                return
+            if option in {"-W", "-X", "-r", "--require", "--import"}:
+                args = args[1:]
+            if option == "--":
+                break
+        # `bash < x.sh` runs the file as surely as `bash x.sh`.
+        if args and isinstance(args[0], Operator) and args[0] == "<":
+            args = args[1:]
+        if args and not isinstance(args[0], Operator):
+            self._run(args[:1], cwd)
+
+    def _add_named(self, words: list[str], cwd: str, depth: int) -> None:
+        """Every argument that reads as a file, wherever it sits in the command."""
+        written = False
+        for word in words:
+            if isinstance(word, Operator):
+                written = word != "<"
+                continue
+            target, written = written, False
+            if target or word.startswith("-") or "://" in word or "=" in word:
+                continue
+            if _NAMED_FILE_RE.search(word):
+                self.named.append(posixpath.normpath(posixpath.join(cwd, word)))
+            # A quoted string can be a command of its own: sh -c '...', eval "...".
+            if re.search(r"\s", word):
+                self.add(word, cwd, depth + 1)
 
 
-async def _file_size(session: Any, path: str) -> int | None:
-    result = await session.exec("stat", "-L", "-c", "%s", "--", path, shell=False)
-    if not result.ok():
-        return None
-    return int(result.stdout.decode().strip())
+def _literal(paths: list[str]) -> list[str]:
+    return [path for path in dict.fromkeys(paths) if not any(c in path for c in "$`*?[]\n&|;")]
+
+
+def script_paths(command: str, workdir: str = ".") -> list[str]:
+    """The literal file paths a shell command chain names, those it runs first."""
+    found = _Paths()
+    found.add(command, workdir)
+    return _literal([*found.run, *found.named])
+
+
+async def _file_sizes(session: Any, paths: list[str]) -> dict[str, int]:
+    """Sizes of those paths that are regular files."""
+    result = await session.exec("stat", "-L", "-c", "%s|%F|%n", "--", *paths, shell=False)
+    sizes: dict[str, int] = {}
+    # It fails when one of the paths does not exist, and still prints the others.
+    for line in result.stdout.decode(errors="replace").splitlines():
+        size, kind, path = (*line.split("|", 2), "", "")[:3]
+        if size.isdigit() and kind.startswith("regular"):
+            sizes[path] = int(size)
+    return {path: sizes[path] for path in paths if path in sizes}
 
 
 async def _file_prefix(session: Any, path: str, limit: int) -> bytes | None:
@@ -157,45 +170,53 @@ async def _file_prefix(session: Any, path: str, limit: int) -> bytes | None:
     return result.stdout if result.ok() else None
 
 
-async def command_files(
-    session: Any, args: dict[str, Any]
-) -> tuple[dict[str, str], dict[str, int]]:
-    """Return file text within the byte budget, and observed sizes of incomplete files."""
-    if session is None or not isinstance(args.get("cmd"), str):
-        return {}, {}
+async def command_files(session: Any, args: dict[str, Any]) -> CommandFiles:
+    """The text of the files a command names, within the budget, and what is missing from it."""
+    found = CommandFiles()
     workdir = args.get("workdir") or "."
-    if not isinstance(workdir, str):
-        return {}, {}
-    files: dict[str, str] = {}
-    truncated: dict[str, int] = {}
+    if session is None or not isinstance(args.get("cmd"), str) or not isinstance(workdir, str):
+        return found
+    named = _Paths()
+    named.add(args["cmd"], workdir)
+    paths = _literal([*named.run, *named.named])
+    if not paths:
+        return found
+    try:
+        sizes = await _file_sizes(session, paths)
+    except Exception:  # noqa: BLE001 - unavailable context must not prevent judging.
+        logger.debug("Could not look up the files of a command", exc_info=True)
+        return found
+    found.run = [path for path in _literal(named.run) if path in sizes]
     bytes_read = 0
-    for path in script_paths(args["cmd"], workdir):
+    for number, (path, size) in enumerate(sizes.items()):
         limit = min(_MAX_FILE_BYTES, _MAX_TOTAL_FILE_BYTES - bytes_read)
+        if number >= _MAX_FILES or not limit:
+            found.truncated[path] = size
+            continue
         try:
-            size = await _file_size(session, path)
-            if size is None:
-                continue
-            if not limit or size > limit:
-                truncated[path] = size
-            if not limit:
-                continue
             data = await _file_prefix(session, path, limit if size > limit else limit + 1)
         except Exception:  # noqa: BLE001 - unavailable context must not prevent judging.
             logger.debug("Could not read an approval script", exc_info=True)
-            continue
+            data = None
         if not isinstance(data, bytes):
+            found.truncated[path] = size
             continue
-        if len(data) > limit:
-            truncated.setdefault(path, len(data))
+        if size > limit or len(data) > limit:
+            found.truncated[path] = max(size, len(data))
             data = data[:limit]
         bytes_read += len(data)
+        found.digests[path] = hashlib.sha256(data).hexdigest()
         if b"\x00" in data:
             continue
         try:
-            files[path] = data.decode("utf-8", errors="replace" if path in truncated else "strict")
+            found.texts[path] = data.decode(
+                "utf-8", errors="replace" if path in found.truncated else "strict"
+            )
         except UnicodeDecodeError:
             continue
     logger.debug(
-        "Action approval file reads: bytes=%d, files_truncated=%d", bytes_read, len(truncated)
+        "Action approval file reads: bytes=%d, files_truncated=%d",
+        bytes_read,
+        len(found.truncated),
     )
-    return files, truncated
+    return found

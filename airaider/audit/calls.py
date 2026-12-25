@@ -131,6 +131,7 @@ def _clip(text: str, limit: int) -> tuple[str, bool]:
 def summarize(tool: str, args: dict[str, Any]) -> tuple[str, bool]:
     if tool == "exec_command":
         where = f" (in {args['workdir']})" if args.get("workdir") else ""
+        where += f" (shell {args['shell']})" if args.get("shell") else ""
         return _clip(f"{args.get('cmd', '')}{where}", _COMMAND_CHARS)
     if tool == "write_stdin":
         return _clip(
