@@ -6,6 +6,7 @@ import argparse
 import json
 import shutil
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -346,6 +347,29 @@ def test_honest_runs_directories_stay_usable(work: Path) -> None:
     shutil.rmtree(runs)
     pin_runs_dir()
     assert record_run("third") == []
+
+
+def test_runs_that_git_tracks_are_not_taken_for_own_ones(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """They came with a cloned project, whose author can have made them up."""
+    _forge(work / "ai-raider_runs")
+    git = ("git", "-C", str(work))
+    subprocess.run([*git, "init", "-q"], check=True)  # noqa: S603
+    subprocess.run([*git, "add", "-f", "ai-raider_runs"], check=True)  # noqa: S603
+    shutil.copytree(work / "ai-raider_runs/newest", work / "ai-raider_runs/own")
+    monkeypatch.setattr(sys, "argv", ["ai-raider", "-n", "--resume", "newest"])
+    for recorded in (False, True):
+        if recorded:
+            pin_runs_dir()
+            [message] = record_run("first")
+            assert "newest" in message
+            assert "own" not in message.split(": ")[-1]
+        with pytest.raises(SystemExit) as stopped:
+            parse_arguments()
+        assert stopped.value.code == 1
+        assert "can be forged" in capsys.readouterr().err
+        assert run_problem(run_dir_for("own")) is None
 
 
 def _resumed(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]] | None:

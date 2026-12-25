@@ -244,7 +244,7 @@ def test_a_committed_run_cannot_be_resumed(
     with pytest.raises(SystemExit) as stopped:
         parse_targets(monkeypatch, "--resume", "planted")
     assert stopped.value.code == 1
-    assert "was committed by the change" in capsys.readouterr().err
+    assert "Git tracks the run" in capsys.readouterr().err
     parse_targets(monkeypatch, "-t", "svc")
 
 
