@@ -52,6 +52,10 @@ _FRESH_SECONDS = 30.0
 #: Renew a token this long before it expires.
 _EXPIRY_MARGIN = 45.0
 
+#: Between two checks that shall show whether a site renews its cookie. Some write the time
+#: into it, in whole seconds, so both would see the same value within one.
+_RENEWAL_PAUSE = 1.1
+
 _JSON_ESCAPE = re.compile(r"(?:\\u[0-9a-fA-F]{4})+|\\[^u]")
 
 #: Problems of an identity, worst first, as they appear in run.json.
@@ -288,13 +292,42 @@ class AuthManager:
             raise LoginError(reason)
         self._indicator_ok.add(key)
 
+    def _require_check_refuses_visitors(self, state: IdentityState, visitor: Session) -> None:
+        """Many sites give every visitor a session. The check must not accept that one."""
+        if not cookies_for(visitor.cookies, state.identity.check_url):
+            return
+        health, reason, _ = self._probe(state, visitor)
+        if health == "ok":
+            raise LoginError(
+                "the check also passes with the cookies of the login page, before anybody logged "
+                "in, so it proves nothing; add check.user or check.text"
+            )
+        if health == "error":
+            raise CheckUnansweredError(reason)
+
+    def require_no_visitor(self, name: str, storage_state: str) -> None:
+        """The same for a login page in the browser. This is no login attempt."""
+        state = self.state(name)
+        try:
+            visitor = parse_storage_state(state.identity, storage_state)
+        except LoginError:
+            return  # The page has set nothing.
+        with state.lock:
+            self._require_no_pause(state)
+            self._require_check_refuses_visitors(state, visitor)
+
     def _log_in(self, state: IdentityState) -> None:
         """One attempt, with the result recorded in ``state``."""
         identity = state.identity
+
+        def before_credentials() -> None:
+            self._require_check_refuses_visitors(state, Session(cookies=list(client.cookies)))
+            self._spend_attempt(state)
+
         client = OriginClient(
             {identity.origin, identity.login_origin},
             verify_tls=self.profile.verify_tls,
-            on_credentials=lambda: self._spend_attempt(state),
+            on_credentials=before_credentials,
         )
         try:
             self._require_attempt_left(state)
@@ -352,6 +385,7 @@ class AuthManager:
         if health == "ok" and session.cookies:
             # The session is certainly alive now. A session cookie that changes all the same
             # belongs to a site that rotates it, and says nothing in a later check.
+            time.sleep(_RENEWAL_PAUSE)
             second_at = clock.now()
             health, reason, after = self._probe(state, session)
             state.rotating |= renewed_cookies(session, after)
@@ -426,10 +460,29 @@ class AuthManager:
             # "Remember me" logs in again without a word, and the check then passes for a
             # session that the agents do not have.
             silent_login = renewed_cookies(session, after) - state.rotating
+            if silent_login:
+                after, asked_at = self._learn_renewal(state, after, asked_at, silent_login)
             if not silent_login and state.held_ok_at and state.held == state.version:
                 state.held_ok_at = asked_at
             self._replace(state, after, asked_at, old_confirmed=not silent_login)
         return health
+
+    def _learn_renewal(
+        self, state: IdentityState, session: Session, asked_at: float, names: set[str]
+    ) -> tuple[Session, float]:
+        """See whether a cookie that changed once changes again, on a session that is alive.
+
+        The first change stays a gap: it may have been a new login. The next ones are none.
+        """
+        time.sleep(_RENEWAL_PAUSE)
+        second_at = clock.now()
+        health, _, after = self._probe(state, session)
+        if health != "ok":
+            return session, asked_at
+        if renewed_cookies(session, after) & names:
+            state.rotating |= names
+            state.rotates = True
+        return after, second_at
 
     def refresh(self, name: str) -> IdentityState:
         """Make sure the identity is logged in, spending one login attempt at most.
@@ -596,11 +649,14 @@ class AuthManager:
         One that was told while it was open is told again when its end is known.
         """
         found = []
-        for name, state in self.states.items():
+        gaps = {name: state.all_gaps for name, state in self.states.items()}
+        for gap in self._earlier_gaps:
+            gaps.setdefault(str(gap.get("identity")), []).append(gap)
+        for name, rows in gaps.items():
             if names and name not in names:
                 continue
-            for gap in state.all_gaps:
-                key = (agent, name, str(gap["from"]), str(gap["to"]))
+            for gap in rows:
+                key = (agent, name, str(gap.get("from")), str(gap.get("to")))
                 if key not in self._told:
                     self._told.add(key)
                     found.append(gap)
@@ -656,6 +712,7 @@ class AuthManager:
             continued.add(name)
         # The clock can have been set back since.
         clock.advance_to(max(moment or 0.0 for moment in times))
+        self._earlier_gaps += self._gaps_of_removed(earlier)
         problems: dict[tuple[str, str], dict[str, str]] = {}
         for item in [*_rows(earlier, "earlier_problems"), *_rows(earlier, "problems")]:
             entry = {key: str(item.get(key, "")) for key in ("identity", "problem", "reason")}
@@ -663,6 +720,27 @@ class AuthManager:
                 continue
             problems[entry["identity"], entry["problem"]] = entry
         self.earlier_problems = list(problems.values())
+
+    def _gaps_of_removed(self, earlier: dict[str, Any]) -> list[dict[str, Any]]:
+        """The end of sessions whose identity was renamed or removed before the resume.
+
+        Nobody can use such a session any more, so the period ends now.
+        """
+        open_already = {gap.get("identity") for gap in self._earlier_gaps if not gap.get("to")}
+        return [
+            {
+                "identity": str(row.get("name")),
+                "kind": "unverified",
+                "from": row["last_verified_at"],
+                "to": _iso(clock.now()),
+            }
+            for row in _rows(earlier, "identities")
+            if str(row.get("name")) not in self.states
+            and row.get("name") not in open_already
+            and timestamp_of(row.get("last_verified_at"))
+            and _count(row.get("sessions_issued"))
+            and row.get("in_use") is not False
+        ]
 
     def matrix(self) -> list[dict[str, Any]]:
         """What the agents may know about the identities. No secrets, no user names."""

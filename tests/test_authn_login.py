@@ -431,6 +431,21 @@ def test_cookie_for_another_path_is_sent_there_and_named(
     assert "note" not in _description("user_a", data)
 
 
+def test_check_that_accepts_a_visitor_costs_no_attempt(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.visitors = True
+    monkeypatch.setenv("PW_ALICE", "wrong-password")
+    state = manager(FORM, check="{url: /me}").check_all()[0]
+    assert state.status == "failed"
+    assert "add check.user or check.text" in state.reason
+    assert (state.failed_attempts, app.logins(), state.session) == (0, 0, None)
+    # A check that knows the user goes on working on the same site.
+    monkeypatch.setenv("PW_ALICE", PASSWORDS["alice"])
+    state = manager(FORM, check="{url: /me, text: Signed in as alice}").check_all()[0]
+    assert (state.status, state.reason) == ("ok", "")
+
+
 # --- auth-check -----------------------------------------------------------
 
 

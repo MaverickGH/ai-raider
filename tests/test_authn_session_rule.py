@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from agents.tool_context import ToolContext
 
+from airaider.authn import manager as manager_module
 from airaider.authn import set_active_auth, set_sandbox_auth
 from airaider.authn.manager import AuthManager, IdentityUnavailableError
 from airaider.authn.profile import load_profile
@@ -394,7 +395,7 @@ def test_resumed_run_goes_on_from_the_last_time_of_the_earlier_part(
     assert datetime.fromisoformat(manager.record()["recorded_at"]).timestamp() >= ahead - 0.001
 
 
-@pytest.mark.parametrize("step", ["click", "batch", "close"])
+@pytest.mark.parametrize("step", ['"click"', "batch --json", " close"])
 async def test_second_cancel_does_not_leave_the_browser_open(
     app: AuthApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
@@ -403,9 +404,9 @@ async def test_second_cancel_does_not_leave_the_browser_open(
     run, reached = box.exec, asyncio.Event()
 
     async def slow(*command: str, timeout: float | None = None) -> Any:
-        if f" {step}" in command[0] and not reached.is_set():
+        if step in command[0] and not reached.is_set():
             reached.set()
-            await asyncio.sleep(0.3 if step == "close" else 30)
+            await asyncio.sleep(0.3 if step == " close" else 30)
         await asyncio.sleep(0.03)
         return await run(*command, timeout=timeout)
 
@@ -442,3 +443,101 @@ async def test_child_is_told_before_it_reports_to_its_parent(app: AuthApp, tmp_p
     assert first["success"] is False
     assert "Not finished" in first["error"]
     assert "Not finished" not in str(await agent_finish.on_invoke_tool(context, raw))
+
+
+class StampedApp(AuthApp):
+    """Like a permanent session of Flask: every answer renews the cookie, which contains the
+    time in whole seconds. The old value goes on working."""
+
+    def _new_session(self, user: str) -> str:
+        sid = f"{user[::-1]}.{int(time.time()):x}.signature"
+        self.sessions[sid] = user
+        return sid
+
+
+@pytest.fixture
+def stamped(monkeypatch: pytest.MonkeyPatch) -> Iterator[StampedApp]:
+    monkeypatch.setattr(manager_module, "_RENEWAL_PAUSE", 1.1, raising=False)
+    with StampedApp() as application:
+        # The checks of one login fall into the same second.
+        time.sleep(1 - time.time() % 1)
+        yield application
+
+
+async def test_cookie_with_a_time_in_seconds_is_recognised_at_the_login(
+    stamped: StampedApp, tmp_path: Path
+) -> None:
+    stamped.rotate = True
+    manager = _manager(stamped, tmp_path)
+    manager.check_all()
+    sandbox, _ = _sandbox(manager, stamped, tmp_path / "box")
+    await sandbox.deliver("user_a")
+    for _ in range(3):
+        await asyncio.sleep(1.05)
+        assert await sandbox.confirm_before_recording("root", ["user_a"]) == ""
+    assert (_gaps(manager), manager.state("user_a").rotates) == ([], True)
+
+
+async def test_renewal_that_starts_later_is_learned_after_one_gap(
+    stamped: StampedApp, tmp_path: Path
+) -> None:
+    manager = _manager(stamped, tmp_path)
+    manager.check_all()
+    sandbox, _ = _sandbox(manager, stamped, tmp_path / "box")
+    await sandbox.deliver("user_a")
+    stamped.rotate = True
+    await asyncio.sleep(1.05)
+    # It may have been a new login, so this one counts.
+    assert "Repeat everything" in await sandbox.confirm_before_recording("root", ["user_a"])
+    for _ in range(3):
+        await asyncio.sleep(1.05)
+        assert await sandbox.confirm_before_recording("root", ["user_a"]) == ""
+    assert _gaps(manager) == [("user_a", "unverified", False)]
+
+
+async def test_every_real_replacement_of_the_session_stays_a_gap(
+    stamped: StampedApp, tmp_path: Path
+) -> None:
+    stamped.remember = True
+    manager = _manager(stamped, tmp_path)
+    manager.check_all()
+    sandbox, _ = _sandbox(manager, stamped, tmp_path / "box")
+    await sandbox.deliver("user_a")
+    for number in (1, 2):
+        await asyncio.sleep(1.05)
+        stamped.expire_sessions()
+        assert "user_a" in await sandbox.confirm_before_recording("root", ["user_a"])
+        assert _gaps(manager) == [("user_a", "unverified", False)] * number
+        assert await sandbox.confirm_before_recording("root", ["user_a"]) == ""
+    assert manager.state("user_a").rotates is False
+
+
+@pytest.mark.parametrize("killed", [True, False])
+async def test_identity_that_was_renamed_before_the_resume_keeps_its_open_period(
+    app: AuthApp, tmp_path: Path, killed: bool
+) -> None:
+    manager = _manager(app, tmp_path)
+    manager.check_all()
+    sandbox, _ = _sandbox(manager, app, tmp_path / "box")
+    await sandbox.deliver("user_a")
+    if not killed:
+        await detach_sandbox(sandbox, final_check=True)
+    record = json.loads(json.dumps(manager.record()))
+    tested_at = _now(manager)
+
+    file = tmp_path / "auth.yaml"
+    file.write_text(file.read_text().replace("user_a:", "user_a2:"), encoding="utf-8")
+    resumed = AuthManager(load_profile(file))
+    resumed.restore(record)
+    resumed.check_all()
+    sandbox, _ = _sandbox(resumed, app, tmp_path / "box2")
+    told = await sandbox.confirm_before_recording("root", [])
+    assert _gaps(resumed) == ([("user_a", "unverified", False)] if killed else [])
+    assert ("user_a from" in told) is killed
+    if killed:
+        assert not _counts(resumed, tested_at)
+    # Told once, and a second resume does not add the period again.
+    assert await sandbox.confirm_before_recording("root", []) == ""
+    again = AuthManager(load_profile(file))
+    again.restore(json.loads(json.dumps(resumed.record())))
+    assert [gap for gap in _gaps(again) if gap[0] == "user_a"] == _gaps(resumed)[:1]

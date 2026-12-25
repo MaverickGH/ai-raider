@@ -13,6 +13,7 @@ import pytest
 from tests import isolated_home  # isort: split
 
 
+from airaider.authn import manager
 from airaider.config import loader
 from airaider.core import paths, run_files
 from airaider.core.run_files import unpin_runs_dir
@@ -36,6 +37,12 @@ def _fresh_home() -> Iterator[None]:
     loader._override = None
     unpin_runs_dir()
     run_files._roots.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_renewal_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests of cookies that carry the time in seconds set the real pause again."""
+    monkeypatch.setattr(manager, "_RENEWAL_PAUSE", 0.0)
 
 
 @pytest.fixture(autouse=True)
