@@ -27,6 +27,13 @@ _MIN_BASE64_CORE = 5
 _MIN_NUMBER = 6
 #: From this length on, a mixed value is specific enough to look for it in lower case too.
 _MIN_SPECIFIC = 12
+#: Repeated escapes are followed up to this number. Without a limit, a long run of them
+#: takes a time that grows with its square.
+_DEEP = "{0,64}"
+#: A complete time as this program writes it. It holds no secret, but a code can be in it.
+_OWN_TIME = re.compile(
+    r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)| \d\d:\d\d:\d\d UTC)"
+)
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}")
 _HTML_NAMES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"}
 _JSON_ESCAPES = {"\n": "n", "\r": "r", "\t": "t", "\b": "b", "\f": "f"}
@@ -63,25 +70,26 @@ def _char_pattern(char: str) -> str:
     if char.isascii() and char.isalnum():
         return char
     units = char.encode("utf-16-be", "surrogatepass")
-    escaped = "".join(rf"\\+u{units[index : index + 2].hex()}" for index in range(0, len(units), 2))
+    codes = [units[index : index + 2].hex() for index in range(0, len(units), 2)]
+    escaped = "".join(rf"\\{{1,64}}u{code}" for code in codes)
     options = [
         # JSON escapes quotes, slashes and backslashes, once per level of nesting.
-        rf"\\*{re.escape(char)}",
+        rf"\\{_DEEP}{re.escape(char)}",
         # %26, and %2526 or &amp;amp; when text that was already encoded is encoded again.
-        f"(?i:{_percent(char).replace('%', '%(?:25)*')})",
+        f"(?i:{_percent(char).replace('%', f'%(?:25){_DEEP}')})",
         f"(?i:{escaped})",
-        f"&(?:amp;)*#0*{ord(char)};",
-        f"(?i:&(?:amp;)*#x0*{ord(char):x};)",
+        f"&(?:amp;){_DEEP}#0{_DEEP}{ord(char)};",
+        f"(?i:&(?:amp;){_DEEP}#x0{_DEEP}{ord(char):x};)",
     ]
     if char == " ":
         options.append(r"\+")
     if char in _HTML_NAMES:
-        options.append(_HTML_NAMES[char].replace("&", "&(?:amp;)*", 1))
+        options.append(_HTML_NAMES[char].replace("&", f"&(?:amp;){_DEEP}", 1))
     if char == "'":
         # How a shell writes a quote inside a quoted string.
         options[:0] = [r"'\\''", "'\"'\"'"]
     if char in _JSON_ESCAPES:
-        options.append(rf"\\+{_JSON_ESCAPES[char]}")
+        options.append(rf"\\{{1,64}}{_JSON_ESCAPES[char]}")
     return f"(?:{'|'.join(options)})"
 
 
@@ -157,7 +165,7 @@ class Redactor:
         if not self._entries:
             return value
         if isinstance(value, str):
-            return self.redact(value)
+            return value if _OWN_TIME.fullmatch(value) else self.redact(value)
         if isinstance(value, int | float) and not isinstance(value, bool):
             return self._redact_number(value)
         if isinstance(value, dict):
