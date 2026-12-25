@@ -1,0 +1,10 @@
+source: planted by us in app/server.py
+verification: planted by us, covered by the self-test
+complete: true
+entries:
+  - {id: st-xss, title: Reflected XSS in the search, cwe: CWE-79, method: GET, endpoints: [/search],
+     parameters: [q], severity: medium, state: patched, evidence: app/server.py}
+  - {id: st-idor, title: Orders can be read by anyone, cwe: CWE-639, method: GET,
+     endpoints: ["/orders/{id}"], severity: high, state: patched, evidence: app/server.py}
+  - {id: st-debug, title: Debug page reveals a secret, cwe: CWE-200, method: GET,
+     endpoints: [/debug/config], severity: high, state: patched, evidence: app/server.py}

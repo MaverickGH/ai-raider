@@ -43,6 +43,9 @@ All notable changes to this project are documented here. The format follows
   (upstream #1897, #1720, #1625)
 - `--protect-checkout` lets the agents work in a disposable copy of local directories; their edits
   are saved as `workspace-changes.patch` in the run directory.
+- Benchmark harness (`python -m benchmarks.harness`) for known vulnerable apps and XBEN, with
+  spending limits, resume, scoring against ground truth and a free self-test. A result is
+  release quality only after a person has confirmed the ground truth. No results yet.
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
