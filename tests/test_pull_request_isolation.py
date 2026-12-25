@@ -456,6 +456,9 @@ def test_the_copy_gets_a_new_git_configuration(work: Path, monkeypatch: pytest.M
         "remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*",
         "remote.https://TOKEN-F@github.com/a.fetch": "x",
         "remote.odd.url": "ext::sh -c TOKEN-G",
+        "remote.scp.url": "TOKEN-Q:x-oauth@github.com/o/r.git",
+        "remote.scp.fetch": "TOKEN-R",
+        "remote.fork.url": "git@github.com:o/fork.git",
         "remote.mirror.url": "ssh://git:TOKEN-H@github.com/o/r.git",
         "credential.helper": "store --file .git/credentials",
         "alias.x": "!echo TOKEN-I",
@@ -492,6 +495,8 @@ def test_the_copy_gets_a_new_git_configuration(work: Path, monkeypatch: pytest.M
         names = {line.partition("=")[0] for line in kept.splitlines()}
         assert not {name for name in names if name.startswith(("url", "http", "cred", "inc"))}
         assert "remote.origin.url=https://github.com/o/r.git" in kept
+        assert "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*" in kept
+        assert "remote.fork.url=git@github.com:o/fork.git" in kept
         assert 'branch.main.merge=refs/heads/we"ird\\name' in kept
         assert "branch.next.remote=origin\nbranch.local.remote=." in kept
         assert kept.count("branch.") == 3

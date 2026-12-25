@@ -73,6 +73,7 @@ _GIT_DIRECTORIES = frozenset({"objects", "refs", "reftable", "info", "modules", 
 _GIT_FILES = _CONFIGS | {"HEAD", "index", "packed-refs", "shallow", "commondir", "gitdir"}
 _GIT_INFO = frozenset({"exclude", "attributes", "sparse-checkout", "grafts"})
 _NAMED_SECTIONS = frozenset({"remote", "branch", "submodule"})
+_REF = re.compile(r"[+^]?(?:refs/|HEAD\b)")
 _PLAIN_VALUE = re.compile(r"[\w./-]{0,100}")
 
 
@@ -299,6 +300,8 @@ def _allowed_value(section: str, subsection: str, name: str, value: str) -> str 
     # A remote can be named by its URL.
     if "://" in subsection or "@" in subsection:
         return None
+    if name in ("fetch", "merge") and not _REF.match(value):
+        return None
     return _without_credentials(value) if name == "url" else value
 
 
@@ -311,7 +314,8 @@ def _without_credentials(url: str) -> str | None:
     """A URL that holds no password or token, or ``None`` when that is not certain."""
     if "://" not in url:
         # A local path, or the scp form user@host:path, which cannot hold a password.
-        return url if "::" not in url and url.count("@") <= 1 else None
+        user, _, host = url.rpartition("@")
+        return url if "::" not in url and not {"@", ":"} & set(user) else None
     try:
         parts = urlsplit(url)
     except ValueError:
