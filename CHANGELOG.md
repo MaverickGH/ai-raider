@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
 - CI: `pytest` on pull requests and pushes to `main`.
 - `--fail-on <severity>`: a headless run exits `2` only for findings at or above that
   severity. Without the flag any finding still exits `2`. (upstream #1399)
+- `--skills-dir` / `AIRAIDER_SKILLS_DIR` load private skill packs, and `--skills` puts named
+  skills in the root agent's prompt from the start. (upstream #1779)
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config

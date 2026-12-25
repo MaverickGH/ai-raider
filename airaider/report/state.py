@@ -639,6 +639,7 @@ class ReportState:
                 "diff_base": config.get("diff_base"),
                 # Persist the report language so the viewer PDF matches this run.
                 "report_lang": get_report_lang(),
+                "skills": list(config.get("skills") or []),
             }
         )
 
