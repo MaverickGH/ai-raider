@@ -20,16 +20,26 @@ cd "$(dirname "$0")/.."
 given_tag="${TAG:-}"
 TAG="${TAG:-ai-raider-sandbox:0.1.0}"
 
+# check-image.sh compares this label with the checkout.
+labelled() {
+  echo "ai-raider.build.$1=$(./containers/input-hash.sh "$1")"
+}
+
 option="${1:-}"
 case "$option" in
   "")
-    docker build -f containers/Dockerfile.airaider -t "$TAG" containers/
+    label="$(labelled sandbox)"
+    docker build -f containers/Dockerfile.airaider --label "$label" -t "$TAG" containers/
     ;;
   --full)
-    docker build -f containers/Dockerfile -t "$TAG" .
+    label="$(labelled sandbox-full)"
+    docker build -f containers/Dockerfile --label "$label" -t "$TAG" .
     ;;
   --tools)
     shift
+    label="$(labelled sandbox-tools)"
+    arguments=""
+    [ "$#" -eq 0 ] || arguments="$(printf '%q ' "$@")"
     base="${BASE_IMAGE:-}"
     if [ -z "$base" ]; then
       base="$(sed -n 's/^TAG="${TAG:-\(.*\)}"$/\1/p' containers/build-sandbox.sh)"
@@ -39,7 +49,8 @@ case "$option" in
     fi
     TAG="${given_tag:-$base-tools}"
     docker build -f containers/Dockerfile.tools --build-arg BASE_IMAGE="$base" "$@" \
-      -t "$TAG" containers/
+      --label "$label" --label "ai-raider.build.arguments=${arguments% }" \
+      --label "ai-raider.build.base=${BASE_IMAGE:-}" -t "$TAG" containers/
     ;;
   *)
     sed -n '2,19p' "$0" >&2

@@ -75,16 +75,20 @@ if [ "$1 $2" = "image inspect" ]; then
   case " $STUB_PRESENT " in *" $3 "*) exit 0 ;; esac
   exit 1
 fi
-echo "$*" >> "$STUB_LOG"
+# test_stale_image.py is about the labels.
+words=()
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--label" ]; then shift; else words+=("$1"); fi
+  shift
+done
+echo "${words[*]}" >> "$STUB_LOG"
 """
 
 
 def _containers(tmp_path: Path) -> Path:
     """The build scripts next to a second image, as another feature would add one."""
     containers = tmp_path / "repo" / "containers"
-    containers.mkdir(parents=True)
-    for name in ("build-sandbox.sh", "build-images.sh"):
-        shutil.copy(ROOT / "containers" / name, containers / name)
+    shutil.copytree(ROOT / "containers", containers)
     extra = containers / "extra-gateway"
     extra.mkdir()
     (extra / "build.sh").write_text(

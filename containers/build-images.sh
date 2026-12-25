@@ -3,11 +3,13 @@
 #
 #   ./containers/build-images.sh                         every image
 #   ./containers/build-images.sh sandbox                 only the named ones
-#   ./containers/build-images.sh --if-missing sandbox    skip what is already built
+#   ./containers/build-images.sh --if-missing sandbox    skip what is already built, with a
+#                                                        warning if the checkout is newer
 #
 # To add an image, add a build script; nothing here changes. An image NAME is built by
 # containers/build-NAME.sh or containers/NAME/build.sh. The script takes its image name
-# from a line of the form TAG="${TAG:-<name>:<version>}".
+# from a line of the form TAG="${TAG:-<name>:<version>}". To have old images noticed, it
+# also passes --label "ai-raider.build.NAME=$(containers/input-hash.sh NAME)".
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -53,6 +55,14 @@ for name in "$@"; do
   fi
   if [ "$if_missing" = true ] && docker image inspect "$image" >/dev/null 2>&1; then
     echo "$image is already built"
+    if grep -q 'input-hash.sh' "$script"; then
+      status=0
+      command="$(./check-image.sh "$image" "$name")" || status=$?
+      if [ "$status" -eq 3 ]; then
+        echo "WARNING: $image is older than this checkout. To rebuild it, run:" >&2
+        echo "  $command" >&2
+      fi
+    fi
     continue
   fi
   bash "$script"

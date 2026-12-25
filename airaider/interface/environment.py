@@ -14,7 +14,11 @@ from airaider.interface.utils import (
     image_exists,
     process_pull_line,
 )
-from airaider.runtime.images import ImageNotBuiltError, is_built_locally
+from airaider.runtime.images import (
+    ImageNotBuiltError,
+    is_built_locally,
+    rebuild_command_if_stale,
+)
 from airaider.telemetry import report_error
 
 
@@ -199,6 +203,16 @@ def pull_docker_image() -> None:
 
     if image_exists(client, image):
         logger.debug("Docker image already present locally: %s", image)
+        if command := rebuild_command_if_stale(image):
+            logger.warning("Sandbox image %s is older than this checkout", image)
+            console.print(
+                f"WARNING: the sandbox image {image} is older than this checkout. "
+                "The scan goes on with it. To rebuild it, run:",
+                style="yellow",
+                markup=False,
+            )
+            # Unwrapped, so that the command can be copied.
+            console.print(f"  {command}", markup=False, highlight=False, soft_wrap=True)
         return
 
     if is_built_locally(image):
