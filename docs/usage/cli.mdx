@@ -98,14 +98,19 @@ ai-raider (--target <target> | --target-list <path>) [options]
 
 <ParamField path="--live-checkout" type="boolean">
   Mount local directories themselves, writable, as older versions did. The agents, and any code of the
-  target that they run, can then change or delete your files. Refused in a scan of a pull request, and
-  not carried over by `--resume`. Read [After a scan of a live checkout](#after-a-scan-of-a-live-checkout)
+  target that they run, can then change or delete your files. Refused in a scan of a pull request and in
+  a headless scan with `--scope-mode diff`; an interactive scan with `--scope-mode diff` may use it. Not
+  carried over by `--resume`. Read [After a scan of a live checkout](#after-a-scan-of-a-live-checkout)
   first. `AIRAIDER_LIVE_CHECKOUT=true` makes it the default for your own scans.
 </ParamField>
 
 <ParamField path="--copy-exclude" type="string">
   Leave matching files and directories out of the disposable copy. They are then not tested. Matches a
-  name (`node_modules`, `*.iso`), or with a slash a path below the target (`data/raw`). Repeatable.
+  name (`node_modules`, `*.iso`), or with a slash a path below the target (`data/raw`). `./data/raw` and an
+  absolute path inside the target work too. On a disk that ignores case, so does the pattern. Repeatable.
+
+  A pattern that matches nothing stops a headless scan with exit code `1`, because it was probably meant to
+  keep something from the agents. An interactive scan warns. Not possible together with `--live-checkout`.
 </ParamField>
 
 <ParamField path="--dangerously-trust-config-from-change" type="boolean">
@@ -307,25 +312,37 @@ files too, such as `node_modules` or `.env`, because the tests of a project ofte
 not in it:
 
 - `ai-raider_runs`, sockets, pipes and devices, and what `--copy-exclude` names
-- files you may not read; the scan lists them
+- files you may not read, and files or directories that become a link while they are copied
 - most of `.git`: hooks, logs, backup files, and all settings except those Git needs to read the
   repository
 
+What you left out or may not read counts as not tested. The scan names it at the start, the agents are
+told, and it is in `run.json` under `not_tested` and in the limitations of every report. No category of
+the coverage matrix then counts as fully tested.
+
 In a worktree or submodule, `.git` is a file that points to a repository outside of the target. The
-agents see the files, but no Git history. That was also the case without a copy.
+agents see the files, but no Git history, and the scan says so. That was also the case without a copy.
 
 **What the agents changed.** If they edited files, the scan ends with the path of a patch,
 `workspace-changes.patch` in the run directory. Read it before you apply it. Without edits there is no
-patch. New files that `.gitignore` excludes are left out of it.
+patch. New files that `.gitignore` excludes are left out of it, and so are `.agents`, `.codex` and
+`.ai-raider` at the top of the target.
+
+You can go on working during the scan. The patch compares with the state at the start of the scan. A file
+that you changed since then is not in the patch, but listed at its top as changed by you. Files that act on
+your machine, such as `.github`, `.vscode`, `package.json` or new executables, are listed there too.
 
 **Where it is.** On the disk of the target if possible, since APFS, Btrfs and XFS can clone files. A clone
-takes almost no space. On an external SSD with APFS, 1 GB in 30,700 files took 13 seconds and 13 MB; a
-full copy took 170 seconds. On other disks, such as ext4, the copy needs as much space as the target.
+takes almost no space. A second clone, which the agents cannot see, keeps the state at the start. On an
+external SSD with APFS, 1 GB in 30,700 files took 11 to 13 seconds and about 50 MB for both; a full copy
+took 170 seconds. On other disks, such as ext4, the copy needs as much space as the target.
 AI-Raider checks that first, and stops when it does not fit. Then use `--copy-exclude`, or
 `--live-checkout`.
 
 **Resume and retest** start from a fresh copy of the directory as it is then. Edits from the earlier part
-are only in its patch. If a scan was killed, the next one deletes its copy, and those edits are lost.
+are only in its patch. If a scan was killed, the next one deletes its copy, and those edits are lost. A
+copy that cannot be deleted never stops a scan; you get a warning with its path, because it can hold
+secrets such as `.env`.
 
 Docker must be able to reach the copy. If it runs in another file system than AI-Raider, the scan stops
 with a message instead of testing an empty directory.
