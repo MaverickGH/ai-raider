@@ -34,6 +34,7 @@ from airaider.core.untrusted import (
 from airaider.engagement import get_active_policy, parse_policy, set_active_policy
 from airaider.interface.tui.live_view import TuiLiveView
 from airaider.llm.compaction import _build_summary_prompt, _serialize_item
+from airaider.tools.authn.tools import browser_login, get_session, list_identities
 from airaider.tools.proxy import tools as proxy_tools
 from tests.test_runner_interrupt import _wire_runner
 
@@ -153,7 +154,12 @@ async def test_long_output_is_marked_after_it_was_cut() -> None:
     assert len(result) < 200_000
 
 
-def test_every_tool_is_either_marked_or_known_to_be_internal() -> None:
+def test_every_tool_is_either_marked_or_known_to_be_internal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(factory, "_EXTRA_TOOLS", [])
+    # Registered with an auth profile only.
+    factory.register_agent_tools(list_identities, get_session, browser_login)
     agent = factory.build_airaider_agent(is_root=True, interactive=True, action_approvals=True)
     names = {t.name for t in [*agent.tools, *factory._BASE_TOOLS]} | {"agent_finish"}
     names.add("record_retest_verdict")  # registered for a retest only
@@ -168,6 +174,9 @@ def test_every_tool_is_either_marked_or_known_to_be_internal() -> None:
         "view_sitemap_entry",
         "describe_mcp",
         "call_mcp",
+        "list_identities",
+        "get_session",
+        "browser_login",
     }
     for made in agent.tools:
         if made.name not in INTERNAL_TOOLS:
