@@ -71,6 +71,7 @@ Additional commands:
   ai-raider findings ...       List findings and record triage decisions
   ai-raider compare OLD NEW    Compare the findings of two runs
   ai-raider retest RUN         Verify the findings of a run again
+  ai-raider report ...         Sign, verify or render the report of a run
   ai-raider completions SHELL  Generate zsh, bash, or fish tab completion
 """
 
@@ -483,6 +484,11 @@ def main() -> None:
 
         command = run_findings if sys.argv[1] == "findings" else run_compare
         sys.exit(command(sys.argv[2:]))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "report":
+        from airaider.interface.report_cli import run_report
+
+        sys.exit(run_report(sys.argv[2:]))
 
     # Generate native shell completion scripts before scan argument parsing.
     if len(sys.argv) > 1 and sys.argv[1] in ("completion", "completions"):

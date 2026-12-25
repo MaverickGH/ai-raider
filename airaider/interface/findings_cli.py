@@ -31,8 +31,10 @@ from airaider.report.lifecycle import (
     is_suppressed,
     load_run,
 )
+from airaider.report.markdown import write_markdown_report_from_dir
 from airaider.report.retest import load_retest_document
 from airaider.report.sarif import build_suppressions
+from airaider.report.signoff import SIGNOFF_FILENAME
 from airaider.report.triage import (
     ACCEPTED_RISK,
     STATES,
@@ -259,8 +261,10 @@ def _refresh_artifacts(run: RunFiles, store: TriageStore) -> None:
     set_report_lang(str(run.record.get("report_lang") or "en"))
     try:
         write_vulnerabilities(run.path, findings, set())
-        write_html_report_from_dir(run.path)
         _refresh_sarif(run.path / "findings.sarif", findings)
+        if (run.path / "penetration_test_report.md").is_file():
+            write_markdown_report_from_dir(run.path)
+        write_html_report_from_dir(run.path)
     except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
         sys.stderr.write(
             f"Warning: the decision is saved, but the reports of {_safe(run.name)} "
@@ -268,6 +272,8 @@ def _refresh_artifacts(run: RunFiles, store: TriageStore) -> None:
         )
     else:
         _out(f"Updated the reports of {_safe(run.name)}")
+    if (run.path / SIGNOFF_FILENAME).exists():
+        _out("The tester sign-off no longer matches this run; review it and sign again.")
 
 
 def _refresh_sarif(path: Path, findings: list[dict[str, Any]]) -> None:
