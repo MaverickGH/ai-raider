@@ -18,7 +18,7 @@ AiRaider runs autonomous AI pentesting agents that dynamically exploit a target 
 1. **Docker running** — check with `docker info`. The first scan pulls the sandbox image automatically.
 2. **AiRaider installed** — check with `ai-raider --version`. Install if missing:
    ```bash
-   git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .   # or: pipx install airaider-agent
+   git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
    ```
 3. **LLM configured** — two environment variables:
    ```bash
