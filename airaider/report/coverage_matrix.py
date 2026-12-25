@@ -2,8 +2,8 @@
 
 It is built from the coverage ledger alone and leans towards "not tested". A category is
 "tested" only when every one of its WSTG tests has a closed record and the run completed;
-otherwise records make it "partly tested". Work that the rules of the engagement stopped is
-never counted as done. Nothing here says that a category passed.
+otherwise records make it "partly tested". Work that the rules of the engagement stopped, or
+that had no tool, is never counted as done. Nothing here says that a category passed.
 """
 
 from __future__ import annotations
@@ -33,6 +33,9 @@ _NEEDS_ACTION = {"WSTG-ATHN-03": "brute_force"}
 _NEEDS_LOGIN = frozenset({"IDNT", "ATHN", "ATHZ", "SESS"})
 _KNOWN = _CLOSED | {"not_applicable", "needs_follow_up"}
 
+
+# The evidence that the skills prescribe for a check whose tool the sandbox lacks.
+TOOL_UNAVAILABLE = "not tested: tool unavailable"
 
 # In place of the outcome, when the work did not happen.
 _STOPPED = "stopped"
@@ -117,7 +120,11 @@ def build_matrix(
         for category, tests in matches.items():
             outcome = str(entry["outcome"])
             # A filed finding proves that something was tested, stopped actions or not.
-            stopped = entry.get(RESTRICTED_KEY) == HELD_BACK or bool(tests and tests <= impossible)
+            stopped = (
+                entry.get(RESTRICTED_KEY) == HELD_BACK
+                or bool(tests and tests <= impossible)
+                or TOOL_UNAVAILABLE in str(entry.get("evidence") or "").lower()
+            )
             if stopped and outcome != "reported":
                 outcomes[category].append(_STOPPED)
                 continue
@@ -159,6 +166,7 @@ __all__ = [
     "PARTLY",
     "STATUSES",
     "TESTED",
+    "TOOL_UNAVAILABLE",
     "CategoryRow",
     "CoverageMatrix",
     "build_matrix",

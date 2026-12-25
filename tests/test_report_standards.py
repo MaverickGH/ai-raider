@@ -145,6 +145,21 @@ def test_every_restriction_alone_keeps_a_category_from_being_tested(
     assert row.open_records == len({*([0] if held else []), *([2] if forbidden else [])})
 
 
+@pytest.mark.parametrize("policy_too", [False, True])
+def test_a_missing_tool_counts_like_a_stopped_action(policy_too: bool) -> None:
+    """The skills prescribe this evidence for a check that had no tool."""
+    coverage = _coverage(("WSTG-ATHN-01", "needs_follow_up"), ("WSTG-ATHN-02", "no_issue_found"))
+    first, second = coverage["entries"]
+    first["evidence"] = "Not tested: tool unavailable (nxc)"
+    assert _row({**coverage, "entries": [first]}, "ATHN").status == "not_tested"
+
+    if policy_too:
+        second[RESTRICTED_KEY] = HELD_BACK
+    row = _row(coverage, "ATHN")
+    assert row.status == ("not_tested" if policy_too else "partly_tested")
+    assert row.open_records == (2 if policy_too else 1)
+
+
 def test_a_category_with_stopped_work_only_is_not_tested_without_a_login_either() -> None:
     coverage = _coverage(("WSTG-ATHN-01", "no_issue_found"), ("WSTG-ATHZ-01", "not_applicable"))
     coverage["entries"][0][RESTRICTED_KEY] = HELD_BACK

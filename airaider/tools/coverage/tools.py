@@ -30,6 +30,7 @@ from airaider.authn import active_auth, sandbox_auth
 from airaider.authn.redaction import redact, redact_file_text
 from airaider.core.run_files import read_text, write_text
 from airaider.report.authentication import in_gap
+from airaider.report.coverage_matrix import TOOL_UNAVAILABLE
 from airaider.report.masking import mask_shared, mask_text
 
 
@@ -53,9 +54,6 @@ VALID_OUTCOMES: tuple[str, ...] = (
     "not_applicable",
     "needs_follow_up",
 )
-
-# The wording the skills prescribe for a check whose tool the sandbox lacks.
-_TOOL_UNAVAILABLE = "not tested: tool unavailable"
 
 _OUTCOMES_REQUIRING_EVIDENCE = frozenset({"ruled_out", "not_applicable", "needs_follow_up"})
 
@@ -166,9 +164,9 @@ def _validate(
             f"evidence is required for outcome '{normalized}' - name the specific control, "
             "the reason it does not apply, or what is still missing"
         )
-    elif normalized != "needs_follow_up" and _TOOL_UNAVAILABLE in evidence.lower():
+    elif normalized != "needs_follow_up" and TOOL_UNAVAILABLE in evidence.lower():
         errors.append(
-            f"'{_TOOL_UNAVAILABLE}' means the check did not run, so it cannot close as "
+            f"'{TOOL_UNAVAILABLE}' means the check did not run, so it cannot close as "
             f"'{normalized}' - use needs_follow_up, or give the evidence of the test that did run"
         )
     return normalized, errors

@@ -314,4 +314,4 @@ def test_the_skills_and_the_ledger_use_the_same_wording() -> None:
     ]
     for name in names:
         text = (package / name).read_text(encoding="utf-8")
-        assert coverage_tools._TOOL_UNAVAILABLE in text, name
+        assert coverage_tools.TOOL_UNAVAILABLE in text, name
