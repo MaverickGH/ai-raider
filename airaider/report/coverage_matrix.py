@@ -2,15 +2,21 @@
 
 It is built from the coverage ledger alone and leans towards "not tested". A category is
 "tested" only when every one of its WSTG tests has a closed record and the run completed;
-otherwise records make it "partly tested". Nothing here says that a category passed.
+otherwise records make it "partly tested". Work that the rules of the engagement stopped is
+never counted as done. Nothing here says that a category passed.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from airaider.engagement.restrictions import HELD_BACK, OUT_OF_SCOPE, RESTRICTED_KEY
 from airaider.report.standards import WSTG, catalog, map_finding, wstg_of_risk_area
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 TESTED = "tested"
@@ -20,7 +26,13 @@ NOT_APPLICABLE = "not_applicable"
 STATUSES = (TESTED, PARTLY, NOT_TESTED, NOT_APPLICABLE)
 
 _CLOSED = frozenset({"reported", "no_issue_found", "ruled_out"})
+# WSTG tests that cannot be done without an action class a policy can forbid.
+_NEEDS_ACTION = {"WSTG-ATHN-03": "brute_force"}
 _KNOWN = _CLOSED | {"not_applicable", "needs_follow_up"}
+
+
+# In place of the outcome, when the work did not happen.
+_STOPPED = "stopped"
 
 
 @dataclass
@@ -41,6 +53,7 @@ class CoverageMatrix:
     has_data: bool
     complete: bool
     unmatched: list[str]
+    out_of_scope: int = 0
 
     def count(self, status: str) -> int:
         return sum(row.status == status for row in self.rows)
@@ -56,7 +69,7 @@ def _entries(coverage: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 
 def _status(row: CategoryRow, outcomes: list[str], closed: set[str], *, complete: bool) -> str:
-    if not outcomes:
+    if not outcomes or all(outcome == _STOPPED for outcome in outcomes):
         return NOT_TESTED
     if all(outcome == "not_applicable" for outcome in outcomes):
         return NOT_APPLICABLE
@@ -65,9 +78,16 @@ def _status(row: CategoryRow, outcomes: list[str], closed: set[str], *, complete
 
 
 def build_matrix(
-    coverage: dict[str, Any] | None, findings: list[dict[str, Any]], *, run_completed: bool = True
+    coverage: dict[str, Any] | None,
+    findings: list[dict[str, Any]],
+    *,
+    run_completed: bool = True,
+    forbidden: Iterable[str] = (),
 ) -> CoverageMatrix:
-    """``run_completed`` comes from the run record, which may be newer than the ledger."""
+    """``run_completed`` comes from the run record, which may be newer than the ledger.
+
+    ``forbidden`` are the action classes that the engagement policy rules out.
+    """
     data = catalog(WSTG)
     titles: dict[str, str] = data["items"]
     completeness = (coverage or {}).get("completeness")
@@ -79,7 +99,9 @@ def build_matrix(
     recorded: dict[str, set[str]] = {category: set() for category in data["categories"]}
     closed: dict[str, set[str]] = {category: set() for category in data["categories"]}
     unmatched: list[str] = []
-    entries = _entries(coverage)
+    recorded_entries = _entries(coverage)
+    entries = [e for e in recorded_entries if e.get(RESTRICTED_KEY) != OUT_OF_SCOPE]
+    impossible = {test for test, action in _NEEDS_ACTION.items() if action in set(forbidden)}
     for entry in entries:
         area = str(entry.get("risk_area") or "")
         matches = wstg_of_risk_area(area)
@@ -87,10 +109,15 @@ def build_matrix(
             unmatched.append(area)
         for category, tests in matches.items():
             outcome = str(entry["outcome"])
-            outcomes[category].append(outcome)
+            # A filed finding proves that something was tested, stopped actions or not.
+            stopped = entry.get(RESTRICTED_KEY) == HELD_BACK or bool(tests and tests <= impossible)
+            if stopped and outcome != "reported":
+                outcomes[category].append(_STOPPED)
+                continue
+            outcomes[category].append("needs_follow_up" if stopped else outcome)
             recorded[category] |= tests
-            if outcome != "needs_follow_up":
-                closed[category] |= tests
+            if outcome != "needs_follow_up" and not stopped:
+                closed[category] |= tests - impossible
 
     filed = dict.fromkeys(data["categories"], 0)
     for finding in findings:
@@ -106,13 +133,14 @@ def build_matrix(
             name=name,
             total=sum(test.startswith(prefix) for test in titles),
             records=len(outcomes[category]),
-            open_records=outcomes[category].count("needs_follow_up"),
+            open_records=sum(o in ("needs_follow_up", _STOPPED) for o in outcomes[category]),
             findings=filed[category],
             tests={test: titles[test] for test in sorted(recorded[category])},
         )
         row.status = _status(row, outcomes[category], closed[category], complete=complete)
         rows.append(row)
-    return CoverageMatrix(rows, bool(entries), complete, unmatched)
+    out_of_scope = len(recorded_entries) - len(entries)
+    return CoverageMatrix(rows, bool(entries), complete, unmatched, out_of_scope)
 
 
 __all__ = [

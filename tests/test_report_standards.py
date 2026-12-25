@@ -167,3 +167,44 @@ def test_a_finding_does_not_make_its_category_tested() -> None:
 
 def test_unknown_risk_areas_are_listed() -> None:
     assert build_matrix(_coverage(("quantum flux", "ruled_out")), []).unmatched == ["quantum flux"]
+
+
+def _restricted(outcome: str, by: str, area: str = "SQL injection") -> dict[str, Any]:
+    entry = {"surface": "/", "risk_area": area, "outcome": outcome, "restricted_by": by}
+    return {"entries": [entry], "completeness": {"complete": True}}
+
+
+@pytest.mark.parametrize("by", ["out_of_scope", "held_back"])
+@pytest.mark.parametrize("outcome", ["no_issue_found", "ruled_out", "needs_follow_up"])
+def test_stopped_work_is_shown_as_not_tested(outcome: str, by: str) -> None:
+    row = _row(_restricted(outcome, by), "INPV")
+    assert (row.status, row.tests) == (NOT_TESTED, {})
+
+
+def test_a_finding_filed_before_an_action_was_stopped_is_work_done() -> None:
+    assert _row(_restricted("reported", "held_back"), "INPV").status == PARTLY
+    assert _row(_restricted("reported", "out_of_scope"), "INPV").status == NOT_TESTED
+
+
+def test_one_stopped_test_keeps_a_category_from_being_tested() -> None:
+    coverage = _coverage(*((test, "no_issue_found") for test in _all_tests_of("ERRH")))
+    assert _row(coverage, "ERRH").status == TESTED
+    coverage["entries"][0]["restricted_by"] = "held_back"
+    assert _row(coverage, "ERRH").status == PARTLY
+
+
+def test_a_test_that_needs_a_forbidden_action_is_not_done() -> None:
+    lockout = _coverage(("WSTG-ATHN-03", "no_issue_found"))
+    whole = _coverage(*((test, "no_issue_found") for test in _all_tests_of("ATHN")))
+    for coverage, free, forbidden in ((lockout, PARTLY, NOT_TESTED), (whole, TESTED, PARTLY)):
+        policy = {"document": "forbidden_actions: [brute_force]"}
+        for record, status in (({}, free), ({"engagement": policy}, forbidden)):
+            context = AuditContext({"status": "completed", **record}, [], coverage)
+            row = next(row for row in context.matrix.rows if row.id == "WSTG-ATHN")
+            assert row.status == status
+
+
+def test_a_run_that_lost_its_enforcement_tested_nothing_completely() -> None:
+    coverage = _coverage(*((test, "no_issue_found") for test in _all_tests_of("ERRH")))
+    record = {"status": "completed", "enforcement_lost": True}
+    assert AuditContext(record, [], coverage).matrix.count(TESTED) == 0

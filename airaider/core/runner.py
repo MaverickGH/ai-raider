@@ -67,6 +67,7 @@ from airaider.engagement import (
     TestingWindowClosedError,
     get_active_policy,
 )
+from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack
 from airaider.engagement.run import require_in_policy, run_under_policy
 from airaider.engagement.targets import target_hosts
 from airaider.report.state import get_global_report_state
@@ -216,6 +217,7 @@ def _open_audit_log(
         required=policy is not None,
         target_hosts=target_hosts(scan_config.get("targets") or []),
     )
+    audit.held_back = HeldBack(record.get(HELD_BACK_KEY))
     audit.open(record.get(AUDIT_RUN_RECORD_KEY))
     try:
         audit.append(
@@ -529,6 +531,7 @@ async def run_airaider_scan(
         root_id = uuid.uuid4().hex[:8]
 
     marker = run_marker(state_dir)
+    _install_redaction()
     audit = _open_audit_log(
         run_dir,
         scan_config,

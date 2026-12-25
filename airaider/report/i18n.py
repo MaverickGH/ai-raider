@@ -428,6 +428,24 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "the cause was not recorded.",
         "ru": "причина не записана.",
     },
+    "lim_held_back_fmt": {
+        "en": "Actions stopped by the engagement policy or by action approvals: {n}. What they "
+        "were meant to show was not tested. They are listed in audit.jsonl.",
+        "ru": "Действия, остановленные политикой проекта или проверкой действий: {n}. То, что они "
+        "должны были показать, не проверено. Они перечислены в audit.jsonl.",
+    },
+    "lim_forbidden_fmt": {
+        "en": "The engagement forbids these kinds of action: {actions}. Weaknesses that only they "
+        "reveal were not tested.",
+        "ru": "Политика проекта запрещает такие действия: {actions}. Уязвимости, которые видны "
+        "только с их помощью, не проверялись.",
+    },
+    "lim_out_of_scope_fmt": {
+        "en": "Coverage records about addresses outside of the scope: {n}. They do not count as "
+        "tested.",
+        "ru": "Записи о покрытии по адресам вне области проверки: {n}. Они не считаются "
+        "проверенными.",
+    },
     "lim_diff_scope": {
         "en": "Changed files were in focus, not the whole code base.",
         "ru": "Проверялись прежде всего изменённые файлы, а не весь код.",
@@ -495,8 +513,10 @@ LABELS: dict[str, dict[str, str]] = {
         "ru": "записи есть, но не для каждого теста, либо часть из них не закрыта.",
     },
     "cov_not_tested_means": {
-        "en": "there is no record. Treat the category as unexamined.",
-        "ru": "записей нет. Считайте категорию непроверенной.",
+        "en": "there is no record, or the rules of the engagement stopped the work. Treat the "
+        "category as unexamined.",
+        "ru": "записей нет, либо правила проекта остановили работу. Считайте категорию "
+        "непроверенной.",
     },
     "cov_not_applicable_means": {
         "en": "every record says that the category does not apply to the targets.",

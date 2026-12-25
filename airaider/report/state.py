@@ -18,6 +18,8 @@ from airaider.audit import get_active_audit_log
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.engagement import get_active_policy
+from airaider.engagement.restrictions import HELD_BACK_KEY
 from airaider.engagement.run import ENFORCEMENT_LOST_KEY, enforcement_was_lost
 from airaider.report.audit import AuditContext, load_context
 from airaider.report.coverage import write_coverage
@@ -964,6 +966,7 @@ class ReportState:
                 agent_graph=read_agent_graph(runtime_state_dir(self.get_run_dir())),
                 vulnerability_reports=self.vulnerability_reports,
                 exit_reason=self.scan_ended_exit_reason,
+                policy=get_active_policy(),
             )
         except Exception:
             logger.exception("coverage document build failed (non-fatal)")
@@ -1036,6 +1039,9 @@ class ReportState:
     def _write_artifacts_now(self) -> None:
         run_dir = self.get_run_dir()
         run_dir.mkdir(parents=True, exist_ok=True)
+        audit_log = get_active_audit_log()
+        if audit_log is not None and audit_log.run_dir == run_dir and audit_log.held_back.count:
+            self.run_record[HELD_BACK_KEY] = audit_log.held_back.record()
         reports = self._annotated_reports()
         retest = self._retest_document(run_dir)
 
@@ -1077,7 +1083,6 @@ class ReportState:
         except Exception:
             logger.exception("SARIF emit failed (non-fatal; CSV/MD unaffected)")
 
-        audit_log = get_active_audit_log()
         if audit_log is not None and audit_log.run_dir == run_dir:
             self.run_record[AUDIT_RUN_RECORD_KEY] = audit_log.head()
         write_run_record(run_dir, self.run_record)

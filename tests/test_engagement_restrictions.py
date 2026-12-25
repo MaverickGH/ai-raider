@@ -1,0 +1,141 @@
+"""What the rules of an engagement stopped must not reach the report as tested."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from airaider.audit import AuditLog, set_active_audit_log
+from airaider.audit.calls import audited
+from airaider.engagement import parse_policy, set_active_policy
+from airaider.engagement.restrictions import HELD_BACK, OUT_OF_SCOPE, HeldBack, restriction
+from airaider.engagement.run import refuse_url
+from airaider.report.coverage import build_coverage_document
+from airaider.report.state import ReportState
+from airaider.tools.coverage import tools as ledger
+from tests.test_audit_log import call, tool
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+
+POLICY = parse_policy(
+    """
+version: 1
+engagement: {name: Spring test, client: Example Ltd}
+authorization: Signed
+scope: {hosts: ["*.example.com"]}
+exclusions: {hosts: [pay.example.com], paths: [/admin/purge]}
+"""
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean() -> Iterator[None]:
+    yield
+    set_active_audit_log(None)
+    with ledger._coverage_lock:
+        ledger._coverage_storage.clear()
+
+
+@pytest.mark.parametrize(
+    ("surface", "expected"),
+    [
+        ("https://app.example.com/login", None),
+        ("GET /login (login.py)", None),
+        ("src/auth.py", None),
+        ("https://other.org/login", OUT_OF_SCOPE),
+        ("https://pay.example.com/", OUT_OF_SCOPE),
+        ("host pay.example.com, all ports", OUT_OF_SCOPE),
+        ("https://app.example.com/admin/purge/all", OUT_OF_SCOPE),
+        ("https://app.example.com/ redirects to https://idp.other.org/", None),
+        ("https://app.example.com/ and https://pay.example.com/", HELD_BACK),
+    ],
+)
+def test_the_policy_decides_which_addresses_count(surface: str, expected: str | None) -> None:
+    assert restriction(surface, POLICY, []) == expected
+    assert restriction(surface, None, []) is None
+
+
+@pytest.mark.parametrize(
+    ("surface", "held"),
+    [
+        ("https://app.example.com/users/5/", True),
+        ("DELETE https://APP.example.com/users/5?x=1", True),
+        ("DELETE /users/5", True),
+        ("https://app.example.com/users/6", False),
+        ("https://app.example.com/users/5/orders", False),
+        ("app.example.com", False),
+        ("10.0.0.7:22 SSH", True),
+        ("/", False),
+    ],
+)
+def test_a_stopped_action_marks_the_address_it_was_aimed_at(surface: str, held: bool) -> None:
+    targets = ["https://app.example.com/users/5", "10.0.0.7:22"]
+    assert (restriction(surface, None, targets) == HELD_BACK) is held
+
+
+def test_held_back_actions_survive_a_resume_and_damaged_records() -> None:
+    first = HeldBack()
+    first.add(["https://a.example.com/x"])
+    second = HeldBack(json.loads(json.dumps(first.record())))
+    second.add(["https://a.example.com/y"])
+    assert second.record() == {
+        "count": 2,
+        "targets": ["https://a.example.com/x", "https://a.example.com/y"],
+    }
+    for damaged in (None, 3, {"count": "x", "targets": 4}):
+        assert HeldBack(damaged).record() == {"count": 0, "targets": []}
+
+
+async def test_a_refused_request_reaches_run_json_and_the_coverage_record(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = ReportState("demo")
+    set_active_policy(POLICY)
+    log = AuditLog(state.get_run_dir(), policy_sha256=POLICY.sha256, required=True)
+    state.get_run_dir().mkdir(parents=True, exist_ok=True)
+    log.open()
+    set_active_audit_log(log)
+
+    async def request(args: dict[str, Any]) -> Any:
+        return refuse_url(args["url"]) or "sent"
+
+    fetch = audited(tool("fetch", request))
+    for path in ("admin/purge?token=s3cret", "shop"):
+        url = f"https://app.example.com/{path}"
+        await call(fetch, {"url": url})
+    for surface in ("/admin/purge", "https://app.example.com/shop"):
+        ledger._record_impl(
+            surface=surface,
+            risk_area="SQL injection",
+            outcome="no_issue_found",
+            evidence="",
+            agent_id="a",
+            agent_name="a",
+        )
+    state.save_run_data()
+
+    text = (state.get_run_dir() / "run.json").read_text()
+    assert json.loads(text)["held_back_actions"]["count"] == 1
+    assert "s3cret" not in text
+    coverage = json.loads((state.get_run_dir() / "coverage.json").read_text())
+    marks = {row["surface"]: row.get("restricted_by") for row in coverage["entries"]}
+    assert marks == {"/admin/purge": HELD_BACK, "https://app.example.com/shop": None}
+    assert [gap["kind"] for gap in coverage["gaps"]] == [HELD_BACK]
+
+
+def test_a_run_without_a_policy_has_the_same_coverage_record_as_before() -> None:
+    entry = {"surface": "https://x.org/a", "risk_area": "XSS", "outcome": "ruled_out"}
+    document = build_coverage_document(
+        run_record={"status": "completed"},
+        entries=[entry],
+        agent_graph={},
+        vulnerability_reports=[],
+    )
+    assert "restricted_by" not in document["entries"][0]
+    assert document["gaps"] == []

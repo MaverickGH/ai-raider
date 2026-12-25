@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from airaider.audit.redaction import redact_fields
+from airaider.engagement.restrictions import HeldBack
 
 
 if TYPE_CHECKING:
@@ -211,6 +212,9 @@ class AuditLog:
         self.policy_sha256 = policy_sha256
         self.required = required
         self.target_hosts = target_hosts
+        #: What did not run. Counted here because every tool call passes, and kept in memory,
+        #: so that it is known even when the file cannot be written.
+        self.held_back = HeldBack()
         self.failure: str | None = None
         self._earlier_failure: Any = None
         self.entries = 0

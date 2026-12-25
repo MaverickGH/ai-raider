@@ -17,11 +17,13 @@ from datetime import UTC, datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack
+from airaider.engagement.run import enforcement_was_lost
 from airaider.report.branding import Branding, load_branding
 from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matrix
 from airaider.report.engagement import EngagementView, read_engagement
 from airaider.report.i18n import LABELS, t
-from airaider.report.lifecycle import without_withdrawn
+from airaider.report.lifecycle import proves_absence, without_withdrawn
 from airaider.report.signoff import (
     NOT_REVIEWED,
     REVIEW_STATES,
@@ -31,7 +33,7 @@ from airaider.report.signoff import (
     signoff_view,
 )
 from airaider.report.standards import WSTG, catalog, editions, map_finding
-from airaider.report.unfinished import unfinished_line
+from airaider.report.unfinished import is_finished, unfinished_line
 from airaider.report.url_masking import mask_data, mask_urls
 
 
@@ -77,11 +79,17 @@ class AuditContext:
 
     @cached_property
     def matrix(self) -> CoverageMatrix:
-        return build_matrix(self.coverage, self.findings, run_completed=self.completed)
+        return build_matrix(
+            self.coverage,
+            self.findings,
+            run_completed=self.completed,
+            forbidden=self.policy.forbidden if self.policy else (),
+        )
 
     @property
     def completed(self) -> bool:
-        return self.record.get("status") == "completed"
+        """Not for a run that lost its network enforcement, even if it was resumed to the end."""
+        return proves_absence(self.record)
 
     @cached_property
     def policy(self) -> EngagementView | None:
@@ -322,9 +330,18 @@ def _run_fields(record: dict[str, Any]) -> tuple[tuple[str, str], ...]:
 def _limitations(context: AuditContext) -> list[str]:
     record, coverage = context.record, context.coverage or {}
     items = [t("lim_point_in_time"), t("lim_ai"), t("lim_absence")]
-    if not context.completed:
+    if not is_finished(record):
         status = value_text("status", record.get("status"))
         items.append(t("lim_incomplete_fmt").format(status=status))
+    if enforcement_was_lost(record):
+        items.append(t("results_incomplete"))
+    if held_back := HeldBack(record.get(HELD_BACK_KEY)).count:
+        items.append(t("lim_held_back_fmt").format(n=held_back))
+    if context.policy and context.policy.forbidden:
+        actions = ", ".join(context.policy.forbidden)
+        items.append(t("lim_forbidden_fmt").format(actions=actions))
+    if context.matrix.out_of_scope:
+        items.append(t("lim_out_of_scope_fmt").format(n=context.matrix.out_of_scope))
     diff_scope = record.get("diff_scope")
     if isinstance(diff_scope, dict) and diff_scope.get("active"):
         items.append(t("lim_diff_scope"))

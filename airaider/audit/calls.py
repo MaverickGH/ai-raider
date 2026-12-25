@@ -78,9 +78,11 @@ class AuditedCall:
         )
 
     def finish(self, status: str) -> None:
-        self.start()
+        with contextlib.suppress(AuditLogError):
+            self.start()
         if self.decision.get("decision", "allowed") not in {"allowed", "approved"}:
             status = "not run"
+            self.log.held_back.add(map(redact_text, find_targets(self.tool, self.args)))
         # Decided after the action was recorded, so its entry does not say so.
         refused = self.decision if self.decision.get("late") else {}
         self.log.append(

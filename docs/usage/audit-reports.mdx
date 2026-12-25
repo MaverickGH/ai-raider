@@ -69,8 +69,12 @@ The matrix lists the 12 categories of OWASP WSTG 4.2 and is filled from `coverag
 |--------|---------|
 | Tested | Every test of the category has a closed record, and the run completed |
 | Partly tested | There are records, but not for every test, or some are open |
-| Not tested | There is no record. This is also the status when a run has no coverage data |
+| Not tested | There is no record, or the rules of the engagement stopped the work. This is also the status when a run has no coverage data |
 | Not applicable | Every record says the category does not apply |
+
+Records about addresses outside of the [engagement policy](/usage/engagement) do not count. A record
+about an address where the policy or [action approvals](/usage/action-approvals) stopped an action
+never counts as finished work, whatever the agent wrote.
 
 "Tested" means that the agents recorded the work. It does not mean that the category passed.
 
@@ -109,4 +113,5 @@ started it.
 
 Dates, scan mode, tool version, AI models and triage source come from `run.json`. If the run used an
 engagement policy, the report also shows its client, authorization, scope, exclusions and testing
-window. Without a policy, missing items are shown as not recorded.
+window. The limitations then name the forbidden kinds of action, how many actions were stopped, and
+whether network enforcement was lost. Without a policy, missing items are shown as not recorded.

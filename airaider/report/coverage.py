@@ -32,6 +32,14 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.engagement.restrictions import (
+    HELD_BACK,
+    HELD_BACK_KEY,
+    OUT_OF_SCOPE,
+    RESTRICTED_KEY,
+    HeldBack,
+    restriction,
+)
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
@@ -39,6 +47,8 @@ from airaider.skills import get_available_skills
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from airaider.engagement.policy import EngagementPolicy
 
 
 logger = logging.getLogger(__name__)
@@ -373,6 +383,25 @@ def _outcome_counts(entries: list[dict[str, Any]]) -> dict[str, int]:
     return {label: counts[label] for label in OUTCOME_LABELS if label in counts}
 
 
+def _restricted_gaps(ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows an agent closed although the rules of the engagement stopped some of the work."""
+    reasons = {
+        OUT_OF_SCOPE: "This address is outside of the engagement's scope, so it was not tested.",
+        HELD_BACK: "Actions against this address were stopped by the engagement policy or by "
+        "action approvals, so it was not fully tested.",
+    }
+    return [
+        {
+            "kind": row[RESTRICTED_KEY],
+            "surface": row["surface"],
+            "risk_area": row["risk_area"],
+            "detail": reasons[row[RESTRICTED_KEY]],
+        }
+        for row in ledger
+        if RESTRICTED_KEY in row and row["outcome"] != "needs_follow_up"
+    ]
+
+
 def build_coverage_document(
     *,
     run_record: dict[str, Any],
@@ -380,8 +409,10 @@ def build_coverage_document(
     agent_graph: dict[str, Any],
     vulnerability_reports: list[dict[str, Any]],
     exit_reason: str | None = None,
+    policy: EngagementPolicy | None = None,
 ) -> dict[str, Any]:
     """Assemble the ``coverage.json`` document."""
+    held_back = HeldBack(run_record.get(HELD_BACK_KEY))
     agents = agents_from_graph(agent_graph)
     skills_exercised = sorted(
         {_skill_leaf(skill) for agent in agents for skill in agent["skills"] if skill}
@@ -407,8 +438,13 @@ def build_coverage_document(
         for entry in entries
     ]
 
+    for row in ledger:
+        if reason := restriction(str(row["surface"]), policy, held_back.targets):
+            row[RESTRICTED_KEY] = reason
+
     gaps = [
         *_unresolved_gaps(entries),
+        *_restricted_gaps(ledger),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
     ]
