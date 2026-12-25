@@ -74,11 +74,12 @@ identities:
 # Stands in for agent-browser: the same commands, driven by a real shell.
 FAKE_BROWSER = """#!{python}
 import json, pathlib, re, sys, urllib.parse, urllib.request
-state = pathlib.Path({state!r})
+state = pathlib.Path({state!r} + sys.argv[2])
 data = json.loads(state.read_text()) if state.exists() else {{"fields": {{}}, "cookies": {{}}}}
 args = sys.argv[1:]
-assert args[:2] == ["--session", "ai-raider-login"]
+assert args[0] == "--session" and re.fullmatch("ai-raider-login-[0-9a-f]{{12}}", args[1])
 args = args[2:]
+if args == ["close"]: state.unlink(); sys.exit()
 local = lambda url: url.replace("host.docker.internal", "127.0.0.1")
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k): return None
@@ -93,6 +94,7 @@ def submit(path, fields):
         data["cookies"][name] = value
 if args[0] == "open": data["url"] = args[1]
 elif args[:2] == ["get", "url"]: print({landing!r} or data["url"])
+elif args[:2] == ["get", "count"]: print(1)
 elif args[0] == "fill": data["fields"][args[1]] = args[2]
 elif args[0] == "click":
     submit("/login", {{"email": data["fields"]["#u"], "pw": data["fields"]["#p"]}})
@@ -440,7 +442,11 @@ async def test_lost_identity_is_never_a_clean_scan(
 
 
 async def _browser_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app: AuthApp, landing: str = ""
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    app: AuthApp,
+    landing: str = "",
+    listing: list[str] | None = None,
 ) -> tuple[dict[str, Any], FakeSandbox]:
     binary = tmp_path / "bin" / "agent-browser"
     binary.parent.mkdir()
@@ -469,6 +475,9 @@ async def _browser_run(
                 otp_selector="#code",
             )
         )
+        if listing is not None:
+            folder = tmp_path / "workspace" / ".ai-raider-auth"
+            listing.extend(file.name for file in folder.iterdir())
 
     _, sandbox = await _scan(monkeypatch, tmp_path, args, work)
     assert PASSWORDS["alice"] not in answers[0]
@@ -478,7 +487,8 @@ async def _browser_run(
 async def test_browser_login_hides_the_password_from_the_model(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app: AuthApp
 ) -> None:
-    answer, sandbox = await _browser_run(monkeypatch, tmp_path, app)
+    listing: list[str] = []
+    answer, sandbox = await _browser_run(monkeypatch, tmp_path, app, listing=listing)
     assert answer["success"] is True, answer
     assert answer["cookie_names"] == ["pre", "sid"]
     manager = active_auth()
@@ -486,8 +496,8 @@ async def test_browser_login_hides_the_password_from_the_model(
     assert manager.state("user_a").status == "ok"
     # The command line carries a file name, and the file is gone after use.
     assert not any(PASSWORDS["alice"] in command for command in sandbox.commands)
-    left = {file.name for file in (sandbox.root / ".ai-raider-auth").iterdir()}
-    assert not any(name.endswith((".fill", ".browser.json")) for name in left)
+    assert "user_a.json" in listing
+    assert not any(name.endswith((".fill", ".browser.json")) for name in listing)
 
 
 async def test_browser_login_types_nothing_on_another_host(

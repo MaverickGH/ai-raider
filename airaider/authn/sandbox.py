@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import logging
+import secrets
 import shlex
 import tarfile
 import time
@@ -31,7 +32,6 @@ SANDBOX_DIR = "/workspace/.ai-raider-auth"
 HELPER_NAME = "authn.py"
 
 _BROWSER_TIMEOUT = 60.0
-_BROWSER_SESSION = "ai-raider-login"
 
 
 def _archive(files: dict[str, str]) -> bytes:
@@ -54,6 +54,9 @@ class SandboxAuth:
         self.manager = manager
         self._session = session
         self._lock = asyncio.Lock()
+        #: Held for a complete browser login, from the first page to the saved session.
+        self._browser_lock = asyncio.Lock()
+        self._browser_session = ""
         self._delivered: dict[str, int] = {}
         self._helper_ready = False
         self._monitor: asyncio.Task[None] | None = None
@@ -110,9 +113,16 @@ class SandboxAuth:
 
     async def _run(self, *command: str) -> str:
         """Run a command in the sandbox. An error quotes its message, never the command."""
-        result = await self._session.exec(
-            shlex.join(command) if len(command) > 1 else command[0], timeout=_BROWSER_TIMEOUT
-        )
+        try:
+            result = await self._session.exec(
+                shlex.join(command) if len(command) > 1 else command[0], timeout=_BROWSER_TIMEOUT
+            )
+        except Exception as exc:  # noqa: BLE001 - every kind of failure ends the login
+            # The text of the exception can quote the command.
+            logger.warning("A browser command did not finish (%s)", type(exc).__name__)
+            raise IdentityUnavailableError(
+                f"the browser command did not finish ({type(exc).__name__})"
+            ) from None
         if not result.ok():
             message = " ".join(bytes(result.stderr).decode("utf-8", "replace").split())
             raise IdentityUnavailableError(
@@ -122,8 +132,7 @@ class SandboxAuth:
         return bytes(result.stdout).decode("utf-8", "replace").strip()
 
     async def _browser(self, *arguments: str) -> str:
-        # A browser session of its own, so a login never disturbs the page of an agent.
-        return await self._run("agent-browser", "--session", _BROWSER_SESSION, *arguments)
+        return await self._run("agent-browser", "--session", self._browser_session, *arguments)
 
     async def _fill(self, name: str, selector: str, value: str) -> None:
         """Type a secret into the page. It passes through a private file, not the model."""
@@ -132,7 +141,7 @@ class SandboxAuth:
         path = shlex.quote(f"{SANDBOX_DIR}/{name}.fill")
         await self._run(
             f"value=$(cat {path}); rm -f {path}; "
-            f'agent-browser --session {_BROWSER_SESSION} fill {shlex.quote(selector)} "$value"'
+            f'agent-browser --session {self._browser_session} fill {shlex.quote(selector)} "$value"'
         )
 
     async def _require_login_page(self, name: str) -> None:
@@ -147,50 +156,79 @@ class SandboxAuth:
             )
 
     async def browser_login(self, name: str, selectors: dict[str, str]) -> dict[str, Any]:
-        """Log in through the page, then hand the session over to the manager."""
-        state = self.manager.begin_browser_attempt(name)
-        identity = state.identity
-        auth = identity.auth
-        chosen = {
-            kind: getattr(auth, f"{kind}_selector") or selectors.get(kind, "")
-            for kind in ("username", "password", "submit", "otp")
-        }
-        missing = [kind for kind in ("username", "password", "submit") if not chosen[kind]]
-        if missing:
-            raise IdentityUnavailableError(f"selectors needed for: {', '.join(missing)}")
-        url = urljoin(f"{scope.sandbox_side(identity.login_origin)}/", auth.login_url)
-        if not scope.policy_allows(url):
-            raise IdentityUnavailableError("the engagement policy does not allow the login page")
-        try:
-            await self._browser("open", url)
-            await self._require_login_page(name)
-            await self._browser("fill", chosen["username"], identity.username)
-            self.manager.browser_credentials_leave(name)
-            await self._fill(name, chosen["password"], identity.secrets["password"])
-            await self._browser("click", chosen["submit"])
-            await self._settle()
-            if chosen["otp"]:
-                await self._require_login_page(name)
-                code = await asyncio.to_thread(
-                    one_time_code, identity, self.manager.profile.path.parent
+        """Log in through the page, then hand the session over to the manager.
+
+        One login at a time, each in a browser session of its own that is closed afterwards.
+        A shared one keeps its cookies, and the next identity would inherit this login.
+        """
+        async with self._browser_lock:
+            state = await asyncio.to_thread(self.manager.begin_browser_attempt, name)
+            identity = state.identity
+            chosen = {
+                kind: getattr(identity.auth, f"{kind}_selector") or selectors.get(kind, "")
+                for kind in ("username", "password", "submit", "otp")
+            }
+            missing = [kind for kind in ("username", "password", "submit") if not chosen[kind]]
+            if missing:
+                raise IdentityUnavailableError(f"selectors needed for: {', '.join(missing)}")
+            url = urljoin(f"{scope.sandbox_side(identity.login_origin)}/", identity.auth.login_url)
+            if not scope.policy_allows(url):
+                raise IdentityUnavailableError(
+                    "the engagement policy does not allow the login page"
                 )
-                await self._fill(name, chosen["otp"], code)
-                await self._browser("press", "Enter")
-                await self._settle()
-            path = f"{SANDBOX_DIR}/{name}.browser.json"
-            await self._browser("state", "save", path)
-            handle = await self._session.read(Path(path))
-            text = handle.read()
-            await self._run("rm", "-f", path)
-            await self._browser("close")
-        except (IdentityUnavailableError, LoginError) as exc:
-            self.manager.browser_attempt_failed(name, str(exc))
-            raise IdentityUnavailableError(state.reason) from None
-        if isinstance(text, bytes):
-            text = text.decode("utf-8", "replace")
-        text = _to_host(text, scope.host_of(url), scope.host_of(identity.login_origin))
-        await asyncio.to_thread(self.manager.accept_browser_state, name, text)
+            self._browser_session = f"ai-raider-login-{secrets.token_hex(6)}"
+            try:
+                text = await self._log_in_through_page(name, url, chosen)
+            except (IdentityUnavailableError, LoginError) as exc:
+                self.manager.browser_attempt_failed(name, str(exc))
+                raise IdentityUnavailableError(state.reason) from None
+            except BaseException as exc:
+                self.manager.browser_attempt_failed(
+                    name, f"the browser login was interrupted ({type(exc).__name__})"
+                )
+                raise
+            finally:
+                await self._clean_up_browser(name)
+            text = _to_host(text, scope.host_of(url), scope.host_of(identity.login_origin))
+            await asyncio.to_thread(self.manager.accept_browser_state, name, text)
         return await self.deliver(name)
+
+    async def _log_in_through_page(self, name: str, url: str, chosen: dict[str, str]) -> str:
+        """Type the credentials and return the saved browser state."""
+        identity = self.manager.state(name).identity
+        await self._browser("open", url)
+        await self._require_login_page(name)
+        await self._browser("fill", chosen["username"], identity.username)
+        for kind in ("password", "submit"):
+            # A wrong selector should not cost one of the few login attempts.
+            if await self._browser("get", "count", chosen[kind]) == "0":
+                raise IdentityUnavailableError(f"the page has no element for the {kind} selector")
+        await asyncio.to_thread(self.manager.browser_credentials_leave, name)
+        await self._fill(name, chosen["password"], identity.secrets["password"])
+        await self._browser("click", chosen["submit"])
+        await self._settle()
+        if chosen["otp"]:
+            await self._require_login_page(name)
+            code = await asyncio.to_thread(
+                one_time_code, identity, self.manager.profile.path.parent
+            )
+            await self._fill(name, chosen["otp"], code)
+            await self._browser("press", "Enter")
+            await self._settle()
+        path = f"{SANDBOX_DIR}/{name}.browser.json"
+        await self._browser("state", "save", path)
+        handle = await self._session.read(Path(path))
+        content = handle.read()
+        return content.decode("utf-8", "replace") if isinstance(content, bytes) else str(content)
+
+    async def _clean_up_browser(self, name: str) -> None:
+        """Remove the password file and the saved state, and end the browser, on every path."""
+        paths = (f"{SANDBOX_DIR}/{name}.fill", f"{SANDBOX_DIR}/{name}.browser.json")
+        for step in (self._run("rm", "-f", *paths), self._browser("close")):
+            try:
+                await step
+            except IdentityUnavailableError as exc:
+                logger.warning("Cleaning up after a browser login: %s", exc)
 
     async def _settle(self) -> None:
         # A page that keeps polling never becomes idle; the health check decides anyway.
