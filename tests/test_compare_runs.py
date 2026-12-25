@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from airaider.interface.findings_cli import run_compare
+from airaider.report.fingerprint import identify
 from airaider.report.i18n import set_report_lang
+from airaider.report.lifecycle import PARTLY, TESTED, retest_status
 from tests.lifecycle_helpers import code, make_run, route
 
 
@@ -30,6 +32,13 @@ def _coverage(*entries: dict[str, Any], **extra: Any) -> dict[str, Any]:
 
 def _row(surface: str, risk: str, outcome: str = "no_issue_found") -> dict[str, Any]:
     return {"surface": surface, "risk_area": risk, "outcome": outcome, "evidence": "tried it"}
+
+
+def test_a_clean_record_without_evidence_is_no_full_retest() -> None:
+    row = _row("GET /orders/{id}", "SQL injection")
+    identity = identify({"cwe": "CWE-89", "endpoint": "/orders/{id}", "method": "GET"})
+    assert retest_status(identity, _coverage(row))[0] == TESTED
+    assert retest_status(identity, _coverage({**row, "evidence": ""}))[0] == PARTLY
 
 
 def _compare(capsys: pytest.CaptureFixture[str], *options: str) -> dict[str, Any]:

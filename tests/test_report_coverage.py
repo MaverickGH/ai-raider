@@ -262,3 +262,15 @@ def test_a_root_that_worked_alone_is_held_to_the_rule() -> None:
 
     silent = [gap for gap in doc["gaps"] if gap["kind"] == "agent_recorded_no_coverage"]
     assert [gap["agent_name"] for gap in silent] == ["Root Agent"]
+
+
+def test_a_clean_record_without_evidence_is_shown_as_such() -> None:
+    doc = _document(entries=[_entry(evidence=""), _entry(surface="/login")])
+
+    assert [entry["outcome_label"] for entry in doc["entries"]] == [
+        "No evidence given",
+        "No issue identified",
+    ]
+    assert [(gap["kind"], gap["surface"]) for gap in doc["gaps"]] == [
+        ("no_evidence_given", "POST /api/orders/{id}")
+    ]

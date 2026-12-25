@@ -94,6 +94,7 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     letting the report imply it was clean.
     """
     from airaider.report.coverage import agents_from_graph, skill_coverage_gaps
+    from airaider.report.coverage_evidence import lacks_evidence
     from airaider.tools.coverage.tools import get_coverage_entries, outcome_counts
 
     entries = get_coverage_entries()
@@ -123,6 +124,16 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
             {"surface": e.get("surface", ""), "risk_area": e.get("risk_area", "")}
             for e in unresolved
         ]
+
+    unproven = [e for e in entries if lacks_evidence(e)]
+    if unproven:
+        summary["coverage_without_evidence"] = [
+            {"surface": e.get("surface", ""), "risk_area": e.get("risk_area", "")} for e in unproven
+        ]
+        summary["coverage_evidence_warning"] = (
+            f"{len(unproven)} surface(s) closed as 'no_issue_found' without evidence. The report "
+            "shows them as 'no evidence given', not as tested."
+        )
 
     gaps = skill_coverage_gaps(entries, agents_from_graph(agent_graph))
     if gaps:

@@ -484,8 +484,10 @@ LABELS: dict[str, dict[str, str]] = {
         "ru": "у каждого теста категории есть закрытая запись, прогон завершён.",
     },
     "cov_partly_tested_means": {
-        "en": "there are records, but not for every test, or some are still open.",
-        "ru": "записи есть, но не для каждого теста, либо часть из них не закрыта.",
+        "en": "there are records, but not for every test, or some are still open or give no "
+        "evidence.",
+        "ru": "записи есть, но не для каждого теста, либо часть из них не закрыта или не "
+        "подкреплена доказательствами.",
     },
     "cov_not_tested_means": {
         "en": "there is no record. Treat the category as unexamined.",
@@ -496,6 +498,13 @@ LABELS: dict[str, dict[str, str]] = {
         "ru": "по всем записям категория к целям не относится.",
     },
     "cov_named_tests": {"en": "Tests with a record", "ru": "Тесты, для которых есть запись"},
+    "cov_no_evidence": {"en": "No evidence given", "ru": "Доказательства не приведены"},
+    "cov_no_evidence_note": {
+        "en": "An agent recorded these as clean without saying what it tested. They do not count "
+        "as tested.",
+        "ru": "Агент записал, что проблем нет, но не указал, что именно проверил. Такие записи "
+        "не считаются проверкой.",
+    },
     "cov_unmatched": {
         "en": "Records outside of the WSTG categories",
         "ru": "Записи вне категорий WSTG",

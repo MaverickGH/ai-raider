@@ -100,6 +100,10 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- The coverage ledger refuses to close a check as clean when its evidence says, in the usual English
+  or Russian wording, that the check did not run or its tool was missing. It knew one exact phrase.
+  "No issue found" without evidence is shown as "no evidence given" in the reports, SARIF, the TUI
+  and the web viewer, and does not count as tested; this also applies to existing runs.
 - A scan that is already at `--max-budget`, for example a resume with a lower limit, no longer pays
   for one more call per agent before it stops. The docs, `--help` and the action call the budget a
   limit that running calls can exceed, not a hard cap.

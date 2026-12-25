@@ -275,9 +275,27 @@ def test_targets_do_not_show_credentials() -> None:
 
 
 @pytest.mark.parametrize("lang", ["en", "ru"])
+def test_a_clean_record_without_evidence_is_named_in_the_report(tmp_path: Path, lang: str) -> None:
+    entry = {"surface": "/pay", "risk_area": "WSTG-APIT-01", "outcome": "no_issue_found"}
+    coverage = {"entries": [entry], "completeness": {"complete": True}}
+    run_dir = make_run(tmp_path, "app", [route()], record={"report_lang": lang}, coverage=coverage)
+    assert run_report(["render", "app"]) == 0
+    markdown = _read(run_dir)["penetration_test_report.md"]
+    assert LABELS["cov_no_evidence"][lang] in markdown
+    assert "/pay (WSTG-APIT-01)" in markdown
+
+
+@pytest.mark.parametrize("lang", ["en", "ru"])
 def test_a_paused_run_is_shown_as_incomplete(tmp_path: Path, lang: str) -> None:
     coverage = {
-        "entries": [{"surface": "/", "risk_area": "WSTG-APIT-01", "outcome": "no_issue_found"}],
+        "entries": [
+            {
+                "surface": "/",
+                "risk_area": "WSTG-APIT-01",
+                "outcome": "no_issue_found",
+                "evidence": "requests rejected",
+            }
+        ],
         "completeness": {"complete": True},
     }
     record = {"status": "paused", "pause": {"reason": "budget"}, "report_lang": lang}

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from airaider.core.paths import run_record_path
 from airaider.core.run_files import read_text
 from airaider.report.coverage import COVERAGE_FILENAME, _entry_is_about, _skill_phrasings
+from airaider.report.coverage_evidence import lacks_evidence
 from airaider.report.fingerprint import (
     Identity,
     _family,
@@ -359,7 +360,7 @@ def retest_status(identity: Identity, coverage: dict[str, Any] | None) -> tuple[
             for key in ("surface", "risk_area", "outcome", "evidence")
             if entry.get(key)
         )[:500]
-        if place and weakness and entry.get("outcome") in _CLOSED:
+        if place and weakness and entry.get("outcome") in _CLOSED and not lacks_evidence(entry):
             return TESTED, note
         if best[0] == NOT_TESTED:
             best = (PARTLY, note)

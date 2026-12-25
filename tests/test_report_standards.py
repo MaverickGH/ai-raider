@@ -104,9 +104,13 @@ def test_risk_area_matches_whole_phrases(area: str, tests: set[str]) -> None:
 # --- coverage matrix ----------------------------------------------------------------
 
 
-def _coverage(*entries: tuple[str, str], complete: bool = True) -> dict[str, Any]:
+def _coverage(
+    *entries: tuple[str, str], complete: bool = True, evidence: str = "tried it"
+) -> dict[str, Any]:
     return {
-        "entries": [{"surface": "/", "risk_area": a, "outcome": o} for a, o in entries],
+        "entries": [
+            {"surface": "/", "risk_area": a, "outcome": o, "evidence": evidence} for a, o in entries
+        ],
         "completeness": {"complete": complete},
     }
 
@@ -137,6 +141,17 @@ def test_category_is_tested_only_when_every_test_is_closed_and_the_run_completed
     assert _row(_coverage(*entries, complete=False), "ERRH").status == PARTLY
     still_open = [*entries[:-1], (entries[-1][0], "needs_follow_up")]
     assert _row(_coverage(*still_open), "ERRH").status == PARTLY
+
+
+@pytest.mark.parametrize("evidence", ["", "  ", "n/a", "-", "None"])
+def test_a_clean_record_without_evidence_does_not_count_as_tested(evidence: str) -> None:
+    """Also for the ledger of a run from before evidence was asked for."""
+    entries = [(test, "no_issue_found") for test in _all_tests_of("ERRH")]
+    coverage = _coverage(*entries, evidence=evidence)
+    row = _row(coverage, "ERRH")
+    assert row.status == PARTLY
+    assert row.open_records == row.records == len(entries)
+    assert build_matrix(coverage, []).without_evidence == [f"/ ({test})" for test, _ in entries]
 
 
 @pytest.mark.parametrize("status", ["paused", "stopped", "failed", "interrupted", "running", None])

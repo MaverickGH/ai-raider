@@ -441,6 +441,12 @@ def coverage_blocks(context: AuditContext) -> list[Block]:
     named = [f"{test} {title}" for row in matrix.rows for test, title in row.tests.items()]
     if named:
         blocks += [Block("heading", t("cov_named_tests")), _list(named)]
+    if matrix.without_evidence:
+        blocks += [
+            Block("heading", t("cov_no_evidence")),
+            Block("note", t("cov_no_evidence_note")),
+            _list([_clip(record) for record in matrix.without_evidence]),
+        ]
     if matrix.unmatched:
         blocks += [
             Block("heading", t("cov_unmatched")),
