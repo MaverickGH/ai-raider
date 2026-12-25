@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -241,6 +242,29 @@ async def test_session_that_dies_unnoticed_is_not_a_clean_scan(
     assert state.run_record["status"] == "completed"
     assert _scan_exit_code(state) == 1
     assert _coverage(state)["entries"][0]["outcome"] == "needs_follow_up"
+
+
+@pytest.mark.parametrize("login", ["ok", "lost", "gap"])
+@pytest.mark.parametrize("ending", ["completed", "window_closed", "enforcement_lost"])
+@pytest.mark.parametrize("finding", [False, True])
+def test_exit_code_when_login_and_policy_both_matter(
+    finding: bool, ending: str, login: str
+) -> None:
+    """The rows of the table in docs/usage/cli.mdx, in its order."""
+    record: dict[str, Any] = {
+        "status": "completed" if ending == "completed" else "stopped",
+        "authentication": {"complete": login == "ok"},
+    }
+    if ending == "window_closed":
+        record["stop"] = {"reason": "testing_window_closed", "detail": ""}
+    if ending == "enforcement_lost":
+        # Also when the agents had already finished.
+        record |= {"status": "completed", "enforcement_lost": True}
+    reports = [{"id": "vuln-0001", "title": "T", "severity": "high"}] if finding else []
+    state = SimpleNamespace(run_record=record, run_name="x", vulnerability_reports=reports)
+    clean = ending == "completed" and login == "ok"
+    expected = 1 if ending == "enforcement_lost" else 2 if finding else 0 if clean else 1
+    assert _scan_exit_code(state) == expected
 
 
 def test_fix_seen_during_a_gap_is_not_proven(app: AuthApp, tmp_path: Path) -> None:

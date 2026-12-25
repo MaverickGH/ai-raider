@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from airaider.engagement.restrictions import HELD_BACK, RESTRICTED_KEY
 from airaider.report.audit import AuditContext
 from airaider.report.coverage_matrix import (
     NOT_APPLICABLE,
@@ -114,6 +115,42 @@ def _coverage(*entries: tuple[str, str], complete: bool = True) -> dict[str, Any
 def _row(coverage: dict[str, Any] | None, category: str) -> CategoryRow:
     matrix = build_matrix(coverage, [])
     return next(row for row in matrix.rows if row.id == f"WSTG-{category}")
+
+
+ALL_ATHN = [test for test in catalog(WSTG)["items"] if test.startswith("WSTG-ATHN-")]
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("forbidden", [(), ("brute_force",)])
+@pytest.mark.parametrize("login_incomplete", [False, True])
+@pytest.mark.parametrize("finished", [False, True])
+def test_every_restriction_alone_keeps_a_category_from_being_tested(
+    held: bool, forbidden: tuple[str, ...], login_incomplete: bool, finished: bool
+) -> None:
+    """Stopped actions, a forbidden class, a lost login and an unfinished run add up."""
+    coverage = _coverage(*((test, "no_issue_found") for test in ALL_ATHN))
+    if held:
+        coverage["entries"][0][RESTRICTED_KEY] = HELD_BACK
+    matrix = build_matrix(
+        coverage,
+        [],
+        run_completed=finished,
+        forbidden=forbidden,
+        login_incomplete=login_incomplete,
+    )
+    row = next(row for row in matrix.rows if row.id == "WSTG-ATHN")
+    whole = finished and not held and not forbidden and not login_incomplete
+    assert row.status == ("tested" if whole else "partly_tested")
+    assert row.records == len(ALL_ATHN)
+    assert row.open_records == len({*([0] if held else []), *([2] if forbidden else [])})
+
+
+def test_a_category_with_stopped_work_only_is_not_tested_without_a_login_either() -> None:
+    coverage = _coverage(("WSTG-ATHN-01", "no_issue_found"), ("WSTG-ATHZ-01", "not_applicable"))
+    coverage["entries"][0][RESTRICTED_KEY] = HELD_BACK
+    rows = {row.id: row for row in build_matrix(coverage, [], login_incomplete=True).rows}
+    assert rows["WSTG-ATHN"].status == "not_tested"
+    assert rows["WSTG-ATHZ"].status == "not_tested"
 
 
 @pytest.mark.parametrize(
