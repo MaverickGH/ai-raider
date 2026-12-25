@@ -206,7 +206,14 @@ export function RunDetails({
                   <span className="text-[#666]"> (subscription)</span>
                 </Field>
               ) : (
-                cost != null && <Field label="Cost">${cost.toFixed(2)}</Field>
+                cost != null && (
+                  <Field label="Cost">
+                    ${cost.toFixed(2)}
+                    {usage.cost_is_estimate === true && (
+                      <span className="text-[#666]"> (estimate)</span>
+                    )}
+                  </Field>
+                )
               )}
               {agents.length > 0 && <Field label="Agents">{formatNumber(agents.length)}</Field>}
             </dl>

@@ -278,6 +278,14 @@ def test_reports_and_the_console_say_estimate(state: ReportState, lang: str, lab
     assert "(estimate)" in build_final_stats_text(state).plain
 
 
+def test_the_web_viewer_marks_an_estimate() -> None:
+    """The bundle in Git is built by hand and has to follow the source."""
+    viewer = ROOT / "airaider/interface/viewer"
+    bundles = list((viewer / "static/assets").glob("*.js"))
+    for path in [viewer / "frontend/src/components/RunDetails.tsx", *bundles]:
+        assert "cost_is_estimate" in path.read_text(encoding="utf-8"), path.name
+
+
 # --- the start of a scan ----------------------------------------------------
 
 

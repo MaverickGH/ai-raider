@@ -112,6 +112,31 @@ def test_every_format_has_the_audit_sections_and_the_notice(tmp_path: Path, lang
         assert "NIST SP 800-115" in text
 
 
+@pytest.mark.parametrize("lang", ["en", "ru"])
+@pytest.mark.parametrize("estimate", [True, False])
+def test_every_format_tells_an_estimated_cost(tmp_path: Path, lang: str, estimate: bool) -> None:
+    usage = {"cost": 1.4, "cost_is_estimate": estimate}
+    run_dir = _run(tmp_path, report_lang=lang, llm_usage=usage)
+    assert run_report(["render", "app"]) == 0
+    files = _read(run_dir)
+    exact, marked = LABELS["llm_cost"][lang], LABELS["llm_cost_estimate"][lang]
+    label = marked if estimate else exact
+    assert f"- **{label}:** $1.40" in files["penetration_test_report.md"]
+    texts = [*files.values()]
+    if lang == "en" or report_pdf._register_cyrillic_fonts() is not None:
+        texts.append(_pdf_text(run_dir))
+    for text in texts:
+        assert "$1.40" in text
+        assert (marked in text) is estimate
+
+
+@pytest.mark.parametrize("usage", [None, [], {}, {"cost": None}, {"cost": True}, {"cost": "1"}])
+def test_no_cost_is_shown_when_none_is_recorded(tmp_path: Path, usage: Any) -> None:
+    run_dir = _run(tmp_path, llm_usage=usage)
+    assert run_report(["render", "app"]) == 0
+    assert not any(LABELS["llm_cost"]["en"] in text for text in _read(run_dir).values())
+
+
 def test_reports_never_claim_compliance() -> None:
     for key, texts in LABELS.items():
         if re.search(r"\b(compliant|certified|passed)\b", texts["en"]):

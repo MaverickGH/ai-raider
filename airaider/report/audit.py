@@ -186,6 +186,16 @@ def models_used(record: dict[str, Any]) -> list[str]:
     return sorted({str(agent["model"]) for agent in agents if agent.get("model")})
 
 
+def cost_field(record: dict[str, Any]) -> tuple[str, str] | None:
+    """Label and amount of the LLM cost; the label tells when a part of it is an estimate."""
+    usage = record.get("llm_usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    if not isinstance(usage, dict) or not isinstance(cost, int | float) or isinstance(cost, bool):
+        return None
+    label = "llm_cost_estimate" if usage.get("cost_is_estimate") is True else "llm_cost"
+    return t(label), f"${cost:.2f}"
+
+
 def _tester(document: dict[str, Any]) -> str:
     tester = document["tester"]
     parts = (tester.get(key) for key in ("name", "credentials", "organization"))
@@ -333,6 +343,7 @@ def _run_fields(record: dict[str, Any]) -> tuple[tuple[str, str], ...]:
         (t("scan_mode"), value_text("mode", record.get("scan_mode"))),
         (t("tool_version"), f"{t('brand')}, {t('version')}: {names or missing}"),
         (t("models"), ", ".join(models_used(record)) or missing),
+        cost_field(record) or ("", ""),
         (t("triage_decisions"), _triage_text(record)),
     ]
     return _filled(rows)
@@ -464,6 +475,7 @@ __all__ = [
     "AuditContext",
     "Block",
     "branding_fields",
+    "cost_field",
     "coverage_blocks",
     "engagement_blocks",
     "load_context",
