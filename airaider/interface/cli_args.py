@@ -508,8 +508,8 @@ Examples:
             parser.error(
                 f"--resume {args.resume}: missing {agents_path}. The run was "
                 f"persisted but never reached its first agent snapshot — "
-                f"there's nothing to resume from. Pick a fresh --run-name "
-                f"or remove --resume to start over with the same targets."
+                f"there's nothing to resume from. Start a new scan without "
+                f"--resume and give the targets again."
             )
     else:
         if not args.target and not args.target_list:
@@ -603,8 +603,8 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         if not Path(cloned).expanduser().exists():
             parser.error(
                 f"--resume {args.resume}: cloned repo at {cloned} is missing. "
-                f"It was deleted between runs. Pick a fresh --run-name to "
-                f"re-clone, or restore the directory before resuming."
+                f"It was deleted between runs. Restore the directory, or start a "
+                f"new scan without --resume to clone it again."
             )
 
     if args.instruction is None:

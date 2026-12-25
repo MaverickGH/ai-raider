@@ -302,7 +302,7 @@ class ReportState:
         a corrupt ``vulnerabilities.json`` would let the next vuln
         allocate ``vuln-0001`` and overwrite the prior MD on disk
         (data loss). Caller is expected to fail the run loud and let
-        the user inspect ``{run_dir}`` or pick a fresh ``--run-name``.
+        the user inspect ``{run_dir}`` or start a new scan.
         """
         run_dir = self.get_run_dir()
 
