@@ -9,7 +9,7 @@ from typing import Any
 from agents.usage import Usage, deserialize_usage, serialize_usage
 
 from airaider.config import codex, load_settings
-from airaider.report.model_prices import fixed_price
+from airaider.report.model_prices import fixed_price, reference_price
 from airaider.report.pricing import resolve_litellm_model
 
 
@@ -31,17 +31,13 @@ class LLMUsageLedger:
         self.zero_cost = False
 
     def _reset_costs(self) -> None:
-        # Spend and request counts restored from an earlier part of the run.
-        self._prior_cost = 0.0
-        self._prior_priced = 0
-        self._prior_unpriced = 0
+        # Restored from an earlier part of the run.
+        self._prior = _Tally()
         # LiteLLM reports each call it makes through a callback. Calls that do not
         # go through it (SDK-native OpenAI) are only ever estimated here, so the
         # two are kept apart: one reported call must not hide the estimated ones.
-        self._observed_cost = 0.0
-        self._observed_priced = 0
-        self._observed_unpriced = 0
-        self._estimated: dict[bool, _Estimate] = {True: _Estimate(), False: _Estimate()}
+        self._observed = _Tally()
+        self._estimated: dict[bool, _Tally] = {True: _Tally(), False: _Tally()}
         self._acknowledged_unpriced = 0
 
     def record(
@@ -69,13 +65,16 @@ class LLMUsageLedger:
             metadata["model"] = model
 
         estimated = 0.0 if self._is_free(model) else _estimate_litellm_cost(usage, model)
+        reference = False
+        if estimated is None:
+            estimated = _reference_cost(usage, model)
+            reference = estimated is not None
         tally = self._estimated[_reports_through_litellm(model)]
         requests = max(1, _int_or_zero(usage.requests))
         if estimated is None:
             tally.unpriced += requests
         else:
-            tally.priced += requests
-            tally.cost += estimated
+            tally.add(estimated, requests, reference=reference)
         if estimated:
             self._agent_estimated_cost[normalized_agent_id] = (
                 self._agent_estimated_cost.get(normalized_agent_id, 0.0) + estimated
@@ -89,49 +88,59 @@ class LLMUsageLedger:
         price = fixed_price(model)
         return price is not None and price.is_free
 
-    def record_observed_cost(self, cost: float) -> None:
+    def record_observed_cost(self, cost: float, *, reference: bool = False) -> None:
         if self.zero_cost:
             return
         if isinstance(cost, int | float) and cost >= 0:
-            self._observed_cost += float(cost)
-            self._observed_priced += 1
+            self._observed.add(float(cost), 1, reference=reference)
 
     def record_unpriced_request(self) -> None:
         if not self.zero_cost:
-            self._observed_unpriced += 1
+            self._observed.unpriced += 1
 
     def acknowledge_unpriced(self) -> None:
         self._acknowledged_unpriced = self.unpriced_requests
 
-    @property
-    def _has_callback(self) -> bool:
-        return bool(self._observed_priced or self._observed_unpriced)
+    def _tallies(self) -> tuple[_Tally, _Tally, _Tally]:
+        observed = self._observed
+        routed = observed if observed.priced or observed.unpriced else self._estimated[True]
+        return self._prior, self._estimated[False], routed
 
     @property
     def priced_requests(self) -> int:
-        routed = self._observed_priced if self._has_callback else self._estimated[True].priced
-        return self._prior_priced + self._estimated[False].priced + routed
+        return sum(tally.priced for tally in self._tallies())
 
     @property
     def unpriced_requests(self) -> int:
         """Finished calls that are missing from :attr:`total_cost`."""
-        routed = self._observed_unpriced if self._has_callback else self._estimated[True].unpriced
-        return self._prior_unpriced + self._estimated[False].unpriced + routed
+        return sum(tally.unpriced for tally in self._tallies())
 
     @property
     def new_unpriced_requests(self) -> int:
         return max(0, self.unpriced_requests - self._acknowledged_unpriced)
 
     @property
+    def reference_requests(self) -> int:
+        """Priced calls whose price comes from our own, dated table."""
+        return sum(tally.reference for tally in self._tallies())
+
+    @property
+    def reference_cost(self) -> float:
+        """The part of :attr:`total_cost` that is such an estimate."""
+        return _round_cost(sum(tally.reference_cost for tally in self._tallies()))
+
+    @property
     def total_cost(self) -> float:
-        routed = self._observed_cost if self._has_callback else self._estimated[True].cost
-        return _round_cost(self._prior_cost + self._estimated[False].cost + routed)
+        return _round_cost(sum(tally.cost for tally in self._tallies()))
 
     def to_record(self) -> dict[str, Any]:
         record = serialize_usage(self._total_usage)
         record["cost"] = self.total_cost
         record["priced_requests"] = self.priced_requests
         record["unpriced_requests"] = self.unpriced_requests
+        record["cost_is_estimate"] = self.reference_requests > 0
+        record["reference_priced_requests"] = self.reference_requests
+        record["reference_priced_cost"] = self.reference_cost
         record["agents"] = []
 
         weights = self._cost_weights()
@@ -188,9 +197,13 @@ class LLMUsageLedger:
             logger.exception("Failed to hydrate aggregate llm_usage from run.json")
             self._total_usage = Usage()
 
-        self._prior_cost = _float_or_zero(raw_usage.get("cost"))
-        self._prior_priced = _int_or_zero(raw_usage.get("priced_requests"))
-        self._prior_unpriced = _int_or_zero(raw_usage.get("unpriced_requests"))
+        self._prior = _Tally(
+            cost=_float_or_zero(raw_usage.get("cost")),
+            priced=_int_or_zero(raw_usage.get("priced_requests")),
+            unpriced=_int_or_zero(raw_usage.get("unpriced_requests")),
+            reference=_int_or_zero(raw_usage.get("reference_priced_requests")),
+            reference_cost=_float_or_zero(raw_usage.get("reference_priced_cost")),
+        )
         self.acknowledge_unpriced()
 
         for raw_agent in raw_usage.get("agents") or []:
@@ -220,10 +233,20 @@ class LLMUsageLedger:
 
 
 @dataclass
-class _Estimate:
+class _Tally:
     cost: float = 0.0
     priced: int = 0
     unpriced: int = 0
+    # The part of ``priced`` and ``cost`` that our own price table gave.
+    reference: int = 0
+    reference_cost: float = 0.0
+
+    def add(self, cost: float, requests: int, *, reference: bool) -> None:
+        self.cost += cost
+        self.priced += requests
+        if reference:
+            self.reference += requests
+            self.reference_cost += cost
 
 
 def _reports_through_litellm(model: str | None) -> bool:
@@ -281,6 +304,19 @@ def _estimate_litellm_cost(usage: Usage, model: str | None) -> float | None:
         estimated_any = True
 
     return total if estimated_any else None
+
+
+def _reference_cost(usage: Usage, model: str | None) -> float | None:
+    price = reference_price(model) if model else None
+    if price is None or not (usage.input_tokens or usage.output_tokens):
+        return None
+    details = _details_to_dict(usage.input_tokens_details)
+    return price.cost(
+        _int_or_zero(usage.input_tokens),
+        _int_or_zero(usage.output_tokens),
+        cache_read=_int_or_zero(details.get("cached_tokens")),
+        cache_write=_int_or_zero(details.get("cache_write_tokens")),
+    )
 
 
 def _estimate_litellm_entry_cost(entry: Any, model: str) -> float | None:

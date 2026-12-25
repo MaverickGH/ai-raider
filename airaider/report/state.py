@@ -717,8 +717,9 @@ class ReportState:
         self._pending_usage_save = None
         self.save_run_data()
 
-    def record_observed_llm_cost(self, cost: float) -> None:
-        self._llm_usage.record_observed_cost(cost)
+    def record_observed_llm_cost(self, cost: float, *, reference: bool = False) -> None:
+        """Add the cost of a call; ``reference`` if it comes from our own price table."""
+        self._llm_usage.record_observed_cost(cost, reference=reference)
         self._llm_usage_record_stale = True
 
     def record_unpriced_llm_request(self) -> None:
@@ -1155,6 +1156,10 @@ def litellm_cost_callback(
         cost = _litellm_response_cost(kwargs, completion_response)
     if cost is None:
         cost = _estimate_response_cost(kwargs, completion_response)
+    reference = False
+    if cost is None:
+        cost = _reference_response_cost(names, completion_response)
+        reference = cost is not None
 
     report_state = get_global_report_state()
     if report_state is None:
@@ -1162,6 +1167,8 @@ def litellm_cost_callback(
     try:
         if cost is None:
             report_state.record_unpriced_llm_request()
+        elif reference:
+            report_state.record_observed_llm_cost(cost, reference=True)
         else:
             report_state.record_observed_llm_cost(cost)
     except Exception:
@@ -1211,6 +1218,24 @@ def _fixed_response_cost(names: list[str], completion_response: Any) -> float | 
         return None
     return price.cost(
         int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+    )
+
+
+def _reference_response_cost(names: list[str], completion_response: Any) -> float | None:
+    """Cost at the price in our own table, when no other source has one."""
+    from airaider.report.model_prices import reference_price
+
+    price = next((found for name in names if (found := reference_price(name))), None)
+    usage = _usage_payload(completion_response)
+    if price is None or usage is None:
+        return None
+    details = usage.get("prompt_tokens_details")
+    cached: dict[str, Any] = details if isinstance(details, dict) else {}
+    return price.cost(
+        int(usage.get("prompt_tokens") or 0),
+        int(usage.get("completion_tokens") or 0),
+        cache_read=int(cached.get("cached_tokens") or 0),
+        cache_write=int(cached.get("cache_creation_tokens") or 0),
     )
 
 

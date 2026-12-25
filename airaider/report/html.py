@@ -123,7 +123,8 @@ def _header(run_record: dict[str, Any], counts: dict[str, int]) -> str:
     if run_record.get("end_time"):
         rows.append(_meta_row(t("m_completed"), run_record["end_time"]))
     if isinstance(cost, int | float):
-        rows.append(_meta_row(t("llm_cost"), f"${cost:.2f}"))
+        label = "llm_cost_estimate" if usage.get("cost_is_estimate") else "llm_cost"
+        rows.append(_meta_row(t(label), f"${cost:.2f}"))
 
     pills = []
     for name in _SEVERITY_NAMES:

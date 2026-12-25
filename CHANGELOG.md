@@ -27,6 +27,10 @@ All notable changes to this project are documented here. The format follows
   starts, and stops or pauses when calls keep coming back without a cost. `--model-price`,
   `AIRAIDER_MODEL_PRICES` or `--allow-unpriced` (action: `model-price`, `allow-unpriced`) let it
   run; local endpoints count as free. `run.json` counts priced and unpriced requests.
+- A small price list of our own for the models named in the documentation, used only when the
+  provider, `--model-price` and LiteLLM give no price. Newer LiteLLM versions have none for
+  `openrouter/z-ai/glm-5.3`. Such a cost is marked as an estimate in `run.json`, the console and
+  the HTML report.
 - One sandbox image everywhere: `setup.sh`, `scripts/install.sh` and the GitHub Action build
   `ai-raider-sandbox:0.1.0` locally, which the program uses by default. The action could not run
   on a clean runner before. A missing image stops the scan with the build command instead of

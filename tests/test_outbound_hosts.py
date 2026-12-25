@@ -38,10 +38,18 @@ CONTACTED_HOSTS = {
 
 # Hosts that are only text: identifiers, link targets a person clicks, comments.
 TEXT_ONLY_HOSTS = {
+    "api-docs.deepseek.com": "source of a price in reference_prices.py",
+    "api.novita.ai": "source of a price in reference_prices.py",
+    "aws.amazon.com": "source of a price in reference_prices.py",
     "bitbucket.org": "viewer link to a scanned repository",
+    "cloud.google.com": "source of a price in reference_prices.py",
     "cwe.mitre.org": "SARIF help link",
+    "docs.anthropic.com": "source of a price in reference_prices.py",
     "gitlab.com": "viewer link to a scanned repository",
     "json.schemastore.org": "SARIF schema identifier",
+    "novita.ai": "source of a price in reference_prices.py",
+    "openrouter.ai": "source of a price in reference_prices.py",
+    "platform.kimi.ai": "source of a price in reference_prices.py",
     "react.dev": "message inside bundled React",
     "reactflow.dev": "attribution link inside bundled React Flow",
     "sw.kovidgoyal.net": "comment about the kitty image protocol",
