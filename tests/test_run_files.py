@@ -330,12 +330,15 @@ def test_modules_write_run_files_only_through_the_helper() -> None:
         # Not files of a run: packaged data, a logo the user names, the MCP configuration.
         *("report/standards/__init__.py", "report/branding.py", "tools/mcp/loader.py"),
         "tools/mcp/client.py",
+        # Its own helper script, read on the host and in the sandbox. Sessions go to the
+        # sandbox only, never to a file of the run.
+        *("authn/sandbox.py", "authn/sandbox_client.py"),
         # The handler that opens the log through the helper.
         "telemetry/logging.py",
     }
     found = {
         path.relative_to(package).as_posix()
-        for folder in ("core", "report", "tools", "telemetry")
+        for folder in ("authn", "core", "report", "tools", "telemetry")
         for path in (package / folder).rglob("*.py")
         if direct.search(path.read_text("utf-8"))
     }

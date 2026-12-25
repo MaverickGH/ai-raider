@@ -253,6 +253,10 @@ def test_git_runs_only_through_the_helper() -> None:
         ("utils/git_command.py", "run_git"),
         # Not git: the package manager that installed AI-Raider.
         ("interface/update_check.py", "run_package_upgrade"),
+        # Not git: the keychain, and the operator's own command for one-time codes.
+        ("authn/secret_refs.py", "_from_keychain"),
+        ("authn/login.py", "run_hook"),
+        ("authn/login.py", "_stop_group"),
     }
     found = set()
     for path in SOURCE.rglob("*.py"):

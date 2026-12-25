@@ -64,7 +64,10 @@ PROCESSES = (
 async def test_sessions_and_browser_login_in_a_real_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.chdir(tmp_path)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_text("print()\n", encoding="utf-8")
+    monkeypatch.chdir(checkout)
     monkeypatch.setattr(factory, "_EXTRA_TOOLS", [])
     monkeypatch.setenv("AIRAIDER_LLM", "openai/gpt-4o")  # never called
     for name in ("alice", "root"):
@@ -119,6 +122,11 @@ async def test_sessions_and_browser_login_in_a_real_sandbox(
                     cmd=f"python3 {DIR}/authn.py request -i {identity} {site}/orders/{number}",
                 )
 
+            # The checkout under test contains the runs directory, which must stay invisible.
+            raw["checkout"] = await direct("ls -A /workspace/repo")
+            raw["runs"] = await direct(
+                "cd /workspace/repo/ai-raider_runs && ls -A; touch planted 2>&1; echo $?"
+            )
             assert json.loads(await call("get_session", identity="admin"))["success"] is True
             assert "order 1001" in await order("admin", 1001)
 
@@ -150,7 +158,10 @@ async def test_sessions_and_browser_login_in_a_real_sandbox(
         set_global_report_state(state)
         try:
             await runner.run_airaider_scan(
-                scan_config=config, scan_id=name, image=load_settings().runtime.image
+                scan_config=config,
+                scan_id=name,
+                image=load_settings().runtime.image,
+                local_sources=[{"source_path": str(checkout), "workspace_subdir": "repo"}],
             )
             manager = active_auth()
             assert manager is not None
@@ -162,6 +173,9 @@ async def test_sessions_and_browser_login_in_a_real_sandbox(
         sessions = list(app.sessions)
         codes = [code for _, code in app.used_codes]
 
+    assert raw["checkout"].split() == ["ai-raider_runs", "app.py"]
+    assert "Read-only file system" in raw["runs"]
+    assert name not in raw["runs"]
     assert "visible-argument" in raw["processes"]
     assert password not in raw["processes"]
     assert ".fill" not in raw["files"]
@@ -174,7 +188,7 @@ async def test_sessions_and_browser_login_in_a_real_sandbox(
     output = "\n".join(shown)
     assert "[REDACTED:" in output
     assert not [secret for secret in secrets if secret in output]
-    files = [file for file in (tmp_path / "ai-raider_runs").rglob("*") if file.is_file()]
+    files = [file for file in (checkout / "ai-raider_runs").rglob("*") if file.is_file()]
     assert {"run.json", "agents.db", "ai-raider.log", "report.html"} & {f.name for f in files}
     for file in files:
         content = file.read_bytes()
