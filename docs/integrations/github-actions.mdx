@@ -64,3 +64,7 @@ Use `quick` mode for PRs to keep feedback fast. Schedule `deep` scans nightly.
 <Note>
 For pull_request workflows, AiRaider automatically uses changed-files diff-scope in CI/headless runs. If diff resolution fails, ensure full history is fetched (`fetch-depth: 0`) or set `--diff-base`.
 </Note>
+
+<Note>
+In pull requests, triage decisions come from the base branch. Decisions added in the pull request are listed and ignored. See [Triage in pull requests](/usage/findings-lifecycle#triage-in-pull-requests).
+</Note>

@@ -37,13 +37,45 @@ Decisions are saved in `.ai-raider/triage.yaml`. Commit it. To use another path,
   reason, and SARIF uses the standard `suppressions` property.
 - Without a triage file, reports and exit codes work as before.
 - The file is read once, before the scan starts. A malformed file stops the scan with exit code `1`.
+- `run.json` records which copy was used in `triage_source`.
 - `findings triage` also updates the reports of the run you name. It rewrites the triage file, so
   comments in it are lost; put explanations in `reason`.
 
+### Triage in pull requests
+
+The author of a pull request can edit `.ai-raider/triage.yaml` in it. To keep them from suppressing
+their own new vulnerability, a scan of a proposed change reads the decisions from the **base
+revision**, not from the working tree.
+
+This applies when CI reports a pull request, when diff-scope is active or was tried and skipped, or
+when you pass `--diff-base`. The scan prints the source, and lists the decisions that exist only in
+the change:
+
+```text
+Triage decisions: 4, read from the base revision refs/remotes/origin/main (1f0c2d9a7b3e), not from the working tree
+Ignored 1 triage decision(s) that exist only in the change under test. They count once they are merged into the base branch:
+  air1-0f3c... false_positive by dev: SQL injection in /search
+```
+
+- The tip of the base branch is used, so a decision that was withdrawn there no longer counts.
+- If the base revision cannot be read (shallow clone, no git metadata, malformed file), **no** decision
+  is applied and the scan says why. Fetch the full history (`fetch-depth: 0` in GitHub Actions).
+- A file named with `--triage-file` or `AIRAIDER_TRIAGE_FILE` is used as it is. You get a warning if
+  it lies inside the change under test.
+
+For a gate you can rely on:
+
+1. Run the check on pull requests and make it required for merging. A push build of a branch has no
+   base revision to compare with when `--scope-mode full` is set, so it reads the working tree.
+2. Require review for `.ai-raider/` and for the workflow file itself, for example with `CODEOWNERS`.
+   On GitHub a `pull_request` job runs the workflow from the pull request, so its author can also
+   change the command line. A required workflow set by the organization avoids this.
+3. Point `--diff-base` at a protected branch, never at a ref the author can push.
+
 <Warning>
-  Anyone who can change the triage file can stop findings from failing a pipeline. Protect it with
-  code review. When you scan a repository you do not trust, run AI-Raider from another directory or
-  name your own file, because the default path is relative to the current directory.
+  Anyone who can change the triage file on the base branch can stop findings from failing a pipeline.
+  When you scan a repository you do not trust outside of a pull request, run AI-Raider from another
+  directory or name your own file, because the default path is relative to the current directory.
 </Warning>
 
 ## Fingerprints

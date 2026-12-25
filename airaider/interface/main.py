@@ -419,19 +419,14 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
 
 def _load_triage(args: argparse.Namespace) -> None:
     """Load triage decisions before anything runs; a bad file stops the scan."""
-    from airaider.report.lifecycle import set_active_triage
-    from airaider.report.triage import TriageError, find_triage
+    from airaider.interface.triage_guard import load_configured_triage
+    from airaider.report.triage import TriageError
 
     try:
-        store = find_triage(getattr(args, "triage_file", None))
+        load_configured_triage(args)
     except TriageError as exc:
         _print_error_panel("TRIAGE FILE NOT USABLE", str(exc))
         sys.exit(1)
-    set_active_triage(store)
-    if store is not None and args.non_interactive:
-        Console().print(
-            f"Using triage file {store.path} ({len(store.entries)} decision(s))", markup=False
-        )
 
 
 def _scan_exit_code(report_state: Any) -> int:

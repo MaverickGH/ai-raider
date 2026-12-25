@@ -26,4 +26,7 @@ All notable changes to this project are documented here. The format follows
 - Telemetry off by default; the upstream managed-cloud client and its UI were removed.
 
 ### Security
+- A pull request can no longer triage its own findings: scans of a proposed change read
+  `.ai-raider/triage.yaml` from the base revision, list decisions that exist only in the change as
+  ignored, and apply none when the base revision cannot be read.
 - Reports keep provider keys out of the tool (entered via env/Keychain, never printed).

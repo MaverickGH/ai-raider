@@ -14,6 +14,8 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from rich.console import Console
+
 from airaider.config import Settings, codex, load_settings
 from airaider.core.paths import run_dir_for
 from airaider.interface.utils import (
@@ -171,6 +173,7 @@ def prepare_run(args: argparse.Namespace) -> None:
     args.run_name = args.resume or generate_run_name(args.targets_info)
 
     if args.resume:
+        _pin_triage(args)
         return
 
     for target_info in args.targets_info:
@@ -194,9 +197,20 @@ def prepare_run(args: argparse.Namespace) -> None:
             args.instruction = f"{diff_scope.instruction_block}\n\n{args.instruction}"
         else:
             args.instruction = diff_scope.instruction_block
+    _pin_triage(args)
 
     attach_workspace_mount(args)
     _persist_run_record(args)
+
+
+def _pin_triage(args: argparse.Namespace) -> None:
+    """Drop triage decisions the change under test could have written itself."""
+    from airaider.interface.triage_guard import pin_triage
+
+    for message in pin_triage(args):
+        logger.info("%s", message)
+        if args.non_interactive:
+            Console().print(message, markup=False, highlight=False, soft_wrap=True)
 
 
 def attach_workspace_mount(args: argparse.Namespace) -> None:

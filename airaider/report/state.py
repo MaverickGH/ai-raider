@@ -16,7 +16,12 @@ from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
 from airaider.report.i18n import get_report_lang
-from airaider.report.lifecycle import DERIVED_KEYS, active_triage, annotate
+from airaider.report.lifecycle import (
+    DERIVED_KEYS,
+    active_triage,
+    active_triage_source,
+    annotate,
+)
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
@@ -652,6 +657,8 @@ class ReportState:
                 "diff_base": config.get("diff_base"),
                 # Persist the report language so the viewer PDF matches this run.
                 "report_lang": get_report_lang(),
+                # Which decisions applied, and which were ignored as untrusted.
+                "triage_source": active_triage_source(),
             }
         )
 

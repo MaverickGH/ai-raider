@@ -51,20 +51,25 @@ class RunFilesError(ValueError):
 # --- triage state of findings -------------------------------------------------------
 
 _active: TriageStore | None = None
+_active_source: dict[str, Any] | None = None
 
 
-def set_active_triage(store: TriageStore | None) -> None:
-    """Set the decisions this process applies.
+def set_active_triage(store: TriageStore | None, source: dict[str, Any] | None = None) -> None:
+    """Set the decisions this process applies, and where they came from (for run.json).
 
     Loaded once, before the scan starts: the agent may be able to write to the project
     directory, and must not be able to triage its own findings mid-run.
     """
-    global _active  # noqa: PLW0603
-    _active = store
+    global _active, _active_source
+    _active, _active_source = store, source
 
 
 def active_triage() -> TriageStore | None:
     return _active
+
+
+def active_triage_source() -> dict[str, Any] | None:
+    return _active_source
 
 
 def _triage_view(entry: TriageEntry, today: date) -> dict[str, Any]:
