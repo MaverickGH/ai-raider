@@ -135,7 +135,7 @@ def annotate(
 
     day = today or utc_today()
     same, possible = match_identities([entry.identity for entry in store.entries], identities)
-    own = {
+    own: dict[tuple[str | None, str | None, str], int] = {
         (entry.run, entry.run_started, entry.fingerprint): n
         for n, entry in enumerate(store.entries)
     }
