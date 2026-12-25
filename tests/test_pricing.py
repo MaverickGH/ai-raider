@@ -93,7 +93,7 @@ def test_ledger_prefers_observed_cost_over_estimate() -> None:
     ledger = LLMUsageLedger()
 
     with patch("litellm.completion_cost", return_value=0.42):
-        ledger.record(agent_id="a", usage=usage, model="openai/deepseek-v4-flash")
+        ledger.record(agent_id="a", usage=usage, model="deepseek/deepseek-v4-flash")
     ledger.record_observed_cost(0.17)
 
     assert ledger.total_cost == 0.17

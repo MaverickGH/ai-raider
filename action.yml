@@ -20,12 +20,20 @@ inputs:
     description: "Hard cost cap in USD for the run."
     required: false
     default: "10"
+  model-price:
+    description: "Price of a model as MODEL=INPUT,OUTPUT in USD per million tokens, for a model whose cost is unknown. Separate several with ';' or line breaks."
+    required: false
+    default: ""
+  allow-unpriced:
+    description: "Exact value true runs even when the cost of a model is unknown. max-budget then does not cap the calls to it."
+    required: false
+    default: "false"
   report-lang:
     description: "Report label language: en | ru."
     required: false
     default: "en"
   fail-on-findings:
-    description: "Fail the job (exit 2) when validated vulnerabilities are found. Only the exact value false turns this off; errors always fail the job."
+    description: "Fail the job (exit 2) when validated vulnerabilities are found. Only the exact value false turns this off; errors and scans that did not finish, for example at max-budget, always fail the job."
     required: false
     default: "true"
   fail-on:
@@ -49,7 +57,10 @@ runs:
   using: "composite"
   steps:
     - name: Install uv
-      uses: astral-sh/setup-uv@v5
+      # A tag can be moved, and this step runs with the caller's secrets.
+      uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+      with:
+        version: "0.11.21"
       env:
         UV_NO_CONFIG: "1"
 
@@ -84,6 +95,8 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_SCAN_MODE: ${{ inputs.scan-mode }}
         INPUT_MAX_BUDGET: ${{ inputs.max-budget }}
+        INPUT_MODEL_PRICE: ${{ inputs.model-price }}
+        INPUT_ALLOW_UNPRICED: ${{ inputs.allow-unpriced }}
         INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
       # tests/test_action_yml.py runs this script as GitHub does. Keep it free of
@@ -109,6 +122,12 @@ runs:
           "--scan-mode=${INPUT_SCAN_MODE}"
           "--max-budget=${INPUT_MAX_BUDGET}"
         )
+        if [ -n "$INPUT_MODEL_PRICE" ]; then
+          args+=("--model-price=${INPUT_MODEL_PRICE}")
+        fi
+        if [ "$INPUT_ALLOW_UNPRICED" = "true" ]; then
+          args+=("--allow-unpriced")
+        fi
         if [ -n "$INPUT_FAIL_ON" ]; then
           args+=("--fail-on=${INPUT_FAIL_ON}")
         fi
@@ -132,8 +151,8 @@ runs:
         echo "sarif=${sarif}" >> "$GITHUB_OUTPUT"
         echo "AI-Raider exit code: ${code}"
 
-        # 0 clean, 2 vulnerabilities found, anything else is an error (1 includes a
-        # scan that paused with work left).
+        # 0 finished and clean, 2 vulnerabilities found, anything else is an error or a
+        # scan that did not finish (budget reached, model refusal, pause).
         if [ "$code" -eq 2 ]; then
           # The argument parser also exits 2, before any run exists. That is a
           # broken configuration, and must not pass as "findings, but allowed".

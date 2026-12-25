@@ -47,10 +47,10 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from airaider.core.run_files import checked
 from airaider.interface.viewer.transcript import (
     read_run_summary,
     read_vulnerabilities,
-    severity_counts,
 )
 from airaider.report.audit import (
     AuditContext,
@@ -69,6 +69,8 @@ from airaider.report.audit import (
 )
 from airaider.report.i18n import get_report_lang, set_report_lang, t
 from airaider.report.retest import load_retest_document
+from airaider.report.severity import count_severities, severity_of
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import standards_rows, triage_lines
 
 
@@ -84,12 +86,13 @@ _FAINT = colors.HexColor("#999999")
 _BORDER = colors.HexColor("#e5e5e5")
 _LIGHT_BG = colors.HexColor("#f7f7f7")
 
-_SEVERITY_ORDER = ("critical", "high", "medium", "low")
 _SEVERITY_COLORS = {
     "critical": colors.HexColor("#dc2626"),
     "high": colors.HexColor("#ea580c"),
     "medium": colors.HexColor("#ca8a04"),
     "low": colors.HexColor("#2563eb"),
+    "info": _MUTED,
+    "unknown": colors.HexColor("#7e22ce"),
 }
 
 logger = logging.getLogger(__name__)
@@ -424,17 +427,9 @@ def _duration(start: Any, end: Any) -> str:
     return " ".join(parts[1:] if minutes else parts[2:])
 
 
-def _normalize_severity(value: Any) -> str:
-    severity = str(value or "").lower().strip()
-    if severity == "informational":
-        return "info"
-    return severity if severity in {*_SEVERITY_COLORS, "info"} else "low"
-
-
-def _severity_badge(styles: dict[str, ParagraphStyle], severity: Any) -> Table:
+def _severity_badge(styles: dict[str, ParagraphStyle], severity: str) -> Table:
     """A colored pill matching .severity-badge in the cloud report."""
-    severity = _normalize_severity(severity)
-    color = _SEVERITY_COLORS.get(severity, _MUTED)
+    color = _SEVERITY_COLORS[severity]
     label = t(f"sev_{severity}").upper()
     width = pdfmetrics.stringWidth(label, styles["badge"].fontName, styles["badge"].fontSize)
     table = Table([[Paragraph(_esc(label), styles["badge"])]], colWidths=[width + 20])
@@ -455,26 +450,26 @@ def _severity_badge(styles: dict[str, ParagraphStyle], severity: Any) -> Table:
 
 
 def _severity_grid(styles: dict[str, ParagraphStyle], counts: dict[str, int]) -> Table:
-    """The four-card severity grid from the executive summary."""
+    """The severity grid from the executive summary."""
     cells: list[list[Flowable]] = []
-    for name in _SEVERITY_ORDER:
+    for name, count in counts.items():
         color = _SEVERITY_COLORS[name]
         count_style = ParagraphStyle(f"Count{name}", parent=styles["count"], textColor=color)
         cells.append(
             [
-                Paragraph(str(counts.get(name, 0)), count_style),
+                Paragraph(str(count), count_style),
                 Paragraph(_esc(t(f"sev_{name}").upper()), styles["count_label"]),
             ]
         )
-    col = (_PAGE_W - 40 * mm) / 4
-    table = Table([cells], colWidths=[col] * 4)
+    col = (_PAGE_W - 40 * mm) / len(cells)
+    table = Table([cells], colWidths=[col] * len(cells))
     style = [
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 16),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 16),
         ("GRID", (0, 0), (-1, -1), 0.5, _BORDER),
     ]
-    for index, name in enumerate(_SEVERITY_ORDER):
+    for index, name in enumerate(counts):
         style.append(("LINEABOVE", (index, 0), (index, 0), 3, _SEVERITY_COLORS[name]))
     table.setStyle(TableStyle(style))
     return table
@@ -860,7 +855,7 @@ def _finding_flowables(
     styles: dict[str, ParagraphStyle], index: int, vuln: dict[str, Any], review: str
 ) -> list[Flowable]:
     title = vuln.get("title") or t("untitled_finding")
-    severity = _normalize_severity(vuln.get("severity"))
+    severity = severity_of(vuln)
 
     meta_bits = []
     if vuln.get("cvss") is not None:
@@ -995,6 +990,9 @@ def _overview_flowables(
 
 def generate_report_pdf(run_dir: Path) -> bytes:
     """Render a branded, full-detail PDF report for the run at ``run_dir``."""
+    # The viewer reads an unusable file as empty. A report must not say "no findings" then.
+    for name in ("run.json", "vulnerabilities.json"):
+        checked(run_dir / name)
     record = read_run_summary(run_dir)
     vulns = [v for v in read_vulnerabilities(run_dir) if isinstance(v, dict)]
     context = load_context(run_dir, record, vulns)
@@ -1022,8 +1020,8 @@ def generate_report_pdf(run_dir: Path) -> bytes:
 
 
 def _build_pdf(run_dir: Path, context: AuditContext, retest: dict[str, Any] | None) -> bytes:
-    vulns = context.findings
-    counts = severity_counts(vulns)
+    vulns, retest = context.findings, mask_data(retest)
+    counts = count_severities(vulns)
     run_name = str(context.record.get("run_name") or run_dir.name)
 
     styles = _styles()

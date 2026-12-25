@@ -37,8 +37,13 @@ Configure AiRaider using environment variables or a config file.
   same provider as `AIRAIDER_LLM` (for example two `openrouter/` models), or behind
   the same `LLM_API_BASE`; the scan stops otherwise.
 
-  If LiteLLM can't price one of these models and the provider reports no cost,
-  its usage counts as `$0` against `--max-budget`.
+  With `--max-budget`, the scan refuses to start when the cost of one of these models
+  is [unknown](/usage/cli#models-without-a-known-price).
+</ParamField>
+
+<ParamField path="AIRAIDER_MODEL_PRICES" type="string">
+  Your own model prices, as `MODEL=INPUT,OUTPUT` in USD per million tokens, separated by `;`.
+  Same as [`--model-price`](/usage/cli), which wins when both name a model.
 </ParamField>
 
 <ParamField path="LLM_API_KEY" type="string">
@@ -149,7 +154,7 @@ affecting the agents that do the actual testing.
 </ParamField>
 
 <ParamField path="LITELLM_LOCAL_MODEL_COST_MAP" type="string">
-  Set to `True` to use the model prices that ship with LiteLLM instead of downloading the current list at start. Set it in the environment, not in the config file. New models then have no price, and `--max-budget` cannot count them.
+  Set to `True` to use the model prices that ship with LiteLLM instead of downloading the current list at start. Set it in the environment, not in the config file. New models then have no price, and a scan with `--max-budget` refuses to start on them unless you give one.
 </ParamField>
 
 <ParamField path="AIRAIDER_APP_URL" type="string">
@@ -186,7 +191,7 @@ affecting the agents that do the actual testing.
 
 ## Config File
 
-AiRaider stores configuration in `~/.airaider/cli-config.json`. You can also specify a custom config file:
+AiRaider stores configuration in `~/.ai-raider/cli-config.json`. You can also specify a custom config file:
 
 ```bash
 ai-raider --target ./app --config /path/to/config.json

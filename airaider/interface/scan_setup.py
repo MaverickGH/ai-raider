@@ -18,9 +18,16 @@ from typing import TYPE_CHECKING, Any
 from rich.console import Console
 
 from airaider.config import Settings, codex, load_settings
-from airaider.core.paths import run_dir_for
-from airaider.interface.change_trust import pin_target_lists, restrict_api_specs
+from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.run_files import pin_runs_dir
+from airaider.interface.budget_check import wait_for_reported_costs
+from airaider.interface.change_trust import (
+    pin_target_lists,
+    refuse_escaping_targets,
+    restrict_api_specs,
+)
 from airaider.interface.utils import (
+    CHANGED_FILES_PATH,
     assign_workspace_subdirs,
     clone_repository,
     collect_local_sources,
@@ -134,7 +141,9 @@ async def preflight_model_connection(
         except Exception as exc:
             raise ModelConnectionError(name, exc) from exc
 
-    await asyncio.gather(*(_preflight(name) for name in {model_name, *effort_models}))
+    names = {model_name, *effort_models}
+    await asyncio.gather(*(_preflight(name) for name in names))
+    await wait_for_reported_costs(names)
 
 
 async def _preflight_request(model_name: str, resolved_settings: Settings) -> None:
@@ -182,6 +191,7 @@ def build_targets_info(args: argparse.Namespace) -> None:
     targets = list(args.target or [])
     for target_list_path in args.target_list or []:
         targets.extend(read_target_list_file(target_list_path))
+    refuse_escaping_targets(args, targets)
 
     for target in targets:
         try:
@@ -245,9 +255,12 @@ def prepare_run(args: argparse.Namespace) -> None:
     """
     args.run_name = args.resume or generate_run_name(args.targets_info)
 
+    pin_runs_dir()
+
     if args.resume:
         _pin_triage(args)
         _protect_checkout(args)
+        _guard_live_checkout(args)
         return
 
     for target_info in args.targets_info:
@@ -266,6 +279,8 @@ def prepare_run(args: argparse.Namespace) -> None:
         non_interactive=args.non_interactive,
     )
     args.diff_scope = diff_scope.metadata
+    if diff_scope.complete_list:
+        _attach_changed_files(args, diff_scope.complete_list)
     if diff_scope.instruction_block:
         if args.instruction:
             args.instruction = f"{diff_scope.instruction_block}\n\n{args.instruction}"
@@ -275,7 +290,29 @@ def prepare_run(args: argparse.Namespace) -> None:
 
     attach_workspace_mount(args)
     _protect_checkout(args)
+    _guard_live_checkout(args)
     _persist_run_record(args)
+
+
+def _attach_changed_files(args: argparse.Namespace, names: str) -> None:
+    """Hand the agents the whole list of a change too large for the instruction."""
+    from airaider.report.writer import atomic_write_text
+
+    path = runtime_state_dir(run_dir_for(args.run_name)) / "changed-files.txt"
+    atomic_write_text(path, names)
+    present = list(getattr(args, "workspace_files", None) or [])
+    if any(item["workspace_path"] == CHANGED_FILES_PATH for item in present):
+        raise ValueError(f"--workspace-file cannot use the reserved path {CHANGED_FILES_PATH}")
+    present.append({"source_path": str(path.resolve()), "workspace_path": CHANGED_FILES_PATH})
+    args.workspace_files = present
+    _tell(
+        args,
+        [
+            f"WARNING: the change touches {names.count(chr(10))} files, too many to name each in "
+            "the instruction. The agents get the full list as a file. Large changes are reviewed "
+            "less thoroughly; consider a higher budget or smaller changes."
+        ],
+    )
 
 
 def _pin_triage(args: argparse.Namespace) -> None:
@@ -292,6 +329,13 @@ def _protect_checkout(args: argparse.Namespace) -> None:
 
     if getattr(args, "protect_checkout", False) or is_change_scan(args):
         _tell(args, protect_checkout(args))
+
+
+def _guard_live_checkout(args: argparse.Namespace) -> None:
+    """The agents write to the directories that are not copied; the host must not act on that."""
+    from airaider.interface.live_checkout import guard_live_checkout
+
+    _tell(args, guard_live_checkout(args))
 
 
 def _tell(args: argparse.Namespace, messages: list[str]) -> None:
@@ -342,7 +386,6 @@ def _persist_run_record(args: argparse.Namespace) -> None:
     from airaider.report.writer import write_run_record
 
     run_dir = run_dir_for(args.run_name)
-    run_dir.mkdir(parents=True, exist_ok=True)
     run_record = {
         "run_id": args.run_name,
         "run_name": args.run_name,

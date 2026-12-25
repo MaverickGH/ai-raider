@@ -346,6 +346,93 @@ def test_a_change_cannot_hide_code_in_the_runs_directory(
     assert "are not part of the scan" in capsys.readouterr().err
 
 
+def test_a_committed_run_cannot_be_resumed(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Also when only a subfolder is scanned, so that the runs directory is not a part of it."""
+    (work / "svc").mkdir()
+    write(work / "svc/a.py", "1\n")
+    record = {
+        "run_name": "planted",
+        "targets_info": [{"type": "local_code", "details": {"target_path": str(work / "svc")}}],
+        "scope_mode": "full",
+    }
+    write(work / "ai-raider_runs/planted/run.json", json.dumps(record))
+    write(work / "ai-raider_runs/planted/.state/agents.json", "{}")
+    parse_targets(monkeypatch, "--resume", "planted")  # written by an earlier step
+    commit(work)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stopped:
+        parse_targets(monkeypatch, "--resume", "planted")
+    assert stopped.value.code == 1
+    assert "was committed by the change" in capsys.readouterr().err
+    parse_targets(monkeypatch, "-t", "svc")
+
+
+# --- links that lead out of the checkout --------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["target", "specification", "workspace file", "target list"])
+def test_a_link_in_the_change_cannot_bring_in_host_files(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    host = tmp_path / "host"
+    write(host / "secret.yaml", "openapi: 3.0.0\ninfo: {title: LLM_API_KEY=sk-host}\n")
+    write(host / "dir" / "a.py", "1\n")
+    (work / "app").symlink_to(host / "dir")
+    (work / "api.yaml").symlink_to(host / "secret.yaml")
+    write(tmp_path / "own.txt", f"{work}/app\n")
+    commit(work)
+    options = {
+        "target": ("-t", "./app"),
+        "specification": ("-t", "api.yaml"),
+        "workspace file": ("-t", ".", "--workspace-file", "api.yaml:x.yaml"),
+        "target list": ("--target-list", str(tmp_path / "own.txt")),
+    }[kind]
+
+    with pytest.raises(SystemExit) as stopped:
+        parse_targets(monkeypatch, *options)
+    assert stopped.value.code == 1
+    assert "leads out of the change under test" in capsys.readouterr().err
+
+    local_run(monkeypatch)
+    parse_targets(monkeypatch, *options)
+
+
+def test_links_that_stay_in_the_checkout_and_named_host_files_are_fine(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(work / "real/a.py", "1\n")
+    (work / "link").symlink_to("real")
+    commit(work)
+    own = write(tmp_path / "own/words.txt", "a\n")
+    (tmp_path / "checkout").symlink_to(work)
+
+    parse_targets(monkeypatch, "-t", "./link", "--workspace-file", str(own))
+    parse_targets(monkeypatch, "-t", str(tmp_path / "checkout"))
+
+
+def test_a_target_replaced_by_a_link_is_refused_on_resume(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(work / "svc/a.py", "1\n")
+    (tmp_path / "host").mkdir()
+    record = {"targets_info": [{"type": "local_code", "details": {"target_path": f"{work}/svc"}}]}
+    write(work / "ai-raider_runs/r/run.json", json.dumps(record))
+    write(work / "ai-raider_runs/r/.state/agents.json", "{}")
+    parse_targets(monkeypatch, "--resume", "r")
+    (work / "svc/a.py").unlink()
+    (work / "svc").rmdir()
+    (work / "svc").symlink_to(tmp_path / "host")
+    with pytest.raises(SystemExit) as stopped:
+        parse_targets(monkeypatch, "--resume", "r")
+    assert stopped.value.code == 1
+
+
 # --- the disposable copy ------------------------------------------------------------
 
 
@@ -468,6 +555,72 @@ def test_access_tokens_do_not_reach_the_copy(work: Path, monkeypatch: pytest.Mon
     assert (work / ".git/config").read_bytes() == before
     assert git(copy, "diff", "--name-only", "refs/remotes/origin/main", "HEAD", "--", "app.py")
     finish_checkout_copies()
+
+
+def test_the_copy_gets_a_new_git_configuration(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only what is known to be harmless is kept, wherever a repository has its settings."""
+    included = write(work.parent / "included", "[x]\n\ty = 1\n")
+    settings = {
+        "url.https://x-access-token:TOKEN-A@github.com/.insteadOf": "https://github.com/",
+        "http.proxy": "http://u:TOKEN-B@proxy.test:3128",
+        "http.https://github.com/.extraheader": "AUTHORIZATION: basic TOKEN-C",
+        "remote.origin.url": "https://github.com/o/r.git?token=TOKEN-D",
+        "remote.origin.pushurl": "https://TOKEN-E@github.com/o/r.git",
+        "remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*",
+        "remote.https://TOKEN-F@github.com/a.fetch": "x",
+        "remote.odd.url": "ext::sh -c TOKEN-G",
+        "remote.mirror.url": "ssh://git:TOKEN-H@github.com/o/r.git",
+        "credential.helper": "store --file .git/credentials",
+        "alias.x": "!echo TOKEN-I",
+        "include.path": str(included),
+        "made.up": "TOKEN-J",
+        "branch.main.merge": 'refs/heads/we"ird\\name',
+    }
+    write(work / ".git/credentials", "https://u:TOKEN-K@github.com\n")
+    write(work / ".git/FETCH_HEAD", "x branch of https://u:TOKEN-L@github.com/o/r\n")
+    write(work / ".git/logs/HEAD", "clone: from https://u:TOKEN-M@github.com/o/r\n")
+    inner = work / "vendor/lib"
+    inner.mkdir(parents=True)
+    git(inner, "init", "-q")
+    for repo in (work, inner):
+        for key, value in settings.items():
+            git(repo, "config", key, value)
+    git(work, "branch", "config")  # a file called "config" that is not a configuration
+
+    copy = prepare(parse(monkeypatch))
+    leaked = [
+        path
+        for path in copy.rglob("*")
+        if path.is_file() and not path.is_symlink() and b"TOKEN-" in path.read_bytes()
+    ]
+    assert leaked == []
+    for repo in (copy, copy / "vendor/lib"):
+        kept = git(repo, "config", "--file", str(repo / ".git/config"), "--list")
+        names = {line.partition("=")[0] for line in kept.splitlines()}
+        assert not {name for name in names if name.startswith(("url", "http", "cred", "inc"))}
+        assert "remote.origin.url=https://github.com/o/r.git" in kept
+        assert 'branch.main.merge=refs/heads/we"ird\\name' in kept
+    assert git(copy, "rev-parse", "config") == git(work, "rev-parse", "config")
+    assert git(copy, "status", "--porcelain", "--", "app.py", "build.sh") == ""
+    finish_checkout_copies()
+
+
+@pytest.mark.parametrize("damage", ["syntax", "link"])
+def test_a_configuration_that_cannot_be_cleaned_stops_the_scan(
+    work: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    args = parse(monkeypatch)
+    scan_setup._pin_triage(args)
+    args.run_name, args.local_sources = "r", scan_setup.collect_local_sources(args.targets_info)
+    config = work / ".git/config"
+    if damage == "syntax":
+        config.write_text("[remote\nurl = https://u:TOKEN@github.com\n", encoding="utf-8")
+    else:
+        config.replace(work.parent / "elsewhere")
+        config.symlink_to(work.parent / "elsewhere")
+    with pytest.raises(ValueError, match="no safe copy"):
+        checkout_copy.protect_checkout(args)
+    assert checkout_copy._active == []
 
 
 def test_a_copy_that_fails_stops_the_scan(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:

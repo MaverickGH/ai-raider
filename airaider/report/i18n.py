@@ -150,6 +150,14 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "marked as fixed, but observed again",
         "ru": "отмечена как исправленная, но обнаружена снова",
     },
+    "triage_note_severity_raised": {
+        "en": "decided for a lower severity, so the finding is active again",
+        "ru": "решение принято для меньшей критичности, находка снова активна",
+    },
+    "triage_note_severity_unknown": {
+        "en": "the decision does not record a severity, so the finding stays active",
+        "ru": "в решении не указана критичность, находка остаётся активной",
+    },
     "triage_possible": {
         "en": "Possible match with an earlier decision (not applied)",
         "ru": "Возможное совпадение с прежним решением (не применено)",
@@ -253,6 +261,7 @@ LABELS: dict[str, dict[str, str]] = {
     "sev_medium": {"en": "Medium", "ru": "Средняя"},
     "sev_low": {"en": "Low", "ru": "Низкая"},
     "sev_info": {"en": "Info", "ru": "Справочная"},
+    "sev_unknown": {"en": "Unknown", "ru": "Неизвестная"},
     "client": {"en": "Client", "ru": "Заказчик"},
     "tester_company": {"en": "Tested by", "ru": "Исполнитель"},
     "ai_written": {
@@ -421,6 +430,55 @@ LABELS: dict[str, dict[str, str]] = {
         "been reached.",
         "ru": "Скан не завершён (статус: {status}), часть области могла остаться непроверенной.",
     },
+    "unfinished": {"en": "The scan is incomplete", "ru": "Скан не завершён"},
+    "unfinished_budget": {
+        "en": "it reached its --max-budget limit.",
+        "ru": "достигнут лимит --max-budget.",
+    },
+    "unfinished_budget_exceeded": {
+        "en": "it reached its --max-budget limit.",
+        "ru": "достигнут лимит --max-budget.",
+    },
+    "unfinished_budget_unknown": {
+        "en": "the LLM provider returned no cost, so --max-budget could not be enforced.",
+        "ru": "провайдер LLM не вернул стоимость, поэтому лимит --max-budget не соблюсти.",
+    },
+    "unfinished_provider_quota": {
+        "en": "the LLM provider account is out of quota or credits.",
+        "ru": "у учётной записи провайдера LLM закончилась квота или средства.",
+    },
+    "unfinished_rate_limited": {
+        "en": "the LLM provider kept rejecting calls with a rate limit.",
+        "ru": "провайдер LLM отклонял запросы из-за ограничения частоты.",
+    },
+    "unfinished_refused": {
+        "en": "the model refused to continue.",
+        "ru": "модель отказалась продолжать.",
+    },
+    "unfinished_max_turns": {
+        "en": "the main agent used all of its turns.",
+        "ru": "главный агент израсходовал все свои ходы.",
+    },
+    "unfinished_no_final_report": {
+        "en": "the main agent stopped without a final report.",
+        "ru": "главный агент остановился без итогового отчёта.",
+    },
+    "unfinished_error": {
+        "en": "it ended with an error.",
+        "ru": "он прерван из-за ошибки.",
+    },
+    "unfinished_interrupted": {
+        "en": "it was interrupted.",
+        "ru": "он был прерван.",
+    },
+    "unfinished_running": {
+        "en": "it is still running, or its process ended abruptly.",
+        "ru": "он ещё выполняется или его процесс внезапно завершился.",
+    },
+    "unfinished_unknown": {
+        "en": "the cause was not recorded.",
+        "ru": "причина не записана.",
+    },
     "lim_diff_scope": {
         "en": "Changed files were in focus, not the whole code base.",
         "ru": "Проверялись прежде всего изменённые файлы, а не весь код.",
@@ -437,6 +495,18 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "The coverage record is incomplete, so no category is shown as fully tested.",
         "ru": "Запись о покрытии неполная, поэтому ни одна категория не отмечена как проверенная.",
     },
+    "withdrawn_serious": {
+        "en": "Withdrawn high and critical reports",
+        "ru": "Отозванные отчёты высокой и критической важности",
+    },
+    "withdrawn_note": {
+        "en": "The agents filed these reports and later withdrew them as disproved. They are not "
+        "counted as findings. Check the reasons.",
+        "ru": "Агенты подали эти отчёты, а затем отозвали их как опровергнутые. Они не "
+        "считаются находками. Проверьте причины.",
+    },
+    "withdrawn_by": {"en": "Withdrawn by", "ru": "Кто отозвал"},
+    "withdrawn_reason": {"en": "Reason", "ru": "Причина"},
     "lim_withdrawn_fmt": {
         "en": "Reports withdrawn by the agents as disproved: {n}. They are not counted here. The "
         "reasons are in run.json.",

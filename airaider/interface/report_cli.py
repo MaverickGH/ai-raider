@@ -7,11 +7,13 @@ not prove who the reviewer is.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import in_run_directory, read_bytes, remove, write_bytes
 from airaider.interface.retest_cli import resolve_run
 from airaider.interface.terminal_text import has_terminal_control, sanitize_terminal_text
 from airaider.report.branding import (
@@ -37,6 +39,7 @@ from airaider.report.signoff import (
     signoff_view,
     verify_signoff,
 )
+from airaider.utils.secret_files import make_private
 
 
 if TYPE_CHECKING:
@@ -170,11 +173,20 @@ def _sign(args: argparse.Namespace) -> int:
 
     path = run.path / SIGNOFF_FILENAME
     earlier: dict[str, Any] | None = None
+    previous: bytes | None = None
+    damaged: str | None = None
     if path.exists() or path.is_symlink():
         if not args.replace:
             raise SignoffError(f"Run {run.name} already has a sign-off; use --replace to sign anew")
-        earlier = load_signoff(run.path)
-    previous = path.read_bytes() if earlier else None
+        if path.is_symlink() or not path.is_file():
+            raise SignoffError(f"{path} is not a plain file; remove it before signing")
+        previous = read_bytes(path)
+        try:
+            earlier = load_signoff(run.path)
+        except SignoffError as exc:
+            damaged = hashlib.sha256(previous).hexdigest()
+            problem = sanitize_terminal_text(exc)
+            _out(f"WARNING: the earlier sign-off cannot be read and is replaced: {problem}")
     try:
         document = create_signoff(
             run,
@@ -183,15 +195,16 @@ def _sign(args: argparse.Namespace) -> int:
             statement=statement,
             tool_version=_tool_version(),
             replaces=earlier,
+            replaces_damaged=damaged,
         )
         _write_reports(run.path)
         document = seal_reports(run.path, document)
     except Exception:
         # A half-written sign-off must not look like a finished one.
         if previous is None:
-            path.unlink(missing_ok=True)
+            remove(path)
         else:
-            path.write_bytes(previous)
+            write_bytes(path, previous)
         raise
 
     states = [item["review"] for item in document["findings"]]
@@ -264,7 +277,12 @@ def _render(args: argparse.Namespace) -> int:
         )
 
         path = args.pdf.expanduser()
-        path.write_bytes(generate_report_pdf(run.path))
+        pdf = generate_report_pdf(run.path)
+        if in_run_directory(path):
+            write_bytes(path, pdf)
+        else:
+            make_private(path)
+            path.write_bytes(pdf)
         _out(f"Wrote {path} (not encrypted)")
     return EXIT_INTACT
 

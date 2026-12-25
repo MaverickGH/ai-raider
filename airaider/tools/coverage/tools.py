@@ -18,19 +18,22 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import tempfile
 import threading
 import time
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
 from airaider.authn import active_auth, sandbox_auth
 from airaider.authn.redaction import redact, redact_file_text
+from airaider.core.run_files import read_text, write_text
 from airaider.report.authentication import in_gap
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
@@ -85,7 +88,7 @@ def hydrate_coverage_from_disk(state_dir: Path) -> None:
         if not _coverage_path.exists():
             return
         try:
-            data = json.loads(_coverage_path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(_coverage_path))
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "coverage.json at %s is unreadable; starting with empty coverage",
@@ -121,18 +124,7 @@ def _persist_locked() -> None:
         return
     try:
         payload = json.dumps(_coverage_storage, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(redact_file_text(path.name, payload))
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        write_text(path, redact_file_text(path.name, payload))
     except Exception:
         logger.exception("coverage persist to %s failed", path)
 

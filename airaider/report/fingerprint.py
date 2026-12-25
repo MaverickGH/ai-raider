@@ -11,9 +11,10 @@ weakness is, and hashes those:
 - ``route`` - CWE, host, method, normalized endpoint and parameter;
 - ``general`` - CWE, host and title, for findings that name no location at all.
 
-Two findings are the :data:`SAME` only on that evidence. Anything close but not
-equal is :data:`POSSIBLE` and is always shown to a person, never merged: a wrong
-merge would hide a live vulnerability behind an old triage decision.
+Two findings are the :data:`SAME` only on that evidence, and only when it is specific:
+a line number without the code, a part of a snippet, or a broad CWE on a route is not.
+Anything close but not certain is :data:`POSSIBLE` and is always shown to a person, never
+merged: a wrong merge would hide a live vulnerability behind an old triage decision.
 
 Known limits (documented in ``docs/usage/findings-lifecycle.mdx``): the parameter is
 not a stored field and is read from the text; the model may pick a different CWE or
@@ -34,6 +35,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from airaider.report.sarif import _class_keyword, _sarif_uri
+from airaider.report.url_masking import mask_data
 
 
 FINGERPRINT_VERSION = "air1"
@@ -71,6 +73,12 @@ _FAMILIES: dict[str, frozenset[int]] = {
     "crypto": frozenset({326, 327, 328, 916}),
     "resource": frozenset({307, 400, 770, 799, 1333}),
 }
+# CWEs that name a whole class of problems. On one route they cover a harmless version
+# header as well as a dump of all accounts, so the route alone does not identify a finding.
+_BROAD_CWES = frozenset(
+    {16, 20, 74, 119, 200, 201, 209, 264, 269, 284, 285, 287, 310, 345, 400}
+    | {610, 664, 668, 669, 682, 691, 693, 697, 703, 707, 710}
+)
 # For these a missing parameter name means we do not know which input is affected.
 _PARAMETER_FAMILIES = frozenset({"sqli", "xss", "path", "exec", "ssrf", "redirect"})
 
@@ -259,6 +267,12 @@ def _family(weakness: str) -> str:
     return weakness
 
 
+def _is_broad(weakness: str) -> bool:
+    """Whether the weakness says too little to tell two findings on one route apart."""
+    number = weakness.removeprefix("CWE-")
+    return number == weakness or int(number) in _BROAD_CWES
+
+
 def _normalize_host(raw: str) -> str:
     """Host with a non-default port. Loopback spellings collapse to ``localhost``."""
     text = raw.strip()
@@ -382,7 +396,11 @@ def _code_location(report: dict[str, Any]) -> tuple[str, int, int, Any] | None:
 
 
 def identify(report: dict[str, Any]) -> Identity:
-    """Reduce one finding to its :class:`Identity`. Never raises on bad field types."""
+    """Reduce one finding to its :class:`Identity`. Never raises on bad field types.
+
+    Credentials in URLs are masked first, because the files of a run hold them masked.
+    """
+    report = mask_data(report)
     weakness = weakness_of(report)
     cve_match = _CVE_RE.search(_text(report.get("cve")))
     cve = cve_match.group(0).upper() if cve_match else ""
@@ -424,15 +442,17 @@ def identify(report: dict[str, Any]) -> Identity:
         )
     if endpoint:
         parameter = _parameter_of(report, names)
-        ambiguous = not parameter and (
-            endpoint in _SHARED_ENDPOINTS or _family(weakness) in _PARAMETER_FAMILIES
+        ambiguous = (
+            endpoint in _SHARED_ENDPOINTS
+            or _is_broad(weakness)
+            or (not parameter and _family(weakness) in _PARAMETER_FAMILIES)
         )
         return Identity(
             kind="route",
             method=methods,
             endpoint=endpoint,
             parameter=parameter,
-            detail=title_words if ambiguous or endpoint in _SHARED_ENDPOINTS else "",
+            detail=title_words if ambiguous else "",
             **common,
         )
     return Identity(kind="general", detail=title_words, **common)
@@ -473,14 +493,15 @@ def _related(a: Identity, b: Identity) -> bool:
     )
 
 
-def _same_code(a: Identity, b: Identity) -> bool:
-    """One snippet is an excerpt of the other in the same file and weakness."""
-    if a.weakness != b.weakness or a.file != b.file or a.detail or b.detail:
-        return False
-    if a.endpoint and b.endpoint and a.endpoint != b.endpoint:
-        return False
-    first, second = set(a.code), set(b.code)
-    return bool(first and second) and (first <= second or second <= first)
+def _is_strong(a: Identity, b: Identity) -> bool:
+    """Whether equal fingerprints are enough to call two findings the same.
+
+    A file and a line number describe a place, not the code in it, and one line such as
+    ``cursor.execute(query)`` can stand in several functions of a file.
+    """
+    if a.kind != "code":
+        return True
+    return bool(a.weakness and a.code) and (len(a.code) > 1 or a.line == b.line)
 
 
 def _possible(a: Identity, b: Identity) -> bool:  # noqa: PLR0911
@@ -511,48 +532,22 @@ def _possible(a: Identity, b: Identity) -> bool:  # noqa: PLR0911
 def compare_identities(a: Identity, b: Identity) -> str:
     """Return :data:`SAME`, :data:`POSSIBLE` or :data:`DIFFERENT`."""
     if a.fingerprint == b.fingerprint:
-        return SAME
-    if a.kind == b.kind == "code" and _same_code(a, b):
-        return SAME
+        return SAME if _is_strong(a, b) else POSSIBLE
     return POSSIBLE if _possible(a, b) else DIFFERENT
 
 
 def match_identities(
     old: list[Identity], new: list[Identity]
 ) -> tuple[dict[int, int], dict[int, list[int]]]:
-    """Pair two lists: ``({new: old} same matches, {new: [old]} possible matches)``.
-
-    An exact fingerprint wins. A weaker "same" counts only when it is the single
-    candidate on both sides; otherwise it is reported as possible.
-    """
+    """Pair two lists: ``({new: old} same matches, {new: [old]} possible matches)``."""
     same: dict[int, int] = {}
-    by_fingerprint: dict[str, int] = {}
-    for index, identity in enumerate(old):
-        by_fingerprint.setdefault(identity.fingerprint, index)
-    for index, identity in enumerate(new):
-        if (hit := by_fingerprint.get(identity.fingerprint)) is not None:
-            same[index] = hit
-
-    taken = set(same.values())
-    excerpts: dict[int, list[int]] = {}
     possible: dict[int, list[int]] = {}
     for index, identity in enumerate(new):
-        if index in same:
-            continue
-        for candidate, other in enumerate(old):
-            verdict = compare_identities(other, identity)
-            if verdict == SAME and candidate not in taken:
-                excerpts.setdefault(index, []).append(candidate)
-            if verdict != DIFFERENT:
-                possible.setdefault(index, []).append(candidate)
-    claims: dict[int, int] = {}
-    for candidates in excerpts.values():
-        for candidate in candidates:
-            claims[candidate] = claims.get(candidate, 0) + 1
-    for index, candidates in excerpts.items():
-        if len(candidates) == 1 and claims[candidates[0]] == 1:
-            same[index] = candidates[0]
-            possible.pop(index, None)
+        verdicts = [compare_identities(other, identity) for other in old]
+        if SAME in verdicts:
+            same[index] = verdicts.index(SAME)
+        elif near := [n for n, verdict in enumerate(verdicts) if verdict == POSSIBLE]:
+            possible[index] = near
     return same, possible
 
 

@@ -17,6 +17,11 @@ from rich.text import Text
 from airaider.authn.redaction import redact
 from airaider.config import codex, load_settings, persist_current
 from airaider.core.paths import run_dir_for
+from airaider.interface.budget_check import (
+    UnpricedModelError,
+    check_budget_prices,
+    wait_for_reported_costs,
+)
 from airaider.interface.cli_args import FAIL_ON_SEVERITIES, parse_arguments
 from airaider.interface.environment import (
     check_docker_installed,
@@ -27,7 +32,7 @@ from airaider.interface.interactive import (
     InteractiveSetupUnavailableError,
     run_tui,
 )
-from airaider.interface.pause_notice import is_paused, pause_notice
+from airaider.interface.pause_notice import is_paused, pause_notice, stop_notice
 from airaider.interface.scan_setup import (
     ModelConnectionError,
     preflight_model_connection,
@@ -47,6 +52,7 @@ from airaider.interface.utils import (
 )
 from airaider.llm.warmup import start_import_warmup, wait_for_import_warmup
 from airaider.report.i18n import t
+from airaider.report.severity import UNKNOWN, severity_of
 from airaider.telemetry import posthog, report_error, scarf, set_scan_phase
 from airaider.telemetry.logging import configure_dependency_logging
 
@@ -257,6 +263,7 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
                 ),
                 timeout=llm.timeout,
             )
+            await wait_for_reported_costs([dedupe_model])
             logger.info("LLM warm-up succeeded for dedupe model %s", dedupe_model)
 
     except ModelConnectionError:
@@ -311,6 +318,8 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
         completion_text.append(f"\n\n{pause_notice(args, report_state.run_record)}")
     else:
         completion_text.append("SESSION ENDED", style="bold #eab308")
+        if report_state and (notice := stop_notice(report_state.run_record)):
+            completion_text.append(f"\n\n{notice}")
 
     warnings = _authentication_text(report_state.run_record if report_state else {})
     if warnings.plain:
@@ -392,10 +401,10 @@ def findings_fail_build(reports: list[dict[str, Any]], fail_on: str | None) -> b
         return True
     threshold = FAIL_ON_SEVERITIES.index(fail_on)
     for report in reports:
-        severity = str(report.get("severity") or "").strip().lower()
-        if severity == "none":
+        if str(report.get("severity") or "").strip().lower() == "none":
             continue
-        if severity not in FAIL_ON_SEVERITIES:
+        severity = severity_of(report)
+        if severity == UNKNOWN:
             return True
         if FAIL_ON_SEVERITIES.index(severity) <= threshold:
             return True
@@ -467,6 +476,13 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
         report_error("model_connection_failed", exc)
         _print_model_connection_error(exc, exc.model_name)
         sys.exit(1)
+    try:
+        for note in check_budget_prices(args):
+            Console().print(note, markup=False)
+    except UnpricedModelError as exc:
+        report_error("budget_not_enforceable")
+        _print_error_panel("BUDGET CANNOT BE ENFORCED", str(exc))
+        sys.exit(1)
     persist_current()
     try:
         prepare_run(args)
@@ -497,9 +513,9 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     """Exit code of a headless scan that ended without an error.
 
     2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
-    scan paused with work left or a test identity did not work, 0 otherwise; the first
-    that applies wins. Triage decides which findings count at all, and ``--fail-on`` then
-    asks how severe they are.
+    scan did not finish for any reason or a test identity did not work, 0 only for a
+    finished scan; the first that applies wins. Triage decides which findings count at all,
+    and ``--fail-on`` then asks how severe they are.
     A withdrawn report is no longer among the findings, so it never counts.
     """
     from airaider.interface.retest_cli import EXIT_INCONCLUSIVE
@@ -521,9 +537,9 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
         result["verdict"] == VERDICT_INCONCLUSIVE for result in retest.results(completed=completed)
     ):
         return EXIT_INCONCLUSIVE
-    # An unfinished scan must never look like a clean one, nor one that lost its login.
-    record = report_state.run_record
-    return 1 if is_incomplete(record) or is_paused(record) else 0
+    # An unfinished scan must never look like a clean one, whatever its status is called,
+    # nor a finished one that lost its login.
+    return 0 if completed and not is_incomplete(report_state.run_record) else 1
 
 
 def main() -> None:
@@ -625,6 +641,7 @@ def main() -> None:
         _bootstrap_scan(args)
 
     from airaider.interface.checkout_copy import finish_checkout_copies
+    from airaider.interface.live_checkout import find_new_metadata
     from airaider.report.state import get_global_report_state
 
     exit_reason = "user_exit"
@@ -652,7 +669,7 @@ def main() -> None:
     finally:
         # The sandbox is gone by now, so its copy of the checkout can be read and removed.
         with contextlib.suppress(KeyboardInterrupt):
-            for message in finish_checkout_copies():
+            for message in [*finish_checkout_copies(), *find_new_metadata()]:
                 Console().print(message, markup=False, highlight=False, soft_wrap=True)
         report_state = get_global_report_state()
         if report_state:
@@ -661,6 +678,12 @@ def main() -> None:
                 "stopped",
             )
             report_state.cleanup(status=status)
+            if (
+                args.non_interactive
+                and exit_reason == "error"
+                and (notice := stop_notice(report_state.run_record))
+            ):
+                Console().print(notice, markup=False, highlight=False)
             # Best-effort beacons on the way out. They reach the network, so a
             # second Ctrl-C lands here; abandon them rather than trading a clean
             # exit for a traceback.

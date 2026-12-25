@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from airaider.core.paths import run_dir_for
+from airaider.core.run_files import add_root
 from airaider.interface.cli_args import parse_arguments
 from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.report.fingerprint import _normalize_host
@@ -89,7 +90,7 @@ def resolve_run(name: str) -> Path:
     if not name or name in (".", "..") or "\x00" in name:
         raise RunFilesError("Name a run or give a path to a run directory")
     if "/" in name or "\\" in name:
-        return Path(name).expanduser()
+        return add_root(Path(name).expanduser())
     return run_dir_for(name)
 
 

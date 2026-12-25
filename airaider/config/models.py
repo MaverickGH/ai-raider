@@ -754,6 +754,9 @@ def _configure_litellm_compatibility() -> None:
     # Token counts only size the context, so do not fetch tokenizers from Hugging Face.
     litellm.disable_hf_tokenizer_download = True
 
+    from airaider.report.model_prices import fill_price_gaps
+
+    fill_price_gaps()
     _register_litellm_cost_callback()
     _install_openrouter_stream_cost_capture()
 

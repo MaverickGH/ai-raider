@@ -59,7 +59,7 @@ ai-raider -n -t ./ --scan-mode quick --scope-mode diff --diff-base "$DIFF_BASE" 
 # Or re-test with the original finding as focus (no diff base needed)
 ai-raider -n -t ./ --instruction "Verify the SQL injection in app/api/search.py is fixed. Original PoC: <poc>" --max-budget 5
 ```
-Exit codes: `2` = findings remain (read the new `ai-raider_runs/<run>/vulnerabilities/` and iterate); `0` = clean **for what was analyzed**. Before trusting a `0`, confirm the run wasn't cut short — check `run.json` for a completed status and compare its `llm_usage.cost` with `--max-budget`: a hard budget stop leaves `status: "stopped"`, but a run that wrapped up on a budget warning records `"completed"` with partial coverage. Give verification enough budget to finish, and prefer re-running the specific PoC as the ground-truth signal.
+Exit codes: `2` = findings remain (read the new `ai-raider_runs/<run>/vulnerabilities/` and iterate); `0` = clean **for what was analyzed**. Before trusting a `0`, compare `llm_usage.cost` in `run.json` with `--max-budget`: a hard budget stop exits `1`, but a run that wrapped up on a budget warning exits `0` with partial coverage. Give verification enough budget to finish, and prefer re-running the specific PoC as the ground-truth signal.
 
 - Also re-run the PoC manually when it is a simple request/script — fastest signal.
 - Run the project's own test suite to make sure the fix does not break behavior.

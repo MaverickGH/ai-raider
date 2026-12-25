@@ -93,6 +93,26 @@ rely on. The tables are in `airaider/report/standards/`, each with its source an
 only for systems in PCI DSS scope. Requirement 11.4 also needs your own defined methodology and a
 qualified, organizationally independent tester, so this report alone does not meet it.
 
+## Credentials in the files of a run
+
+User info in a URL (`https://bob:password@host`) and query values with a secret-looking name, such as
+`token`, `api_key` or `password`, are replaced by `[REDACTED]` in every report, finding card, CSV, JSON
+and SARIF file. Injection payloads are kept, so a proof of concept stays readable. A secret in other
+text, for example in a quoted response, is not recognized: read the report before you share it.
+
+Do not share these files. They hold the real target address, your instructions, or raw agent output:
+`run.json` (a resume needs the address), `coverage.json` (your instructions), `ai-raider.log`,
+`workspace-changes.patch` and the `.state` directory. All files of a run are readable only by the user who
+started it.
+
+## Withdrawn reports
+
+An agent can withdraw a report it disproved. If the report was high or critical at any time, only the
+agent that filed it or the root agent can do so, and the summary for management lists it with its
+highest severity, who withdrew it and the reason. The console summary lists the same. A withdrawn
+report is not a finding and does not change the exit code, so check the reasons. The full write-up is
+in `.state/withdrawn/`.
+
 ## Engagement data
 
 Dates, scan mode, tool version, AI models and triage source come from `run.json`. If the run used an

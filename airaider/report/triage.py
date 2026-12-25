@@ -29,6 +29,7 @@ from typing import Any
 
 import yaml
 
+from airaider.core.run_files import read_text
 from airaider.report.fingerprint import FINGERPRINT_RE, Identity
 from airaider.report.writer import atomic_write_text
 
@@ -111,6 +112,7 @@ class TriageStore:
         self.entries.append(entry)
 
     def save(self) -> None:
+        _refuse_linked_directory(self.path)
         document = {
             "version": TRIAGE_VERSION,
             "findings": [entry.to_dict() for entry in self.entries],
@@ -198,12 +200,19 @@ def _parse_entry(raw: Any) -> TriageEntry:
     )
 
 
+def _refuse_linked_directory(path: Path) -> None:
+    """Agents can write in a scanned checkout, so ``.ai-raider`` there may be their link."""
+    if path.parent.name == Path(DEFAULT_TRIAGE_PATH).parent.name and path.parent.is_symlink():
+        raise TriageError(f"{path.parent} is a symbolic link; triage decisions are not kept there")
+
+
 def load_triage(path: Path) -> TriageStore:
     """Read and fully validate a triage file."""
     try:
+        _refuse_linked_directory(path)
         if path.stat().st_size > MAX_FILE_BYTES:
             raise TriageError(f"Triage file {path} is too large")
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
     except (OSError, UnicodeDecodeError) as exc:
         raise TriageError(f"Cannot read triage file {path}: {exc}") from exc
     return parse_triage(text, path)
@@ -246,7 +255,7 @@ def find_triage(explicit: str | None = None) -> TriageStore | None:
     would be a silent change of outcome.
     """
     path, named = resolve_triage_path(explicit)
-    if not named and not path.exists():
+    if not named and not os.path.lexists(path):
         return None
     return load_triage(path)
 

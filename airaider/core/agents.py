@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import tempfile
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from airaider.authn.redaction import redact_file_text
+from airaider.core.run_files import write_text
 from airaider.core.sessions import session_write_lock
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from agents.items import TResponseInputItem
     from agents.memory import Session
@@ -769,18 +769,7 @@ class AgentCoordinator:
         try:
             data = await self.snapshot()
             payload = json.dumps(data, ensure_ascii=False, default=str)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=str(path.parent),
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp.write(redact_file_text(path.name, payload))
-                tmp_path = Path(tmp.name)
-            tmp_path.replace(path)
+            write_text(path, redact_file_text(path.name, payload))
         except Exception:
             logger.exception("coordinator snapshot to %s failed", path)
 

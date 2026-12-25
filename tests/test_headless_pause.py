@@ -13,10 +13,13 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 from agents import ModelSettings
+from agents.exceptions import MaxTurnsExceeded
 from openai import RateLimitError
 
 from airaider.core import execution, runner
 from airaider.core.agents import AgentCoordinator
+from airaider.core.execution import ProviderRefusalError
+from airaider.core.hooks import BudgetExceededError
 from airaider.core.pause import ScanPausedError, run_until_paused
 from airaider.interface.pause_notice import is_paused, pause_notice, resume_command
 from airaider.report.state import ReportState, set_global_report_state
@@ -255,6 +258,52 @@ async def test_persistent_throttling_ends_the_run_paused(
 
     assert provider.calls > 1
     assert _saved_record(report_state)["pause"]["reason"] == "rate_limited"
+
+
+# --- scans that end without a final report ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (ProviderRefusalError("I cannot help with that"), "refused"),
+        (BudgetExceededError("Budget of $1.00 exceeded"), "budget_exceeded"),
+    ],
+)
+async def test_an_unfinished_scan_exits_1_and_says_why(
+    provider: _Provider, report_state: ReportState, error: Exception, reason: str
+) -> None:
+    provider.error = error
+    await _scan(report_state, max_budget_usd=1.0)
+    report_state.cleanup(status="stopped")
+
+    record = _saved_record(report_state)
+    assert record["status"] == "stopped"
+    assert record["stop"]["reason"] == reason
+    assert str(error) in record["stop"]["detail"]
+    assert cli_main._scan_exit_code(report_state) == 1
+
+
+async def test_a_text_only_end_is_not_a_finished_scan(
+    provider: _Provider,  # noqa: ARG001
+    report_state: ReportState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_Stream, "final_output", "All done, nothing found.")
+    await _scan(report_state)
+    report_state.cleanup(status="stopped")
+
+    assert _saved_record(report_state)["stop"]["reason"] == "no_final_report"
+    assert cli_main._scan_exit_code(report_state) == 1
+
+
+async def test_a_failing_scan_records_the_error(
+    provider: _Provider, report_state: ReportState
+) -> None:
+    provider.error = MaxTurnsExceeded("Max turns (5) exceeded")
+    with pytest.raises(MaxTurnsExceeded):
+        await _scan(report_state)
+    assert _saved_record(report_state)["stop"]["reason"] == "max_turns"
 
 
 # --- operator resume in the TUI ---------------------------------------------

@@ -15,6 +15,7 @@ from rich.text import Text
 from airaider.config import load_settings
 from airaider.config.settings import DEFAULT_MAX_TURNS
 from airaider.core.runner import run_airaider_scan
+from airaider.interface.terminal_text import sanitize_terminal_block, sanitize_terminal_text
 from airaider.report.state import ReportState, set_global_report_state
 from airaider.runtime import session_manager
 
@@ -114,7 +115,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
         suffix = " (updated)" if updated else ""
         vuln_panel = Panel(
             vuln_text,
-            title=f"[bold red]{report_id.upper()}{suffix}",
+            title=Text(f"{sanitize_terminal_text(report_id).upper()}{suffix}", style="bold red"),
             title_align="left",
             border_style="red",
             padding=(1, 2),
@@ -130,13 +131,15 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
         deleted_by = deletion.get("agent_name") or deletion.get("agent_id") or "agent"
         text = Text()
         text.append("Withdrawn: ", style="bold")
-        text.append(f"{report.get('title', '')}\n\n")
-        text.append(f"Deleted by {deleted_by}. ", style="dim")
-        text.append(str(deletion.get("reason") or ""))
+        text.append(f"{sanitize_terminal_text(report.get('title', ''))}\n\n")
+        text.append(f"Deleted by {sanitize_terminal_text(deleted_by)}. ", style="dim")
+        text.append(sanitize_terminal_block(deletion.get("reason") or ""))
         console.print(
             Panel(
                 text,
-                title=f"[bold yellow]{report_id.upper()} (withdrawn)",
+                title=Text(
+                    f"{sanitize_terminal_text(report_id).upper()} (withdrawn)", style="bold yellow"
+                ),
                 title_align="left",
                 border_style="yellow",
                 padding=(1, 2),
@@ -226,6 +229,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
                     interactive=bool(getattr(args, "interactive", False)),
                     max_budget_usd=getattr(args, "max_budget_usd", None),
                     budget_policy=getattr(args, "budget_policy", "stop"),
+                    allow_unpriced=getattr(args, "allow_unpriced", False),
                     exit_when_paused=not bool(getattr(args, "interactive", False)),
                     max_turns=getattr(args, "max_turns", DEFAULT_MAX_TURNS),
                     status_sink=_note_startup_phase,
@@ -237,7 +241,8 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
                     await session_manager.cleanup(args.run_name)
 
     except Exception as e:
-        console.print(f"[bold red]Error during penetration test:[/] {e}")
+        problem = Text("Error during penetration test: ", style="bold red")
+        console.print(problem.append(sanitize_terminal_block(e), style="not bold default"))
         raise
 
     if report_state.final_scan_result:
@@ -250,7 +255,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
             Text.assemble(
                 final_report_text,
                 "\n\n",
-                report_state.final_scan_result,
+                sanitize_terminal_block(report_state.final_scan_result),
             ),
             title="[bold white]AI-Рейдер",
             title_align="left",

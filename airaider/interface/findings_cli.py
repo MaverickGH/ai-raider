@@ -10,7 +10,6 @@ import argparse
 import getpass
 import json
 import re
-import shutil
 import subprocess
 import sys
 from datetime import timedelta
@@ -18,9 +17,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import latest_run_dir
+from airaider.core.run_files import read_text
 from airaider.interface.retest_cli import resolve_run
 from airaider.interface.terminal_text import sanitize_terminal_text
-from airaider.report.fingerprint import FINGERPRINT_RE, identify_all
+from airaider.report.fingerprint import FINGERPRINT_RE, SAME, compare_identities, identify_all
 from airaider.report.html import write_html_report_from_dir
 from airaider.report.i18n import REPORT_LANGS, set_report_lang, t
 from airaider.report.lifecycle import (
@@ -47,7 +47,9 @@ from airaider.report.triage import (
     resolve_triage_path,
     utc_today,
 )
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text, md_inline, write_vulnerabilities
+from airaider.utils.git_command import run_git
 
 
 if TYPE_CHECKING:
@@ -136,7 +138,7 @@ def _state_text(finding: dict[str, Any]) -> str:
 
 def _list(args: argparse.Namespace) -> int:
     run = load_run(_run_dir(args.run))
-    findings = annotate(run.findings, find_triage(args.triage_file))
+    findings = annotate(run.findings, find_triage(args.triage_file), run=run.name)
     if args.state:
         findings = [
             f for f in findings if (f.get("triage") or {}).get("state", "open") == args.state
@@ -168,17 +170,13 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _default_author() -> str:
-    git = shutil.which("git")
-    if git:
-        try:
-            result = subprocess.run(  # noqa: S603
-                [git, "config", "user.name"], capture_output=True, text=True, check=False, timeout=5
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-        else:
-            if name := result.stdout.strip():
-                return name
+    try:
+        result = run_git(None, "config", "user.name", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    else:
+        if name := result.stdout.decode("utf-8", errors="replace").strip():
+            return name
     try:
         return getpass.getuser()
     except (OSError, KeyError, ImportError):
@@ -245,6 +243,11 @@ def _triage(args: argparse.Namespace) -> int:
         )
         store.put(entry)
         _out(f"{finding['id']} is now {args.state}: {entry.fingerprint}")
+        if compare_identities(entry.identity, entry.identity) != SAME:
+            _out(
+                "  This finding records a line number but no code or no weakness, so the "
+                "decision applies to this run only. Later runs show it as a possible match."
+            )
     store.save()
     load_triage(path)
     _out(f"Saved {_safe(path)}")
@@ -257,7 +260,7 @@ def _refresh_artifacts(run: RunFiles, store: TriageStore) -> None:
     if run.record.get("status") == "running":
         _out("The run has not finished, so its reports were not updated.")
         return
-    findings = annotate(run.findings, store)
+    findings = annotate(run.findings, store, run=run.name)
     set_report_lang(str(run.record.get("report_lang") or "en"))
     try:
         write_vulnerabilities(run.path, findings, set())
@@ -280,7 +283,7 @@ def _refresh_sarif(path: Path, findings: list[dict[str, Any]]) -> None:
     """Edit suppressions in place: a rebuild would lose the scanned commit."""
     if not path.is_file():
         return
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(read_text(path))
     by_id = {finding["id"]: finding for finding in findings}
     for run in document["runs"]:
         for result in run["results"]:
@@ -294,7 +297,8 @@ def _refresh_sarif(path: Path, findings: list[dict[str, Any]]) -> None:
                 "fingerprint"
             ]
             result["suppressions"] = build_suppressions(finding)
-    atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+    text = json.dumps(mask_data(document), ensure_ascii=False, indent=2)
+    atomic_write_text(path, text + "\n")
 
 
 # --- compare ------------------------------------------------------------------------
@@ -326,6 +330,8 @@ def run_compare(argv: list[str]) -> int:
     except _ERRORS as exc:
         return _fail(exc)
 
+    # A run from before URLs were masked still holds them as they were.
+    comparison = mask_data(comparison)
     if args.format == "json":
         text = json.dumps(comparison, ensure_ascii=False, indent=2)
     elif args.format == "markdown":

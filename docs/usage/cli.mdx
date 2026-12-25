@@ -17,7 +17,7 @@ ai-raider (--target <target> | --target-list <path>) [options]
   When the target is an API spec, AiRaider copies it into the agent's workspace and authorizes the base URLs it declares (including those resolved from a Postman environment) as in-scope hosts - so the agent reads the contract and tests the full declared surface instead of discovering endpoints by crawling. Pair the spec with the deployed base URL (e.g. `--target ./openapi.yaml --target https://api.example.com`) so the agent has a reachable host to attack.
 
   <Note>
-    A local directory is mounted into the sandbox live and **writable**, so the agent edits your real files (`.git` excepted). Commit or stash first, or use `--protect-checkout`. A scan of a pull request always works in a copy.
+    A local directory is mounted into the sandbox live and **writable**, so the agent edits your real files (`.git` excepted). Commit or stash first, or use `--protect-checkout`. A scan of a pull request always works in a copy. The runs directory (`ai-raider_runs`) appears empty and read-only in the sandbox.
   </Note>
 
   <Note>
@@ -95,14 +95,15 @@ ai-raider (--target <target> | --target-list <path>) [options]
 </ParamField>
 
 <ParamField path="--config" type="string">
-  Path to a custom config file (JSON) to use instead of `~/.airaider/cli-config.json`.
+  Path to a custom config file (JSON) to use instead of `~/.ai-raider/cli-config.json`.
 </ParamField>
 
 <ParamField path="--protect-checkout" type="boolean">
   Let the agents work in a disposable copy of local directories, so your files stay unchanged.
   Their edits are saved as `workspace-changes.patch` in the run directory, and the copy is deleted
   after the scan. Always on when the scan tests a pull request. See
-  [What else a pull request can influence](/usage/findings-lifecycle#what-else-a-pull-request-can-influence).
+  [What else a pull request can influence](/usage/findings-lifecycle#what-else-a-pull-request-can-influence)
+  and [After a scan of a live checkout](#after-a-scan-of-a-live-checkout).
 </ParamField>
 
 <ParamField path="--dangerously-trust-config-from-change" type="boolean">
@@ -142,8 +143,8 @@ ai-raider (--target <target> | --target-list <path>) [options]
     slightly overshoot the limit by any calls already in flight when the
     threshold is crossed (most relevant with several child agents running
     concurrently).
-  - Cost is a best-effort estimate derived from token usage and model pricing;
-    providers that do not expose priced usage may under-count.
+  - Cost is what the provider reports for a call, else token usage times the model's
+    price. See [Models without a known price](#models-without-a-known-price).
   - For LiteLLM-routed models, AiRaider enables streaming success callbacks to
     capture provider-reported cost. Message content remains excluded, but
     third-party LiteLLM callbacks configured in the same process can receive
@@ -153,6 +154,14 @@ ai-raider (--target <target> | --target-list <path>) [options]
 
 <ParamField path="--budget-policy" type="string" default="stop">
   What happens at `--max-budget`. `stop` warns the agents as the limit approaches and ends the scan at it. `pause` tells them nothing and parks every agent at the limit, so the scan can continue with a higher one. See [Paused scans](#paused-scans).
+</ParamField>
+
+<ParamField path="--model-price" type="string">
+  Price of a model as `MODEL=INPUT,OUTPUT` in USD per million tokens, for example `--model-price 'openrouter/z-ai/glm-5.3=1.4,4.4'`. Repeat it for several models. It replaces the price list; a cost the provider itself reports still wins. Cached input tokens are charged at the full input price. `AIRAIDER_MODEL_PRICES` sets the same thing permanently.
+</ParamField>
+
+<ParamField path="--allow-unpriced" type="flag">
+  Run with `--max-budget` even though the cost of a model is unknown. Calls without a cost do not count toward the limit, so **the real spend is not capped**.
 </ParamField>
 
 <ParamField path="--max-turns" type="integer" default="500">
@@ -209,15 +218,31 @@ ai-raider --target ./my-project --workspace-file ./wordlist.txt
 ai-raider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
 ```
 
+In a scan of changed files the sandbox gets the complete list as
+`/workspace/ai-raider-changed-files.txt` when there are more than 120 of a kind, because the
+instruction names only the first ones. The scan prints a warning then.
+
+`--workspace-file` takes regular files only. Paths under `/proc`, `/sys` and `/dev` are refused.
+
+## Models without a known price
+
+`--max-budget` only works when the cost of a call is known. AiRaider looks for it in this order: the cost the provider reports, your own `--model-price`, LiteLLM's price list. With a budget set, every model the run can call is checked first: the main model, the ones in `AIRAIDER_EFFORT_LLMS`, and `AIRAIDER_DEDUPE_MODEL`.
+
+- If the cost of a model cannot be found, the scan does not start (exit code `1`). Give the price with `--model-price`, or accept an uncapped cost with `--allow-unpriced`.
+- Models on a local endpoint (Ollama, LM Studio, or a loopback address) count as free, and a note says so. If a loopback address is a proxy to a paid provider, give the price. An endpoint elsewhere on your network counts as free only for Ollama and LM Studio.
+- If three calls come back without a cost during the run, the spend is unknown. The scan then stops, or pauses under `--budget-policy pause` and in the TUI. A stopped run exits `1` and has `"stop": {"reason": "budget_unknown"}` in `run.json`.
+
+`run.json` counts both kinds of calls in `llm_usage.priced_requests` and `llm_usage.unpriced_requests`. Any unpriced call means the real spend is higher than `llm_usage.cost`.
+
 ## Paused scans
 
 A headless run (`-n`) ends as *paused* instead of failing or hanging when it cannot go on but can be continued later:
 
 - the LLM provider account is out of quota or credits (turn off with `AIRAIDER_PAUSE_ON_PROVIDER_QUOTA=false`),
 - the provider keeps rejecting calls with a rate limit after all retries,
-- the scan reaches `--max-budget` under `--budget-policy pause`.
+- the scan reaches `--max-budget` under `--budget-policy pause`, or its spend is unknown.
 
-The run exits `1` (or `2` when it already has findings that fail the build), and `run.json` has `"status": "paused"` with the cause under `pause.reason` (`provider_quota`, `rate_limited`, or `budget`). Findings and agent progress are saved, and the run prints the command that continues it:
+The run exits `1` (or `2` when it already has findings that fail the build), and `run.json` has `"status": "paused"` with the cause under `pause.reason` (`provider_quota`, `rate_limited`, `budget`, or `budget_unknown`). Findings and agent progress are saved, and the run prints the command that continues it:
 
 ```bash
 ai-raider -n --resume <run-name> --max-budget 40 --budget-policy pause
@@ -231,8 +256,8 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 
 | Code | Meaning |
 |------|---------|
-| 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
-| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, failed login of an `--auth-profile` identity, unhandled error), a paused scan with work left, or a headless scan whose authenticated coverage is incomplete, including results from a time without a working session that were not repeated |
+| 0 | Headless: the scan finished with a final report, and no finding counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
+| 1 | A fatal error (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, failed login of an `--auth-profile` identity, unhandled error), or a headless scan that has no finding that counts and did not finish, or whose authenticated coverage is incomplete, including results from a time without a working session that were not repeated |
 | 2 | Headless: at least one finding counts |
 | 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
 
@@ -245,13 +270,51 @@ Reports the agents withdrew never count. When several codes apply:
 
 | How the run ended | A finding counts | None counts |
 |-------------------|------------------|-------------|
-| Scan completed, or stopped at `--max-budget` | 2 | 0 |
-| Scan paused (budget, quota or rate limit) | 2 | 1 |
-| Scan completed, but an identity was lost or never logged in | 2 | 1 |
-| Retest, every verdict decided | 2 | 0, or 1 if it paused |
+| Scan finished (`completed`) | 2 | 0 |
+| Scan finished, but an identity was lost or never logged in, or results from a time without its session were not repeated | 2 | 1 |
+| Scan finished, every result from a time without a session was repeated | 2 | 0 |
+| Scan stopped at `--max-budget`, or its spend became unknown (`stopped`) | 2 | 1 |
+| The model refused, or the agent stopped without a final report (`stopped`) | 2 | 1 |
+| Scan paused by budget, quota or rate limit (`paused`) | 2 | 1 |
+| Scan interrupted or failed with an error (`interrupted`, `failed`) | 1 | 1 |
+| Any of these unfinished scans, with or without a problem of an identity | as above | 1 |
+| Retest, every verdict decided | 2 | 0, or 1 if it did not finish |
 | Retest, a verdict is inconclusive | 2 | 3 |
+
+An unfinished scan never exits `0`, and no option changes that. The run prints one line that starts
+with "The scan is incomplete" and gives the cause; the same line is at the top of the report, and
+`run.json` has the cause under `stop.reason` or `pause.reason`. Raise the limit and
+[resume the run](#paused-scans) to finish it.
+
+An agent that ends early on a budget *warning* still writes a final report, so that run counts as
+finished. Its report lists what was not covered.
 
 In a retest, findings that were reproduced (`still_vulnerable`) are filtered the same way as new
 ones. A retest that paused or stopped early cannot prove a fix, so its unverified findings are
 inconclusive and it exits `3`; resume it to get the remaining verdicts. An invalid command line also
 exits `2`, before any run directory exists.
+
+## After a scan of a live checkout
+
+Without `--protect-checkout` the agents, and any code of the target that they run, can write to the
+directory you scan. AI-Raider itself does not run programs named by Git settings or hooks it finds
+there, and does not let Git fetch from there. `.git`, `.agents`, `.codex` and `.ai-raider` at the
+top of the target are read-only in the sandbox when they exist.
+
+What you do in that directory later is not protected:
+
+- **Git.** A repository below the top of the target, or a `.git` that did not exist before the scan,
+  can name programs in its settings (`core.fsmonitor`, `core.hooksPath`, filters, pagers). Even
+  `git status` or a shell prompt that shows the branch runs them.
+- **Editors, build tools, test runners and coding agents.** They run or obey files such as
+  `.vscode/tasks.json`, `.envrc`, `package.json`, `conftest.py` or `CLAUDE.md`.
+- **The next scan.** An MCP configuration, `--config`, instruction file or skill inside the target may
+  have been edited. AI-Raider names these files when a scan starts. Keep them outside of the target.
+
+AI-Raider warns when one of the four top-level names appeared during the scan. Compare the directory
+with a clean clone before you use it, or avoid the question with `--protect-checkout`: the agents then
+work in a copy, and you get their edits as a patch to read before you apply it.
+
+A scan does not fetch missing objects. In a partial clone (`git clone --filter=...`) the diff scope
+lists renamed files as deleted and added; if it cannot be computed at all, the error says how to
+get the objects.

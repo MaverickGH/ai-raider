@@ -205,6 +205,29 @@ def test_fail_on_values_match_the_cli() -> None:
     assert " | ".join(FAIL_ON_SEVERITIES) in description
 
 
+def test_default_budget_is_enforced_by_the_cli(workspace: Path) -> None:
+    result = _run_scan_step(workspace, exit_code=0)
+
+    assert "--max-budget=10" in result.args
+    # The CLI refuses a model it cannot price unless told otherwise.
+    assert not [arg for arg in result.args if arg.startswith(("--allow-unpriced", "--model-price"))]
+
+
+def test_price_inputs_reach_the_cli(workspace: Path) -> None:
+    price = "a/b=1,2\nc/d=3,4"
+    result = _run_scan_step(workspace, exit_code=0, model_price=price, allow_unpriced="true")
+
+    assert f"--model-price={price}" in result.args
+    assert "--allow-unpriced" in result.args
+
+
+@pytest.mark.parametrize("value", ["", "True", "yes", "false"])
+def test_only_an_exact_true_accepts_unknown_costs(workspace: Path, value: str) -> None:
+    result = _run_scan_step(workspace, exit_code=0, allow_unpriced=value)
+
+    assert "--allow-unpriced" not in result.args
+
+
 def test_target_starting_with_a_dash_stays_a_value(workspace: Path) -> None:
     result = _run_scan_step(workspace, exit_code=0, target="--instruction=evil")
 
@@ -264,3 +287,22 @@ def test_every_input_is_wired_to_a_step() -> None:
     steps = str(_action()["runs"]["steps"])
     for name in _action()["inputs"]:
         assert f"inputs.{name} " in steps, name
+
+
+def test_actions_we_run_are_pinned_to_a_commit() -> None:
+    """A tag of a third party can be moved to other code that sees the caller's secrets."""
+    root = ACTION.parent
+    files = [ACTION, *sorted((root / ".github" / "workflows").glob("*.yml"))]
+    seen = 0
+    for path in files:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = [document["runs"]] if path == ACTION else document["jobs"].values()
+        for step in (step for job in jobs for step in job.get("steps", [])):
+            name, _, ref = step.get("uses", "").partition("@")
+            if name != "astral-sh/setup-uv":
+                assert path != ACTION or not name
+                continue
+            seen += 1
+            assert re.fullmatch(r"[0-9a-f]{40}", ref), path
+            assert re.fullmatch(r"\d+\.\d+\.\d+", step["with"]["version"]), path
+    assert seen >= 4

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import run_record_path
+from airaider.core.run_files import read_text
 from airaider.report.coverage import COVERAGE_FILENAME, _entry_is_about, _skill_phrasings
 from airaider.report.fingerprint import (
     Identity,
@@ -72,10 +73,28 @@ def active_triage_source() -> dict[str, Any] | None:
     return _active_source
 
 
-def _triage_view(entry: TriageEntry, today: date) -> dict[str, Any]:
+_SEVERITIES = ("none", "info", "low", "medium", "high", "critical")
+
+
+def _severity_objection(entry: TriageEntry, severity: Any) -> str | None:
+    """Why the severity keeps a decision from hiding this finding, if it does.
+
+    Someone who accepted a low finding did not accept a critical one in the same place.
+    """
+    decided, found = entry.severity.lower(), str(severity or "").strip().lower()
+    if decided not in _SEVERITIES:
+        return "severity_unknown"
+    if found not in _SEVERITIES or _SEVERITIES.index(found) > _SEVERITIES.index(decided):
+        return "severity_raised"
+    return None
+
+
+def _triage_view(entry: TriageEntry, today: date, severity: Any) -> dict[str, Any]:
+    suppresses = entry.suppresses(today)
+    objection = _severity_objection(entry, severity) if suppresses else None
     view: dict[str, Any] = {
         "state": entry.state,
-        "active": not entry.suppresses(today),
+        "active": not suppresses or objection is not None,
         "reason": entry.reason,
         "author": entry.author,
         "date": entry.decided.isoformat(),
@@ -87,6 +106,8 @@ def _triage_view(entry: TriageEntry, today: date) -> dict[str, Any]:
         view["note"] = "expired"
     elif entry.state == FIXED:
         view["note"] = "observed_again"
+    elif objection:
+        view["note"] = objection
     return view
 
 
@@ -95,11 +116,13 @@ def annotate(
     store: TriageStore | None,
     *,
     today: date | None = None,
+    run: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return copies of *reports* carrying ``fingerprint`` and, with a store, ``triage``.
 
     Only a certain match takes over a decision. A possible match stays active and
-    names the decision it resembles.
+    names the decision it resembles. With *run*, a decision made about a finding of that
+    very run applies to it even if its identity is too weak to carry over to other runs.
     """
     identities = identify_all(reports)
     clean = [{k: v for k, v in report.items() if k not in DERIVED_KEYS} for report in reports]
@@ -110,9 +133,16 @@ def annotate(
 
     day = today or utc_today()
     same, possible = match_identities([entry.identity for entry in store.entries], identities)
+    own = {(entry.run, entry.fingerprint): n for n, entry in enumerate(store.entries)}
     for index, report in enumerate(clean):
+        if (
+            run
+            and (hit := own.get((f"{run}/{report.get('id')}", report["fingerprint"]))) is not None
+        ):
+            same[index] = hit
         if index in same:
-            report["triage"] = _triage_view(store.entries[same[index]], day)
+            entry = store.entries[same[index]]
+            report["triage"] = _triage_view(entry, day, report.get("severity"))
             continue
         view: dict[str, Any] = {"state": OPEN, "active": True}
         if index in possible:
@@ -169,7 +199,7 @@ def _read_json(path: Path) -> Any:
     try:
         if path.stat().st_size > _MAX_JSON_BYTES:
             raise RunFilesError(f"{path} is too large")
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(read_text(path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise RunFilesError(f"Cannot read {path}: {exc}") from exc
 

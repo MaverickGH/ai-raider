@@ -16,7 +16,6 @@ from reportlab.platypus import Paragraph
 from airaider.interface.viewer.report_pdf import (
     _duration,
     _inline_md,
-    _normalize_severity,
     build_encrypted_report,
     encrypt_pdf,
     generate_password,
@@ -222,22 +221,9 @@ def test_generate_report_pdf_survives_hostile_finding_fields(tmp_path: Path) -> 
     assert "******" in text
     assert "<b><i></b></i>" in text
     assert "<img src='/definitely/missing.png'/>" in text
-    assert text.count("LOW") == 2  # severity grid label plus canonicalized finding badge
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("CRITICAL", "critical"),
-        (" info ", "info"),
-        ("informational", "info"),
-        ("<b><i></b></i>", "low"),
-        ({"severity": "critical"}, "low"),
-        (None, "low"),
-    ],
-)
-def test_normalize_severity_restricts_badge_markup(value: object, expected: str) -> None:
-    assert _normalize_severity(value) == expected
+    # Hostile text never becomes badge markup: it shows as an unknown severity.
+    assert text.count("UNKNOWN") == 2  # severity grid label plus finding badge
+    assert text.count("LOW") == 1
 
 
 def test_duration_rejects_mixed_timezone_awareness() -> None:

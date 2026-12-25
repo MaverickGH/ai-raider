@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import re
 import subprocess
 import threading
@@ -17,6 +18,7 @@ from airaider.authn.redaction import redact_data
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.run_files import make_dir, move, read_text
 from airaider.report.audit import AuditContext, load_context
 from airaider.report.authentication import (
     authentication_notice,
@@ -37,7 +39,9 @@ from airaider.report.markdown import write_markdown_report
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
+from airaider.report.severity import peak_severity
 from airaider.report.signoff import CHANGED, SIGNED
+from airaider.report.unfinished import STATUS_REASONS, is_finished
 from airaider.report.writer import (
     is_safe_id,
     read_run_record,
@@ -46,7 +50,8 @@ from airaider.report.writer import (
     write_vulnerabilities,
 )
 from airaider.telemetry import posthog, scarf
-from airaider.utils.git_command import GIT
+from airaider.utils.git_command import run_git
+from airaider.utils.surrogates import writable
 
 
 if TYPE_CHECKING:
@@ -191,18 +196,12 @@ def _git_head(repo_path: str) -> tuple[str | None, str | None]:
 
     def _run(args: list[str]) -> str | None:
         try:
-            result = subprocess.run(  # noqa: S603
-                [*GIT, "-C", str(path), *args],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=5,
-            )
+            result = run_git(path, *args, timeout=5)
         except (OSError, subprocess.SubprocessError):
             return None
         if result.returncode != 0:
             return None
-        return result.stdout.strip() or None
+        return result.stdout.decode("utf-8", errors="replace").strip() or None
 
     commit = _run(["rev-parse", "HEAD"])
     branch = _run(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -287,7 +286,7 @@ class ReportState:
         if self._run_dir is None:
             run_dir_name = self.run_name if self.run_name else self.run_id
             self._run_dir = run_dir_for(run_dir_name)
-            self._run_dir.mkdir(parents=True, exist_ok=True)
+            make_dir(self._run_dir)
 
         return self._run_dir
 
@@ -307,7 +306,7 @@ class ReportState:
         a corrupt ``vulnerabilities.json`` would let the next vuln
         allocate ``vuln-0001`` and overwrite the prior MD on disk
         (data loss). Caller is expected to fail the run loud and let
-        the user inspect ``{run_dir}`` or pick a fresh ``--run-name``.
+        the user inspect ``{run_dir}`` or start a new scan.
         """
         run_dir = self.get_run_dir()
 
@@ -329,7 +328,7 @@ class ReportState:
         json_path = run_dir / "vulnerabilities.json"
         if json_path.exists():
             try:
-                data = json.loads(json_path.read_text(encoding="utf-8"))
+                data = json.loads(read_text(json_path))
             except (OSError, json.JSONDecodeError) as exc:
                 raise RuntimeError(
                     f"vulnerabilities.json at {json_path} is corrupt ({exc}); "
@@ -468,7 +467,7 @@ class ReportState:
             report["agent_id"] = agent_id
         if agent_name:
             report["agent_name"] = agent_name
-        report = redact_data(report)
+        report = redact_data(writable(report))
 
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
@@ -535,7 +534,7 @@ class ReportState:
                     continue
             if report.get(key) == value:
                 continue
-            changed[key] = value
+            changed[key] = writable(value)
 
         superseded = {
             dependent
@@ -572,6 +571,7 @@ class ReportState:
         history.append(entry)
 
         revised = {**report, **changed}
+        history = writable(history)
         for dependent in superseded:
             revised.pop(dependent, None)
         revised["update_history"] = history
@@ -608,10 +608,9 @@ class ReportState:
     ) -> dict[str, Any] | None:
         """Withdraw a report from the run, keeping a record of the withdrawal.
 
-        Returns the removed report, or ``None`` when the id is unknown. Every
-        agent in a run shares one trust boundary, so any of them may withdraw
-        any report (just as any of them may revise one); the run record keeps
-        who filed it, who withdrew it and why. The report leaves
+        Returns the removed report, or ``None`` when the id is unknown. The
+        tool that agents call decides who may withdraw a report; the run record
+        keeps who filed it, who withdrew it, its highest severity and why. The report leaves
         ``vulnerability_reports`` and its rendered artifacts, and its id is
         never reissued.
 
@@ -629,6 +628,7 @@ class ReportState:
             "id": report_id,
             "title": report.get("title"),
             "severity": report.get("severity"),
+            "peak_severity": peak_severity(report),
             "filed_at": report.get("timestamp"),
             "deleted_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "reason": delete_reason.strip()[:500],
@@ -641,6 +641,7 @@ class ReportState:
             entry["agent_name"] = deleted_by_agent_name
         entry = redact_data(entry)
 
+        entry = writable(entry)
         position = self.vulnerability_reports.index(report)
         was_saved = report_id in self._saved_vuln_ids
         history = self._deleted_vulnerability_reports()
@@ -679,8 +680,7 @@ class ReportState:
         withdrawn_dir = runtime_state_dir(run_dir) / "withdrawn"
         try:
             if md_path.exists():
-                withdrawn_dir.mkdir(parents=True, exist_ok=True)
-                md_path.replace(withdrawn_dir / md_path.name)
+                move(md_path, withdrawn_dir / md_path.name)
         except OSError:
             logger.exception("could not move %s out of the findings", md_path)
 
@@ -738,6 +738,20 @@ class ReportState:
 
     def record_observed_llm_cost(self, cost: float) -> None:
         self._llm_usage.record_observed_cost(cost)
+        self._llm_usage_record_stale = True
+
+    def record_unpriced_llm_request(self) -> None:
+        """Count a finished call whose cost nothing could tell."""
+        self._llm_usage.record_unpriced_request()
+        self._llm_usage_record_stale = True
+
+    def unpriced_llm_requests(self) -> int:
+        """Calls without a cost since the operator last accepted them (or the start)."""
+        return self._llm_usage.new_unpriced_requests
+
+    def acknowledge_unpriced_llm_requests(self) -> None:
+        """The operator chose to go on: only further calls without a cost count."""
+        self._llm_usage.acknowledge_unpriced()
 
     def get_total_llm_usage(self) -> dict[str, Any]:
         if self._llm_usage_record_stale:
@@ -782,6 +796,7 @@ class ReportState:
             "recommendations": recommendations.strip(),
             "success": True,
         }
+        self.scan_results = writable(self.scan_results)
 
         self.final_scan_result = self._format_final_scan_result(self.scan_results)
         self.run_record["scan_results"] = self.scan_results
@@ -825,6 +840,7 @@ class ReportState:
         self.run_record["end_time"] = None
         self.run_record.pop("scan_results", None)
         self.run_record.pop("pause", None)
+        self.run_record.pop("stop", None)
         self.end_time = None
         self.scan_results = None
         self.final_scan_result = None
@@ -869,7 +885,21 @@ class ReportState:
         self.run_record["pause"] = {"reason": reason, "detail": detail}
         self.save_run_data(status="paused")
 
+    def mark_stopped(self, reason: str, detail: str) -> None:
+        """Record why the run was ended early, for a cause its status does not tell."""
+        if is_finished(self.run_record):
+            return  # The final report was already delivered; nothing was cut short.
+        # The first cause is the real one; what follows it is the shutdown.
+        self.run_record.setdefault("stop", {"reason": reason, "detail": detail})
+        self.save_run_data()
+
     def cleanup(self, status: str = "stopped") -> None:
+        ended = self.run_record.get("status")
+        if ended not in {"completed", "paused"} and "stop" not in self.run_record:
+            # A status the run already ended with outranks the plain "stopped" of the exit.
+            final = ended if ended in {"failed", "interrupted"} else status
+            if reason := STATUS_REASONS.get(str(final)):
+                self.run_record["stop"] = {"reason": reason, "detail": ""}
         self.save_run_data(status=status)
 
     def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
@@ -966,7 +996,7 @@ class ReportState:
         """Write scan artifacts under ``run_dir``; a write failure is logged."""
         try:
             self._write_artifacts()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             logger.exception("Failed to save scan data")
 
     def _write_artifacts(self) -> None:
@@ -984,7 +1014,7 @@ class ReportState:
 
     def _write_artifacts_now(self) -> None:
         run_dir = self.get_run_dir()
-        run_dir.mkdir(parents=True, exist_ok=True)
+        make_dir(run_dir)
         if (auth := active_auth()) is not None:
             from airaider.tools.coverage.tools import get_coverage_entries
 
@@ -1005,7 +1035,8 @@ class ReportState:
                 logger.exception("coverage.json write failed (non-fatal)")
 
         audit = self._audit_context(run_dir, run_record, reports, coverage)
-        if self.final_scan_result or retest is not None:
+        ended_early = self.end_time is not None and not is_finished(self.run_record)
+        if self.final_scan_result or retest is not None or ended_early:
             try:
                 write_markdown_report(run_dir, audit, final_text or "", retest)
             except Exception:
@@ -1188,50 +1219,76 @@ def litellm_cost_callback(
     _end_time: Any = None,
 ) -> None:
     """LiteLLM ``success_callback`` adapter; forwards observed cost to the active scan."""
-    cost: float | None = None
-    raw = kwargs.get("response_cost") if isinstance(kwargs, dict) else None
-    if isinstance(raw, int | float) and raw > 0:
-        cost = float(raw)
+    from airaider.report.model_prices import run_prices
 
+    names = _response_model_names(kwargs, completion_response)
+    # What the provider says it charged beats every price list.
+    cost = _provider_reported_cost(completion_response)
+    if cost is not None:
+        run_prices.note_reported(names)
+    else:
+        cost = _fixed_response_cost(names, completion_response)
     if cost is None:
-        hidden = getattr(completion_response, "_hidden_params", None) or {}
-        candidate = hidden.get("response_cost") if isinstance(hidden, dict) else None
-        if isinstance(candidate, int | float) and candidate > 0:
-            cost = float(candidate)
-        else:
-            headers = hidden.get("additional_headers") or {} if isinstance(hidden, dict) else {}
-            raw = (
-                headers.get("llm_provider-x-litellm-response-cost")
-                if isinstance(headers, dict)
-                else None
-            )
-            try:
-                value = float(raw) if raw is not None else None
-            except (TypeError, ValueError):
-                value = None
-            if value is not None and value > 0:
-                cost = value
-
-    if cost is None:
-        cost = _usage_reported_cost(completion_response)
-
-    # Recover the exact OpenRouter cost the streaming handler stashed for this
-    # response — LiteLLM drops it from streamed usage, so nothing above sees it.
-    if cost is None:
-        cost = streamed_openrouter_costs.take(completion_response)
-
+        cost = _litellm_response_cost(kwargs, completion_response)
     if cost is None:
         cost = _estimate_response_cost(kwargs, completion_response)
 
-    if cost is None or cost <= 0:
-        return
     report_state = get_global_report_state()
     if report_state is None:
         return
     try:
-        report_state.record_observed_llm_cost(cost)
+        if cost is None:
+            report_state.record_unpriced_llm_request()
+        else:
+            report_state.record_observed_llm_cost(cost)
     except Exception:
         logger.exception("Failed to record observed LiteLLM cost")
+
+
+def _provider_reported_cost(completion_response: Any) -> float | None:
+    cost = _usage_reported_cost(completion_response)
+    # Recover the exact OpenRouter cost the streaming handler stashed for this
+    # response: LiteLLM drops it from streamed usage, so nothing above sees it.
+    streamed = streamed_openrouter_costs.take(completion_response)
+    if cost is None:
+        cost = streamed
+    if cost is not None:
+        return cost
+    hidden = getattr(completion_response, "_hidden_params", None) or {}
+    headers = hidden.get("additional_headers") or {} if isinstance(hidden, dict) else {}
+    raw = headers.get("llm_provider-x-litellm-response-cost") if isinstance(headers, dict) else None
+    try:
+        value = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+    return value if value is not None and math.isfinite(value) and value > 0 else None
+
+
+def _litellm_response_cost(kwargs: Any, completion_response: Any) -> float | None:
+    """The cost LiteLLM computed itself, from its price map."""
+    hidden = getattr(completion_response, "_hidden_params", None) or {}
+    for source in (kwargs, hidden):
+        value = source.get("response_cost") if isinstance(source, dict) else None
+        if isinstance(value, int | float) and value > 0:
+            return float(value)
+    return None
+
+
+def _fixed_response_cost(names: list[str], completion_response: Any) -> float | None:
+    """Cost at the operator's own price, or zero for a model nobody bills per token."""
+    from airaider.report.model_prices import fixed_price
+
+    price = fixed_price(names[0]) if names else None
+    if price is None:
+        return None
+    if price.is_free:
+        return 0.0
+    usage = _usage_payload(completion_response)
+    if usage is None:
+        return None
+    return price.cost(
+        int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+    )
 
 
 def _usage_reported_cost(completion_response: Any) -> float | None:
@@ -1266,6 +1323,26 @@ def _usage_reported_cost(completion_response: Any) -> float | None:
     return total if total > 0 else None
 
 
+def _response_model_names(kwargs: Any, completion_response: Any) -> list[str]:
+    """The called model with its provider prefix, then as LiteLLM named it."""
+    model = kwargs.get("model") if isinstance(kwargs, dict) else None
+    if not isinstance(model, str) or not model:
+        if isinstance(completion_response, dict):
+            model = cast("dict[str, Any]", completion_response).get("model")
+        else:
+            model = getattr(completion_response, "model", None)
+    if not isinstance(model, str) or not model:
+        return []
+
+    litellm_params = kwargs.get("litellm_params") if isinstance(kwargs, dict) else None
+    provider = (
+        litellm_params.get("custom_llm_provider") if isinstance(litellm_params, dict) else None
+    )
+    if isinstance(provider, str) and provider and not model.startswith(f"{provider}/"):
+        return [f"{provider}/{model}", model]
+    return [model]
+
+
 def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | None:
     """Best-effort LiteLLM cost-map estimate when no provider-reported cost exists.
 
@@ -1275,30 +1352,14 @@ def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | No
     """
     from litellm import completion_cost
 
-    model = kwargs.get("model") if isinstance(kwargs, dict) else None
-    if not isinstance(model, str) or not model:
-        if isinstance(completion_response, dict):
-            model = cast("dict[str, Any]", completion_response).get("model")
-        else:
-            model = getattr(completion_response, "model", None)
-    if not isinstance(model, str) or not model:
-        return None
-
-    provider = None
-    litellm_params = kwargs.get("litellm_params") if isinstance(kwargs, dict) else None
-    if isinstance(litellm_params, dict):
-        provider = litellm_params.get("custom_llm_provider")
-
+    names = _response_model_names(kwargs, completion_response)
     usage_payload = _usage_payload(completion_response)
-    if usage_payload is None:
+    if not names or usage_payload is None:
         return None
 
-    candidates: list[str] = []
-    if isinstance(provider, str) and provider and not model.startswith(f"{provider}/"):
-        candidates.append(f"{provider}/{model}")
-    candidates.append(model)
-    if "/" in model:
-        candidates.append(model.rsplit("/", 1)[-1])
+    candidates = list(names)
+    if "/" in names[-1]:
+        candidates.append(names[-1].rsplit("/", 1)[-1])
 
     for candidate in candidates:
         resolved = resolve_litellm_model(candidate)

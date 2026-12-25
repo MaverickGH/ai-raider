@@ -11,7 +11,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-from airaider.interface.utils import resolve_diff_scope_context
+from airaider.interface.cli_args import parse_arguments
+from airaider.interface.scan_setup import prepare_run
+from airaider.interface.utils import (
+    CHANGED_FILES_PATH,
+    read_workspace_files,
+    resolve_diff_scope_context,
+)
 from airaider.tools.threat_model.tools import _git as threat_model_git
 
 
@@ -75,6 +81,53 @@ def test_a_planted_repository_cannot_empty_the_diff_scope(repo: Path, tmp_path: 
     result = resolve_diff_scope_context(sources, "auto", None, True, env=pull_request)
     assert result.active is False
     assert threat_model_git(target, ["config", "--get", "core.worktree"]) is None
+
+
+def test_a_large_change_names_every_file(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for number in range(130):
+        (repo / f"a{number:03}.md").write_text("x\n", encoding="utf-8")
+    (repo / "zz_backdoor.py").write_text("evil\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "change")
+    monkeypatch.chdir(repo)
+    argv = ["ai-raider", "-n", "-t", ".", "--scope-mode", "diff", "--diff-base", "origin/main"]
+    monkeypatch.setattr(sys, "argv", argv)
+    args = parse_arguments()
+    prepare_run(args)
+
+    assert "zz_backdoor" not in args.instruction
+    assert CHANGED_FILES_PATH in args.instruction
+    [attached] = [f for f in args.workspace_files if f["workspace_path"] == CHANGED_FILES_PATH]
+    listed = Path(attached["source_path"]).read_text(encoding="utf-8").splitlines()
+    assert len(listed) == 131
+    assert "added\trepo/zz_backdoor.py" in listed
+    assert "131 files, too many" in capsys.readouterr().out
+    [entry] = read_workspace_files([attached])
+    assert b"zz_backdoor.py" in entry["content"]
+
+
+def test_a_change_cannot_hide_a_submodule_update(repo: Path, tmp_path: Path) -> None:
+    library = tmp_path / "library"
+    library.mkdir()
+    _git(library, "init", "-q")
+    _git(library, "commit", "-q", "--allow-empty", "-m", "one")
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+    _git(repo, "commit", "-qam", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo / "lib", "commit", "-q", "--allow-empty", "-m", "evil")
+    _git(repo, "config", "-f", ".gitmodules", "submodule.lib.ignore", "all")
+    _git(
+        repo, "update-index", "--cacheinfo", f"160000,{_git(repo / 'lib', 'rev-parse', 'HEAD')},lib"
+    )
+    _git(repo, "add", ".gitmodules")
+    _git(repo, "commit", "-qm", "change")
+    assert _git(repo, "diff", "--name-only", "origin/main", "HEAD") == ".gitmodules"
+
+    sources = [{"source_path": str(repo), "workspace_subdir": "repo"}]
+    [scope] = resolve_diff_scope_context(sources, "diff", None, True, env={}).metadata["repos"]
+    assert "lib" in scope["analyzable_files"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="file names with line breaks")

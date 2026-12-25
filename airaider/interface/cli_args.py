@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import NoReturn, cast
 
-from airaider.config import apply_config_override
+from airaider.config import apply_config_override, load_settings
 from airaider.config.settings import DEFAULT_MAX_TURNS
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.interface.change_trust import (
@@ -372,6 +372,28 @@ Examples:
     )
 
     parser.add_argument(
+        "--model-price",
+        dest="model_price",
+        metavar="MODEL=IN,OUT",
+        action="append",
+        help=(
+            "Price of a model in USD per million input and output tokens, for example "
+            "'openrouter/z-ai/glm-5.3=1.4,4.4' (repeatable). Used by --max-budget unless the "
+            "provider reports the real cost of a call."
+        ),
+    )
+
+    parser.add_argument(
+        "--allow-unpriced",
+        dest="allow_unpriced",
+        action="store_true",
+        help=(
+            "Run with --max-budget even when the cost of a model is unknown. Calls without a "
+            "cost do not count toward the limit, so the real spend is not capped."
+        ),
+    )
+
+    parser.add_argument(
         "--max-turns",
         dest="max_turns",
         metavar="N",
@@ -447,6 +469,14 @@ Examples:
     if args.fail_on and not args.non_interactive:
         parser.error("--fail-on only applies to headless runs; add -n/--non-interactive.")
 
+    from airaider.report.model_prices import parse_model_prices, run_prices
+
+    try:
+        run_prices.operator = parse_model_prices(";".join(args.model_price or []))
+        parse_model_prices(load_settings().llm.model_prices or "")
+    except ValueError as error:
+        parser.error(f"model price: {error}")
+
     if args.budget_policy == "pause" and args.max_budget_usd is None:
         parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")
 
@@ -489,8 +519,8 @@ Examples:
             parser.error(
                 f"--resume {args.resume}: missing {agents_path}. The run was "
                 f"persisted but never reached its first agent snapshot — "
-                f"there's nothing to resume from. Pick a fresh --run-name "
-                f"or remove --resume to start over with the same targets."
+                f"there's nothing to resume from. Start a new scan without "
+                f"--resume and give the targets again."
             )
     else:
         if not args.target and not args.target_list:
@@ -584,8 +614,8 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         if not Path(cloned).expanduser().exists():
             parser.error(
                 f"--resume {args.resume}: cloned repo at {cloned} is missing. "
-                f"It was deleted between runs. Pick a fresh --run-name to "
-                f"re-clone, or restore the directory before resuming."
+                f"It was deleted between runs. Restore the directory, or start a "
+                f"new scan without --resume to clone it again."
             )
 
     if args.instruction is None:

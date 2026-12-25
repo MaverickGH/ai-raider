@@ -12,12 +12,12 @@ not record in the sign-off.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
 from airaider.report.authentication import (
     gap_lines,
     identity_failed,
@@ -30,6 +30,13 @@ from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matr
 from airaider.report.engagement import EngagementView, read_engagement
 from airaider.report.i18n import LABELS, t
 from airaider.report.lifecycle import without_withdrawn
+from airaider.report.severity import (
+    SEVERITIES,
+    count_severities,
+    serious_withdrawals,
+    severity_of,
+    severity_rank,
+)
 from airaider.report.signoff import (
     NOT_REVIEWED,
     REVIEW_STATES,
@@ -39,16 +46,16 @@ from airaider.report.signoff import (
     signoff_view,
 )
 from airaider.report.standards import WSTG, catalog, editions, map_finding
+from airaider.report.unfinished import unfinished_line
+from airaider.report.url_masking import mask_data, mask_urls
 
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-SEVERITIES = ("critical", "high", "medium", "low", "info")
 _KEY_FINDINGS = 10
 _CELL = 300
-_CREDENTIALS_RE = re.compile(r"(://)[^/@\s]+@")
 
 
 @dataclass(frozen=True)
@@ -75,6 +82,12 @@ class AuditContext:
     signoff_state: str = UNSIGNED
     signoff: dict[str, Any] | None = None
     branding: Branding = field(default_factory=Branding)
+
+    def __post_init__(self) -> None:
+        """Every report is made from this object, so credentials in URLs end here."""
+        self.record = mask_data(self.record)
+        self.findings = mask_data(self.findings)
+        self.coverage = mask_data(self.coverage)
 
     @cached_property
     def matrix(self) -> CoverageMatrix:
@@ -120,7 +133,7 @@ def load_context(
 
 def read_coverage(run_dir: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads((run_dir / "coverage.json").read_text(encoding="utf-8"))
+        data = json.loads(read_text(run_dir / "coverage.json"))
     except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -157,11 +170,6 @@ def _filled(rows: list[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
     return tuple(row for row in rows if row[1])
 
 
-def severity_of(finding: dict[str, Any]) -> str:
-    severity = str(finding.get("severity") or "").strip().lower()
-    return severity if severity in SEVERITIES else "info"
-
-
 def _suppressed(finding: dict[str, Any]) -> bool:
     triage = finding.get("triage")
     return isinstance(triage, dict) and triage.get("active") is False
@@ -180,7 +188,7 @@ def target_names(record: dict[str, Any]) -> list[str]:
         if isinstance(target, dict):
             value = target.get("original") or target.get("target") or target.get("value")
         if name := str(value or "").strip():
-            names.append(_CREDENTIALS_RE.sub(r"\1", name))
+            names.append(mask_urls(name))
     return names
 
 
@@ -254,7 +262,7 @@ def authentication_blocks(context: AuditContext) -> list[Block]:
 def management_blocks(context: AuditContext) -> list[Block]:
     """Facts for a reader who will not open the technical part."""
     active = [finding for finding in context.findings if not _suppressed(finding)]
-    counts = {name: sum(severity_of(f) == name for f in active) for name in SEVERITIES}
+    counts = count_severities(active)
     matrix = context.matrix
     coverage = ", ".join(f"{t(f'cov_{s}').lower()}: {matrix.count(s)}" for s in STATUSES)
     fields = (
@@ -264,7 +272,9 @@ def management_blocks(context: AuditContext) -> list[Block]:
         (t("mgmt_coverage"), t("mgmt_coverage_fmt").format(n=len(matrix.rows), summary=coverage)),
     )
     blocks = [*authentication_blocks(context), Block("fields", rows=fields)]
-    ordered = sorted(active, key=lambda f: SEVERITIES.index(severity_of(f)))[:_KEY_FINDINGS]
+    if line := unfinished_line(context.record):
+        blocks.insert(0, Block("warning", line))
+    ordered = sorted(active, key=severity_rank)[:_KEY_FINDINGS]
     if ordered:
         rows = tuple(
             (
@@ -279,6 +289,23 @@ def management_blocks(context: AuditContext) -> list[Block]:
         blocks += [
             Block("heading", t("mgmt_key_findings")),
             Block("table", head=head, rows=rows, widths=(14, 17, 47, 22)),
+        ]
+    if withdrawn := serious_withdrawals(context.record):
+        columns = ("ID", t("severity"), t("finding"), t("withdrawn_by"), t("withdrawn_reason"))
+        gone = tuple(
+            (
+                _clip(entry.get("id")),
+                t(f"sev_{severity_of({'severity': entry['peak_severity']})}"),
+                _clip(entry.get("title") or t("untitled_finding")),
+                _clip(entry.get("agent_name") or entry.get("agent_id") or t("agent")),
+                _clip(entry.get("reason")),
+            )
+            for entry in withdrawn
+        )
+        blocks += [
+            Block("heading", t("withdrawn_serious")),
+            Block("text", t("withdrawn_note")),
+            Block("table", head=columns, rows=gone, widths=(13, 13, 27, 15, 32)),
         ]
         if len(active) > len(ordered):
             blocks.append(Block("note", t("mgmt_more_fmt").format(n=len(active) - len(ordered))))

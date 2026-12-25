@@ -28,10 +28,16 @@ from airaider.interface.triage_guard import (
     git_output,
     git_root,
     is_pull_request,
+    is_unmerged_build,
     read_blob,
     tests_a_diff,
+    within,
 )
-from airaider.interface.utils import _should_activate_auto_scope, collect_local_sources
+from airaider.interface.utils import (
+    _should_activate_auto_scope,
+    collect_local_sources,
+    workspace_file_source,
+)
 from airaider.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
 from airaider.tools.mcp.launch import IsolatedLaunch, McpLaunchError, set_isolated_launch
 from airaider.tools.mcp.loader import config_path as mcp_config_path
@@ -60,6 +66,8 @@ def is_change_scan(args: argparse.Namespace, env: dict[str, str] | None = None) 
         return True
     if not getattr(args, "non_interactive", False):
         return False
+    if is_unmerged_build(env):
+        return True
     scope_mode = getattr(args, "scope_mode", None)
     if scope_mode == "diff" or tests_a_diff(args):
         return True
@@ -78,6 +86,7 @@ def apply_change_trust(args: argparse.Namespace, env: dict[str, str] | None = No
     roots = _roots(args)
     messages: list[str] = getattr(args, "change_trust_notes", None) or []
     args.change_trust_notes = []
+    _refuse_escaping_inputs(args)
     messages += _check_host_config(args, roots)
     messages += check_auth_profile(args, roots)
     messages += _isolate_mcp_servers(args, roots)
@@ -130,14 +139,14 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(path.expanduser()))  # noqa: PTH100 - links are followed below
 
 
-def _inside(roots: list[Path], path: Path) -> bool:
+def inside(roots: list[Path], path: Path) -> bool:
     """Whether *path*, or any symlink on the way to its file, lies inside the change."""
     path = path.expanduser()
     real = path.resolve()
     current = _absolute(path)
     for _ in range(_MAX_LINKS):
         for place in (current, *current.parents):
-            if any(place.resolve().is_relative_to(root) for root in roots):
+            if any(within(place.resolve(), root) for root in roots):
                 return True
         link = next((p for p in (*reversed(current.parents), current) if p.is_symlink()), None)
         if link is None:
@@ -145,7 +154,71 @@ def _inside(roots: list[Path], path: Path) -> bool:
         current = _absolute(link.parent / link.readlink() / current.relative_to(link))
     else:
         return True
-    return any(real.is_relative_to(root) for root in roots)
+    return any(within(real, root) for root in roots)
+
+
+def _escapes(path: Path) -> Path | None:
+    """Where *path* really is, if the change sends it out of its own checkout.
+
+    Every hop of a symlink chain is checked: a link that lies in a checkout was written by
+    the author of the change, and must not point to anything else on this machine.
+    """
+    real = path.expanduser().resolve()
+    current = _absolute(path)
+    for _ in range(_MAX_LINKS):
+        checkout = _checkout_of(current)
+        if checkout is not None and not within(real, checkout):
+            return real
+        link = next((p for p in (*reversed(current.parents), current) if p.is_symlink()), None)
+        if link is None:
+            return None
+        current = _absolute(link.parent / link.readlink() / current.relative_to(link))
+    return real
+
+
+def _checkout_of(path: Path) -> Path | None:
+    """The checkout *path* is written in, without following links below its root."""
+    root = next((parent for parent in path.parents if (parent / ".git").exists()), None)
+    if root is None and not (path / ".git").exists() and git_root(Path.cwd()) is None:
+        # Without git metadata the working directory is the best guess at the checkout.
+        root = Path.cwd() if path.is_relative_to(Path.cwd()) else None
+    return root.resolve() if root is not None else None
+
+
+def refuse_escaping_targets(
+    args: argparse.Namespace, targets: list[str], env: dict[str, str] | None = None
+) -> None:
+    """Refuse targets that the change turned into links to other places on this machine."""
+    env = dict(os.environ if env is None else env)
+    if is_change_scan(args, env):
+        _refuse_escaping([("target", Path(target.strip())) for target in targets if target.strip()])
+
+
+def _refuse_escaping_inputs(args: argparse.Namespace) -> None:
+    named = [("target", Path(str(source["source_path"]))) for source in _sources(args)]
+    for target in getattr(args, "targets_info", None) or []:
+        details = target.get("details") if isinstance(target, dict) else None
+        if isinstance(details, dict) and details.get("target_spec"):
+            named.append(("API specification", Path(str(details["target_spec"]))))
+    files = [workspace_file_source(spec) for spec in getattr(args, "workspace_file", None) or []]
+    # On a resume these were resolved by the first run; a link may stand there by now.
+    files += [Path(item["source_path"]) for item in getattr(args, "workspace_files", None) or []]
+    _refuse_escaping([*named, *(("workspace file", path) for path in files)])
+
+
+def _refuse_escaping(named: list[tuple[str, Path]]) -> None:
+    for what, path in named:
+        try:
+            present = path.expanduser().exists() or path.is_symlink()
+            real = _escapes(path) if present else None
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ChangeTrustError(f"the {what} {path} could not be checked: {exc}") from exc
+        if real is not None:
+            raise ChangeTrustError(
+                f"the {what} {path} leads out of the change under test, to {real}. Its author can "
+                "edit that link, and it would hand files of this machine to the agents. Name the "
+                "real path if you want it."
+            )
 
 
 # --- files that act on the host -----------------------------------------------------
@@ -163,7 +236,7 @@ def _check_host_config(args: argparse.Namespace, roots: list[Path]) -> list[str]
                 "it chooses the sandbox image and where the model key is sent",
             ),
         )
-        if (path.exists() or path.is_symlink()) and _inside(roots, path)
+        if (path.exists() or path.is_symlink()) and inside(roots, path)
     ]
     if found and not getattr(args, "trust_config_from_change", False):
         raise ChangeTrustError(
@@ -190,20 +263,20 @@ def check_auth_profile(
         roots = _roots(args)
     profile = Path(named)
     trusted = bool(getattr(args, "trust_config_from_change", False))
-    inside = "lies inside the change under test. Its author can edit it, and"
+    where = "lies inside the change under test. Its author can edit it, and"
     found: list[str] = []
-    if _inside(roots, profile):
-        found.append(f"the auth profile {profile} {inside} it can start programs on this machine")
+    if inside(roots, profile):
+        found.append(f"the auth profile {profile} {where} it can start programs on this machine")
     if trusted or not found:
         try:
             uses = host_uses(profile)
         except ProfileError as exc:
             raise ChangeTrustError(f"the auth profile could not be checked: {exc}") from exc
         found += [
-            f"the secret file of identity {name}, {path} {inside} it chooses the account the "
+            f"the secret file of identity {name}, {path} {where} it chooses the account the "
             "scan logs in with"
             for name, path in uses.secret_files
-            if _inside(roots, path)
+            if inside(roots, path)
         ]
         # What a command reads cannot be seen from outside: it can reach the change through
         # a variable, its own arguments or another script, so its location proves nothing.
@@ -228,9 +301,9 @@ def _isolate_mcp_servers(args: argparse.Namespace, roots: list[Path]) -> list[st
     if not servers:
         return []
     isolation = IsolatedLaunch(
-        directory=_private_directory(roots),
+        directory=private_directory(roots, "mcp-"),
         origin=Path.cwd(),
-        untrusted=lambda path: _inside(roots, path),
+        untrusted=lambda path: inside(roots, path),
         trust_change=bool(getattr(args, "trust_config_from_change", False)),
     )
     notes = [
@@ -245,20 +318,20 @@ def _isolate_mcp_servers(args: argparse.Namespace, roots: list[Path]) -> list[st
     return notes
 
 
-def _private_directory(roots: list[Path]) -> Path:
+def private_directory(roots: list[Path], prefix: str) -> Path:
     # Launchers also look into the parents, so a shared place like /tmp comes second.
     for parent in (Path.home() / ".ai-raider", Path(tempfile.gettempdir())):
-        if _inside(roots, parent):
+        if inside(roots, parent):
             continue
         try:
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            directory = Path(tempfile.mkdtemp(prefix="mcp-", dir=parent)).resolve()
+            directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent)).resolve()
         except OSError:
             continue
         atexit.register(shutil.rmtree, directory, ignore_errors=True)
         return directory
     raise ChangeTrustError(
-        "there is no private directory outside the change to start MCP servers in; set TMPDIR"
+        "there is no private directory outside the target for files of this scan; set TMPDIR"
     )
 
 
@@ -296,7 +369,7 @@ def _unreadable(what: str, path: Path, problem: object) -> ChangeTrustError:
 
 def _pin_instruction(args: argparse.Namespace, roots: list[Path], env: dict[str, str]) -> list[str]:
     named = getattr(args, "instruction_file", None)
-    if not named or not _inside(roots, path := Path(named)):
+    if not named or not inside(roots, path := Path(named)):
         return []
     try:
         repo, name, commit, source = _base(args, path, roots, env)
@@ -315,7 +388,7 @@ def _pin_skills(args: argparse.Namespace, roots: list[Path], env: dict[str, str]
     messages: list[str] = []
     directories: list[str] = []
     for path in env_skill_dirs():
-        if not _inside(roots, path):
+        if not inside(roots, path):
             directories.append(str(path))
             continue
         try:
@@ -365,7 +438,7 @@ def pin_target_lists(args: argparse.Namespace, env: dict[str, str] | None = None
     pinned = []
     for named in lists:
         path = Path(named)
-        if not named.strip() or not _inside(roots, path):
+        if not named.strip() or not inside(roots, path):
             pinned.append(named)
             continue
         try:
@@ -398,7 +471,7 @@ def restrict_api_specs(args: argparse.Namespace, env: dict[str, str] | None = No
         if not spec["details"].get("from_change")
         and spec["details"].get("source") != "postman_api"
         and any(
-            _inside(roots, Path(str(path)))
+            inside(roots, Path(str(path)))
             for path in (spec.get("original"), spec["details"].get("target_spec"))
             if path
         )
@@ -526,7 +599,9 @@ def _check_committed_runs(args: argparse.Namespace, env: dict[str, str]) -> list
     runs = runs_base_dir().resolve()
     repo = git_root(Path.cwd())
     sources = [Path(str(s["source_path"])).expanduser().resolve() for s in _sources(args)]
-    if repo is None or not any(runs.is_relative_to(source) for source in sources):
+    resume = getattr(args, "resume", None)
+    scanned = any(within(runs, source) for source in sources)
+    if repo is None or not (scanned or resume):
         return []
     name = runs.relative_to(repo).as_posix()
     try:
@@ -536,16 +611,28 @@ def _check_committed_runs(args: argparse.Namespace, env: dict[str, str]) -> list
             repo, getattr(args, "diff_base", None), env, pull_request=is_pull_request(env)
         )
         changed = git_output(
-            repo, "diff-tree", "-r", "--name-only", "-z", commit, "HEAD", "--", name
+            *(repo, "diff-tree", "-r", "--name-only", "-z", "--ignore-submodules=none"),
+            *(commit, "HEAD", "--", name),
         )
     except BaseRevisionError as exc:
         raise ChangeTrustError(f"files committed under {name} could not be checked: {exc}") from exc
-    if changed:
+    resumed = f"{name}/{resume}"
+    if resume and any(
+        path == name or f"{path}/".startswith(f"{resumed}/")
+        for path in changed.decode("utf-8", "replace").split("\0")
+    ):
+        raise ChangeTrustError(
+            f"the run {resume} was committed by the change under test, so its author chose the "
+            "targets, instructions and state it would continue with. Start a new scan."
+        )
+    if changed and scanned:
         raise ChangeTrustError(
             f"the change adds or edits files under {name}. AI-Raider writes its reports there "
             "and does not show that directory to the agents, so those files would not be tested. "
             "Remove them from the change."
         )
+    if not scanned:
+        return []
     return [f"WARNING: files committed under {RUNS_DIR_NAME} are not part of the scan."]
 
 
@@ -554,7 +641,10 @@ __all__ = [
     "ChangeTrustError",
     "apply_change_trust",
     "check_auth_profile",
+    "inside",
     "is_change_scan",
     "pin_target_lists",
+    "private_directory",
+    "refuse_escaping_targets",
     "restrict_api_specs",
 ]

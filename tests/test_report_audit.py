@@ -2,26 +2,33 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
 import string
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from PIL import Image
 from pypdf import PdfReader
 
+from airaider.core import run_files
 from airaider.interface import report_cli
 from airaider.interface.completions import completion_candidates
 from airaider.interface.findings_cli import run_findings
 from airaider.interface.report_cli import run_report
 from airaider.interface.viewer import report_pdf
+from airaider.report import signoff
 from airaider.report.audit import AuditContext, engagement_blocks, review_notice, target_names
 from airaider.report.branding import BrandingError, inspect_logo, load_branding
 from airaider.report.engagement import read_engagement
+from airaider.report.html import write_html_report_from_dir
 from airaider.report.i18n import LABELS, set_report_lang
 from airaider.report.markdown import write_markdown_report_from_dir
+from airaider.report.retest import RetestSession, write_retest
 from airaider.report.signoff import SIGNOFF_FILENAME, load_signoff
 from airaider.report.state import ReportState
 from tests.lifecycle_helpers import code, make_run, route
@@ -29,7 +36,6 @@ from tests.lifecycle_helpers import code, make_run, route
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 
 UNREVIEWED = {"en": "Not reviewed by a human tester", "ru": "Не проверено тестировщиком-человеком"}
@@ -176,7 +182,7 @@ def test_limitations_name_what_was_not_done() -> None:
 
 def test_targets_do_not_show_credentials() -> None:
     record = {"targets_info": [{"original": "https://bob:pw@app.example.test/x"}, None, 3]}
-    assert target_names(record) == ["https://app.example.test/x", "3"]
+    assert target_names(record) == ["https://[REDACTED]@app.example.test/x", "3"]
 
 
 @pytest.mark.parametrize("lang", ["en", "ru"])
@@ -197,7 +203,8 @@ def test_a_paused_run_is_shown_as_incomplete(tmp_path: Path, lang: str) -> None:
 
 def test_withdrawn_reports_are_counted_nowhere(tmp_path: Path) -> None:
     state = ReportState("app")
-    state.vulnerability_reports = [route(title="Real one"), code(title="Disproved one")]
+    low = code(title="Disproved one", severity="low")
+    state.vulnerability_reports = [route(title="Real one"), low]
     state.save_run_data()
     assert state.delete_vulnerability_report("vuln-0002", delete_reason="escaped")
     state.update_scan_final_fields("Summary.", "Method.", "Analysis.", "Advice.")
@@ -361,6 +368,88 @@ def test_a_resumed_run_is_not_shown_as_signed(tmp_path: Path) -> None:
         assert "Dana Lee" not in text
         assert text.count("Advice.") == 1
     assert run_report(["verify", "app"]) == 2
+
+
+def _retested(tmp_path: Path) -> Path:
+    run_dir = _run(tmp_path)
+    session = RetestSession(original_run={"run_name": "old"}, findings=[route()], run_name="app")
+    session.record(
+        "vuln-0001", verdict="still_vulnerable", evidence="still works", target_reached=True
+    )
+    session.write_findings(run_dir)
+    write_retest(run_dir, session.document(completed=True))
+    return run_dir
+
+
+def test_editing_the_retested_findings_ends_the_sign_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = _retested(tmp_path)
+    assert _sign() == 0
+    path = run_dir / "retest_findings.json"
+    path.write_text(path.read_text("utf-8").replace("SQL injection", "Harmless banner"), "utf-8")
+
+    assert run_report(["verify", "app"]) == 2
+    assert "retest_findings.json: changed" in capsys.readouterr().out
+    assert "Reviewed by" not in _pdf_text(run_dir)
+
+
+_opened: list[str] | None = None
+
+
+def _watch_open(event: str, args: tuple[Any, ...]) -> None:
+    if _opened is not None and event == "open" and isinstance(args[0], str | Path):
+        _opened.append(str(args[0]))
+
+
+def test_the_sign_off_covers_every_file_the_reports_are_made_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    global _opened  # noqa: PLW0603
+    run_dir = _retested(tmp_path)
+    (run_dir / "coverage.json").write_text('{"entries": []}', encoding="utf-8")
+    logo = str(_png(tmp_path / "logo.png"))
+    assert run_report(["render", "app", "--client-name", "C", "--client-logo", logo]) == 0
+    # The helper opens names relative to a directory handle, so the hook cannot see where.
+    open_regular = run_files._open_regular
+
+    def watched(path: Path, *args: Any) -> int:
+        if _opened is not None:
+            _opened.append(str(path))
+        return open_regular(path, *args)
+
+    monkeypatch.setattr(run_files, "_open_regular", watched)
+    sys.addaudithook(_watch_open)
+    _opened = []
+    try:
+        assert run_report(["render", "app", "--pdf", str(tmp_path / "out.pdf")]) == 0
+        write_html_report_from_dir(run_dir)
+        write_markdown_report_from_dir(run_dir)
+    finally:
+        opened, _opened = _opened, None
+    inside = {
+        Path(name).resolve().relative_to(run_dir.resolve()).as_posix()
+        for name in opened
+        if Path(name).is_file() and Path(name).resolve().is_relative_to(run_dir.resolve())
+    }
+    assert "retest_findings.json" in inside
+    assert inside <= {*signoff._evidence_names(run_dir), *signoff._REPORTS, SIGNOFF_FILENAME}
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"schema_version": 1}', "\x00"])
+def test_a_damaged_sign_off_can_be_replaced(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    run_dir = _run(tmp_path)
+    (run_dir / SIGNOFF_FILENAME).write_text(text, encoding="utf-8")
+    assert _sign() == 1
+    assert _sign("--replace") == 0
+    assert "cannot be read and is replaced" in capsys.readouterr().out
+    document = load_signoff(run_dir)
+    assert document is not None
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    assert document["replaces"] == {"unreadable_file_sha256": digest}
+    assert run_report(["verify", "app"]) == 0
 
 
 def test_signing_again_needs_replace_and_keeps_a_trace(tmp_path: Path) -> None:

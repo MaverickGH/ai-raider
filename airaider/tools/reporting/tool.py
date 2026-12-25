@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from agents import RunContextWrapper, function_tool
 
 from airaider.authn.redaction import redact
+from airaider.report.severity import is_serious, peak_severity
 from airaider.tools.nullish import clean_optional
 from airaider.tools.proxy.tools import existing_request_ids
 
@@ -703,11 +704,14 @@ def _do_delete(
     delete_reason: str,
     agent_id: str | None = None,
     agent_name: str | None = None,
+    is_root: bool = False,
 ) -> dict[str, Any]:
     """Withdraw a report an agent filed and has since disproved.
 
     Deletion is for a finding that is not a vulnerability at all. A finding
-    that is real but weaker than filed is revised, not deleted.
+    that is real but weaker than filed is revised, not deleted. A report that
+    was high or critical at any time is withdrawn only by the agent that filed
+    it or by the root agent: text from a target can steer a single agent.
     """
     report_id = (report_id or "").strip()
     delete_reason = (delete_reason or "").strip()
@@ -729,6 +733,20 @@ def _do_delete(
             "success": False,
             "error": "Report state unavailable - no reports have been filed yet",
         }
+
+    report = next((r for r in report_state.vulnerability_reports if r.get("id") == report_id), None)
+    if report is not None and not is_root and is_serious(peak_severity(report)):
+        filed_by = report.get("agent_id")
+        if not filed_by or filed_by != agent_id:
+            return {
+                "success": False,
+                "error": (
+                    f"Report '{report_id}' was filed as high or critical, so only the agent that "
+                    "filed it or the root agent can withdraw it. Send your evidence to the root "
+                    "agent. The report is still on file."
+                ),
+                "report_id": report_id,
+            }
 
     try:
         deleted = report_state.delete_vulnerability_report(
@@ -983,6 +1001,11 @@ async def _do_create(
             "severity": severity,
             "cvss_score": cvss_score,
         }
+
+
+def _is_root(ctx: RunContextWrapper) -> bool:
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    return bool(inner.get("agent_id")) and "parent_id" in inner and inner["parent_id"] is None
 
 
 def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
@@ -1671,7 +1694,10 @@ async def delete_vulnerability_report(
     impact and the counterevidence come down together. Do NOT rewrite a
     report into a "retracted" or "false positive" note either: delete it.
 
-    Only withdraw a report you have re-tested yourself, whoever filed it.
+    Only withdraw a report you have re-tested yourself. A report that was high
+    or critical at any time can be withdrawn only by the agent that filed it or
+    by the root agent; otherwise send your evidence to the root agent. These
+    withdrawals are listed in the final report.
     Call ``get_report`` first to read what it claims, then state in
     ``delete_reason`` exactly what disproved it, so the scan history shows
     who withdrew the finding and why. A withdrawn report cannot be restored; if new
@@ -1689,6 +1715,7 @@ async def delete_vulnerability_report(
         delete_reason=delete_reason,
         agent_id=agent_id,
         agent_name=agent_name,
+        is_root=_is_root(ctx),
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 

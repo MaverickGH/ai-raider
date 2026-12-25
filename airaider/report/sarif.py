@@ -51,10 +51,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
+
+from airaider.report.severity import severity_of
+from airaider.report.url_masking import mask_data
+from airaider.report.writer import atomic_write_text
 
 
 logger = logging.getLogger(__name__)
@@ -84,7 +87,8 @@ _SEVERITY_TO_LEVEL = {
     "medium": "warning",
     "low": "note",
     "info": "note",
-    "informational": "note",
+    # Not on the scale. It fails the build, so it must not look harmless here.
+    "unknown": "warning",
 }
 
 # GitHub code-scanning reads ``rule.properties['security-severity']`` (a
@@ -96,7 +100,7 @@ _SEVERITY_TO_SCORE = {
     "medium": "5.5",
     "low": "3.0",
     "info": "1.0",
-    "informational": "1.0",
+    "unknown": "5.5",
 }
 
 
@@ -227,6 +231,8 @@ def build_sarif_report(
     partialFingerprints + class hash so cross-run dismissal stickiness
     works for them.
     """
+    vulnerability_reports = mask_data(vulnerability_reports)
+    repository_context, coverage = mask_data(repository_context), mask_data(coverage)
     rules_by_id: dict[str, dict[str, Any]] = {}
     rule_index_by_id: dict[str, int] = {}
     results: list[dict[str, Any]] = []
@@ -313,25 +319,17 @@ def write_sarif_report(
 ) -> None:
     """Write a SARIF report to disk, creating parent directories first.
 
-    Writes to a sibling temp file and atomically replaces the target, so a
+    The target is replaced atomically, so a
     crash or serialization error mid-write can never leave a truncated
     ``findings.sarif`` for CI to upload in place of the last complete snapshot.
     """
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     sarif = build_sarif_report(
         vulnerability_reports,
         tool_version=tool_version,
         repository_context=repository_context,
         coverage=coverage,
     )
-    tmp_path = output_path.with_name(f"{output_path.name}.{os.getpid()}.tmp")
-    try:
-        with tmp_path.open("w", encoding="utf-8") as sarif_file:
-            json.dump(sarif, sarif_file, ensure_ascii=False, indent=2)
-            sarif_file.write("\n")
-        tmp_path.replace(output_path)  # atomic on the same filesystem
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    atomic_write_text(output_path, json.dumps(sarif, ensure_ascii=False, indent=2) + "\n")
 
 
 def write_sarif(
@@ -1159,8 +1157,7 @@ def _help_uri_for(rule_id: str) -> str | None:
 
 def _sarif_level(severity: Any) -> str:
     """Map AiRaider severity labels to SARIF result levels."""
-    normalised = (_string_value(severity) or "").lower()
-    return _SEVERITY_TO_LEVEL.get(normalised, "note")
+    return _SEVERITY_TO_LEVEL[severity_of({"severity": severity})]
 
 
 def _security_severity(report: dict[str, Any]) -> str:
@@ -1174,8 +1171,7 @@ def _security_severity(report: dict[str, Any]) -> str:
             return f"{float(cvss):.1f}"
         except (TypeError, ValueError):
             pass
-    normalised = (_string_value(report.get("severity")) or "info").lower()
-    return _SEVERITY_TO_SCORE.get(normalised, "1.0")
+    return _SEVERITY_TO_SCORE[severity_of(report)]
 
 
 def _help_text(report: dict[str, Any], fallback: str) -> str:
