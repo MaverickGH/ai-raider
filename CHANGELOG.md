@@ -41,7 +41,7 @@ All notable changes to this project are documented here. The format follows
   asking Docker Hub for it. `containers/build-images.sh` builds every image of the project.
 - Images carry a hash of their build files. The CLI and `build-images.sh --if-missing` warn, with
   the exact rebuild command, when the local image is older than the checkout. Images built before
-  this change have no hash and count as old.
+  this change have no hash and count as old. `scripts/install.sh` sets the same hash.
 - Optional sandbox image with tools for internal networks, Active Directory and cloud accounts,
   and Opengrep: `./containers/build-sandbox.sh --tools`. Versions are pinned and checksums
   verified. Skills check that a tool exists, and a check whose tool is missing is recorded as

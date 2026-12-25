@@ -188,10 +188,38 @@ download_and_install() {
     echo -e "${GREEN}✓ AiRaider installed to $INSTALL_DIR${NC}"
 }
 
+# Hash of this release's build files, for the label that containers/build-sandbox.sh sets.
+# A checkout compares it later. Prints nothing if it cannot be computed; the image then
+# has no label and counts as old in a checkout.
+sandbox_input_hash() {
+    local tmp_dir file hash=""
+    tmp_dir=$(mktemp -d)
+    mkdir "$tmp_dir/containers"
+    for file in input-hash.sh Dockerfile.airaider; do
+        if ! curl -s -f --max-time 30 -L -o "$tmp_dir/containers/$file" \
+            "https://raw.githubusercontent.com/$REPO/v${specific_version}/containers/$file"; then
+            rm -rf "$tmp_dir"
+            return 0
+        fi
+    done
+    hash=$(bash "$tmp_dir/containers/input-hash.sh" sandbox 2>/dev/null) || hash=""
+    rm -rf "$tmp_dir"
+    if [[ "$hash" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "$hash"
+    fi
+}
+
 check_docker() {
     # Docker reads the build files of this release straight from GitHub.
-    local build=(docker build -f Dockerfile.airaider -t "$DEFAULT_IMAGE"
-        "https://github.com/$REPO.git#v${specific_version}:containers")
+    local build=(docker build -f Dockerfile.airaider)
+    if [ "$SANDBOX_IMAGE" = "$DEFAULT_IMAGE" ] && ! docker image inspect "$DEFAULT_IMAGE" >/dev/null 2>&1; then
+        local input_hash
+        input_hash=$(sandbox_input_hash)
+        if [ -n "$input_hash" ]; then
+            build+=(--label "ai-raider.build.sandbox=$input_hash")
+        fi
+    fi
+    build+=(-t "$DEFAULT_IMAGE" "https://github.com/$REPO.git#v${specific_version}:containers")
     local get_image="${build[*]}"
     if [ "$SANDBOX_IMAGE" != "$DEFAULT_IMAGE" ]; then
         get_image="docker pull $SANDBOX_IMAGE"

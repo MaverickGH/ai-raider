@@ -233,6 +233,50 @@ def test_installer_gets_the_image_the_program_uses(tmp_path: Path, own_image: st
     )
 
 
+@pytest.mark.parametrize("docker_runs", [True, False])
+def test_installer_labels_the_image_like_the_build_script(
+    tmp_path: Path, docker_runs: bool
+) -> None:
+    """A checkout of the release then sees that the image is current."""
+    repository_root = Path(__file__).resolve().parents[1]
+    archive_path = _create_release_archive(tmp_path)
+    mock_bin = _create_mock_commands(tmp_path, machine="aarch64")
+    raw = f"https://raw.githubusercontent.com/MaverickGH/ai-raider/v{RELEASE_VERSION}/containers/"
+    curl = (mock_bin / "curl").read_text(encoding="utf-8")
+    _write_executable(
+        mock_bin / "curl",
+        curl.replace(
+            "if [ ! -f ",
+            f"""case "$(tail -1 "$AIRAIDER_TEST_CURL_LOG")" in
+  {raw}*) cp "{repository_root}/containers/${{output##*/}}" "$output"; exit ;;
+esac
+if [ ! -f """,
+            1,
+        ),
+    )
+    docker_log = tmp_path / "docker.log"
+    answer = '[ "$1 $2" != "image inspect" ]' if docker_runs else "exit 1"
+    _write_executable(
+        mock_bin / "docker", f'#!/bin/sh\necho "docker $*" >> "{docker_log}"\n{answer}\n'
+    )
+    environment, _, _ = _create_installer_environment(tmp_path, archive_path, mock_bin)
+
+    result = _run_installer(repository_root, environment)
+
+    assert result.returncode == 0, result.stderr
+    digest = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(repository_root / "containers/input-hash.sh"), "sandbox"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    command = f"docker build -f Dockerfile.airaider --label ai-raider.build.sandbox={digest} -t "
+    # Without a running Docker the command is printed for later.
+    output = docker_log.read_text(encoding="utf-8") if docker_runs else result.stdout
+    assert command in output
+    assert not list((tmp_path / "downloads").iterdir())
+
+
 def test_installer_finishes_without_docker_running(tmp_path: Path) -> None:
     repository_root = Path(__file__).resolve().parents[1]
     archive_path = _create_release_archive(tmp_path)
