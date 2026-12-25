@@ -40,9 +40,9 @@ const KNOWN_SEVERITIES: VulnerabilitySeverity[] = ["critical", "high", "medium",
 function coerceSeverity(raw: unknown): VulnerabilitySeverity {
   const s = String(raw ?? "").toLowerCase().trim();
   if ((KNOWN_SEVERITIES as string[]).includes(s)) return s as VulnerabilitySeverity;
-  // The app's severity type has no "info"/"informational" bucket; fold those
-  // (and anything unrecognized) into "low" so the shared UI renders cleanly.
-  return "low";
+  // The app has no bucket for informational findings, so they count as "low".
+  // Anything else is not known to be harmless.
+  return ["info", "informational", "none"].includes(s) ? "low" : "unknown";
 }
 
 function toIsoTimestamp(raw: unknown): string {
@@ -317,6 +317,7 @@ export function severityCounts(
   const counts: Record<VulnerabilitySeverity, number> = {
     critical: 0,
     high: 0,
+    unknown: 0,
     medium: 0,
     low: 0,
   };

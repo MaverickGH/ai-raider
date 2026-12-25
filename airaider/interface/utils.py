@@ -1,3 +1,4 @@
+import contextlib
 import ipaddress
 import json
 import logging
@@ -5,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,8 +21,15 @@ from rich.panel import Panel
 from rich.text import Text
 
 from airaider.config import load_settings
+from airaider.core.run_files import in_run_directory, read_bytes
+from airaider.interface.terminal_text import sanitize_terminal_block, sanitize_terminal_text
+from airaider.report.i18n import t
+from airaider.report.severity import count_severities, serious_withdrawals, severity_of
+from airaider.report.url_masking import mask_urls
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
+from airaider.utils.git_command import PARTIAL_CLONE_HINT, is_partial_clone, run_git
+from airaider.utils.secret_files import make_private
 
 
 logger = logging.getLogger(__name__)
@@ -58,8 +67,37 @@ def format_token_count(count: float | None) -> str:
     return str(value)
 
 
+#: Fields that may span lines. In all others a line break could fake another field.
+_REPORT_PROSE = frozenset(
+    {
+        "description",
+        "impact",
+        "technical_analysis",
+        "poc_description",
+        "poc_script_code",
+        "remediation_steps",
+        "contextual_cvss_reasoning",
+        "snippet",
+        "fix_before",
+        "fix_after",
+    }
+)
+
+
+def _for_terminal(value: Any, key: str = "") -> Any:
+    """Report fields quote the target, which must not be able to control the terminal."""
+    if isinstance(value, str):
+        return (sanitize_terminal_block if key in _REPORT_PROSE else sanitize_terminal_text)(value)
+    if isinstance(value, dict):
+        return {name: _for_terminal(item, str(name)) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_for_terminal(item, key) for item in value]
+    return value
+
+
 def format_vulnerability_report(report: dict[str, Any]) -> Text:  # noqa: PLR0915
     field_style = "bold #4ade80"
+    report = _for_terminal(report)
 
     text = Text()
 
@@ -231,17 +269,12 @@ def _build_vulnerability_stats(stats_text: Text, report_state: Any) -> None:
     vuln_count = len(report_state.vulnerability_reports)
 
     if vuln_count > 0:
-        severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-        for report in report_state.vulnerability_reports:
-            severity = report.get("severity", "").lower()
-            if severity in severity_counts:
-                severity_counts[severity] += 1
+        severity_counts = count_severities(report_state.vulnerability_reports)
 
         stats_text.append("Vulnerabilities  ", style="bold red")
 
         severity_parts = []
-        for severity in ["critical", "high", "medium", "low", "info"]:
-            count = severity_counts[severity]
+        for severity, count in severity_counts.items():
             if count > 0:
                 severity_color = get_severity_color(severity)
                 severity_text = Text()
@@ -263,6 +296,20 @@ def _build_vulnerability_stats(stats_text: Text, report_state: Any) -> None:
         stats_text.append("0", style="bold white")
         stats_text.append(" (No exploitable vulnerabilities detected)", style="dim green")
         stats_text.append("\n")
+
+
+def _build_withdrawal_notice(stats_text: Text, report_state: Any) -> None:
+    """Name the serious reports the agents withdrew; the owner should check the reasons."""
+    withdrawn = serious_withdrawals(getattr(report_state, "run_record", None) or {})
+    if not withdrawn:
+        return
+    stats_text.append(f"{t('withdrawn_serious')}: {len(withdrawn)}\n", style="bold #fbbf24")
+    for entry in withdrawn:
+        severity = t(f"sev_{severity_of({'severity': entry['peak_severity']})}")
+        author = entry.get("agent_name") or entry.get("agent_id") or t("agent")
+        parts = (entry.get("id"), severity, entry.get("title"), author, entry.get("reason"))
+        line = " · ".join(sanitize_terminal_text(str(part or "—"))[:200] for part in parts)
+        stats_text.append(f"  {mask_urls(line)}\n", style="#fbbf24")
 
 
 def _llm_usage(report_state: Any) -> dict[str, Any]:
@@ -378,6 +425,7 @@ def build_final_stats_text(report_state: Any) -> Text:
         return stats_text
 
     _build_vulnerability_stats(stats_text, report_state)
+    _build_withdrawal_notice(stats_text, report_state)
     _build_llm_usage_stats(stats_text, report_state)
 
     return stats_text
@@ -401,15 +449,10 @@ def build_live_stats_text(report_state: Any) -> Text:
     stats_text.append(f"{vuln_count}", style="white")
     stats_text.append("\n")
     if vuln_count > 0:
-        severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-        for report in report_state.vulnerability_reports:
-            severity = report.get("severity", "").lower()
-            if severity in severity_counts:
-                severity_counts[severity] += 1
+        severity_counts = count_severities(report_state.vulnerability_reports)
 
         severity_parts = []
-        for severity in ["critical", "high", "medium", "low", "info"]:
-            count = severity_counts[severity]
+        for severity, count in severity_counts.items():
             if count > 0:
                 severity_color = get_severity_color(severity)
                 severity_text = Text()
@@ -484,7 +527,8 @@ def _derive_target_label_for_run_name(targets_info: list[dict[str, Any]] | None)
         url = details.get("target_url", original)
         try:
             parsed = urlparse(url)
-            return str(parsed.netloc or parsed.path or url)
+            # The name ends up in every report, so it must not hold the user info.
+            return str(parsed.netloc.rpartition("@")[2] or parsed.path or url)
         except Exception:
             return str(url)
 
@@ -579,27 +623,34 @@ class DiffScopeResult:
     mode: str
     instruction_block: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: Every changed file, when the instruction had to leave some out.
+    complete_list: str = ""
 
 
-def _run_git_command(
-    repo_path: Path, args: list[str], check: bool = True
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603
-        ["git", "-C", str(repo_path), *args],  # noqa: S607
-        capture_output=True,
-        text=True,
-        check=check,
+def _run_git_command(repo_path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    result = run_git(repo_path, *args, timeout=None)
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.decode("utf-8", errors="replace"),
+        result.stderr.decode("utf-8", errors="replace"),
     )
 
 
-def _run_git_command_raw(
-    repo_path: Path, args: list[str], check: bool = True
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(  # noqa: S603
-        ["git", "-C", str(repo_path), *args],  # noqa: S607
-        capture_output=True,
-        check=check,
-    )
+def _changed_names(repo_path: Path, merge_base: str) -> subprocess.CompletedProcess[bytes]:
+    # Without the first option "ignore = all" in the change's own .gitmodules hides an update.
+    command = ("diff", "--name-status", "--ignore-submodules=none", "-z")
+    commits = f"{merge_base}...HEAD"
+    result = run_git(repo_path, *command, "--find-renames", "--find-copies", commits, timeout=None)
+    if result.returncode != 0 and is_partial_clone(repo_path):
+        # Finding renames needs file contents, which a partial clone may lack. A renamed
+        # file is then listed as a deleted and an added one.
+        result = run_git(repo_path, *command, "--no-renames", commits, timeout=None)
+    return result
+
+
+def _partial_clone_note(repo_path: Path) -> str:
+    return f" {PARTIAL_CLONE_HINT}" if is_partial_clone(repo_path) else ""
 
 
 def _is_ci_environment(env: dict[str, str]) -> bool:
@@ -630,12 +681,12 @@ def _is_pr_environment(env: dict[str, str]) -> bool:
 
 
 def _is_git_repo(repo_path: Path) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--is-inside-work-tree"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--is-inside-work-tree"])
     return result.returncode == 0 and result.stdout.strip().lower() == "true"
 
 
 def _is_repo_shallow(repo_path: Path) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--is-shallow-repository"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--is-shallow-repository"])
     if result.returncode == 0:
         value = result.stdout.strip().lower()
         if value in {"true", "false"}:
@@ -657,14 +708,12 @@ def _is_repo_shallow(repo_path: Path) -> bool:
 
 
 def _git_ref_exists(repo_path: Path, ref: str) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--verify", "--quiet", ref], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--verify", "--quiet", ref])
     return result.returncode == 0
 
 
 def _resolve_origin_head_ref(repo_path: Path) -> str | None:
-    result = _run_git_command(
-        repo_path, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], check=False
-    )
+    result = _run_git_command(repo_path, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
     if result.returncode != 0:
         return None
     ref = result.stdout.strip()
@@ -750,7 +799,7 @@ def _resolve_base_ref(repo_path: Path, diff_base: str | None, env: dict[str, str
 
 
 def _get_current_branch_name(repo_path: Path) -> str | None:
-    result = _run_git_command(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"])
     if result.returncode != 0:
         return None
     branch_name = result.stdout.strip()
@@ -874,6 +923,30 @@ def _truncate_file_list(
     return files[:max_files], True
 
 
+def _file_name(path: str) -> str:
+    """A path as one line: its author must not be able to add lines to the instruction."""
+    return path if path.isprintable() else json.dumps(path)
+
+
+#: Where the agents find every changed file when the instruction cannot name them all.
+CHANGED_FILES_PATH = "/workspace/ai-raider-changed-files.txt"
+
+
+def _complete_file_list(scopes: list[RepoDiffScope]) -> str:
+    lines: list[str] = []
+    for scope in scopes:
+        repo_name = scope.workspace_subdir or Path(scope.source_path).name or "repository"
+        renamed = [str(rename.get("new_path") or "unknown") for rename in scope.renamed_files]
+        for label, paths in (
+            ("added", scope.added_files),
+            ("modified", scope.modified_files),
+            ("renamed", [path for path in renamed if path not in scope.modified_files]),
+            ("deleted", scope.deleted_files),
+        ):
+            lines.extend(f"{label}\t{repo_name}/{_file_name(path)}" for path in paths)
+    return "\n".join(lines) + "\n"
+
+
 def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
     lines = [
         "The user is requesting a review of a Pull Request.",
@@ -895,7 +968,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["analyzable_files"] = focus_truncated
         if focus_files:
             lines.append("Primary Focus (changed files to analyze):")
-            lines.extend(f"- {path}" for path in focus_files)
+            lines.extend(f"- {_file_name(path)}" for path in focus_files)
             if focus_truncated:
                 lines.append(f"- ... ({len(scope.analyzable_files) - len(focus_files)} more files)")
         else:
@@ -905,7 +978,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["added_files"] = added_truncated
         if added_files:
             lines.append("Added files (review entire file):")
-            lines.extend(f"- {path}" for path in added_files)
+            lines.extend(f"- {_file_name(path)}" for path in added_files)
             if added_truncated:
                 lines.append(f"- ... ({len(scope.added_files) - len(added_files)} more files)")
 
@@ -913,7 +986,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["modified_files"] = modified_truncated
         if modified_files:
             lines.append("Modified files (focus on changes):")
-            lines.extend(f"- {path}" for path in modified_files)
+            lines.extend(f"- {_file_name(path)}" for path in modified_files)
             if modified_truncated:
                 lines.append(
                     f"- ... ({len(scope.modified_files) - len(modified_files)} more files)"
@@ -922,8 +995,8 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         if scope.renamed_files:
             rename_lines = []
             for rename in scope.renamed_files:
-                old_path = rename.get("old_path") or "unknown"
-                new_path = rename.get("new_path") or "unknown"
+                old_path = _file_name(rename.get("old_path") or "unknown")
+                new_path = _file_name(rename.get("new_path") or "unknown")
                 similarity = rename.get("similarity")
                 if isinstance(similarity, int):
                     rename_lines.append(f"- {old_path} -> {new_path} (similarity {similarity}%)")
@@ -936,9 +1009,17 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["deleted_files"] = deleted_truncated
         if deleted_files:
             lines.append("Note: These files were deleted (context only, not analyzable):")
-            lines.extend(f"- {path}" for path in deleted_files)
+            lines.extend(f"- {_file_name(path)}" for path in deleted_files)
             if deleted_truncated:
                 lines.append(f"- ... ({len(scope.deleted_files) - len(deleted_files)} more files)")
+
+    if any(any(scope.truncated_sections.values()) for scope in scopes):
+        lines.append("")
+        lines.append(
+            f"The lists above are cut. {CHANGED_FILES_PATH} names every changed file, one per "
+            "line with its kind of change. Read it first: files that are only named there are "
+            "in scope as well and need the same review."
+        )
 
     return "\n".join(lines).strip()
 
@@ -986,12 +1067,13 @@ def _resolve_repo_diff_scope(
         )
 
     base_ref = _resolve_base_ref(repo_path, diff_base, env)
-    merge_base_result = _run_git_command(repo_path, ["merge-base", base_ref, "HEAD"], check=False)
+    merge_base_result = _run_git_command(repo_path, ["merge-base", base_ref, "HEAD"])
     if merge_base_result.returncode != 0:
         stderr = merge_base_result.stderr.strip()
         raise ValueError(
             f"Unable to compute merge-base against '{base_ref}' for '{source_path}'. "
             f"{stderr or 'Ensure the base branch history is fetched and reachable.'}"
+            f"{_partial_clone_note(repo_path)}"
         )
 
     merge_base = merge_base_result.stdout.strip()
@@ -1001,23 +1083,13 @@ def _resolve_repo_diff_scope(
             "Ensure the base branch history is fetched and reachable."
         )
 
-    diff_result = _run_git_command_raw(
-        repo_path,
-        [
-            "diff",
-            "--name-status",
-            "-z",
-            "--find-renames",
-            "--find-copies",
-            f"{merge_base}...HEAD",
-        ],
-        check=False,
-    )
+    diff_result = _changed_names(repo_path, merge_base)
     if diff_result.returncode != 0:
         stderr = diff_result.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(
             f"Unable to resolve changed files for '{source_path}'. "
             f"{stderr or 'Ensure the repository has enough history for diff-scope.'}"
+            f"{_partial_clone_note(repo_path)}"
         )
 
     entries = _parse_name_status_z(diff_result.stdout)
@@ -1118,6 +1190,9 @@ def resolve_diff_scope_context(
         mode=scope_mode,
         instruction_block=instruction_block,
         metadata=metadata,
+        complete_list=_complete_file_list(repo_scopes)
+        if any(any(scope.truncated_sections.values()) for scope in repo_scopes)
+        else "",
     )
 
 
@@ -1502,15 +1577,31 @@ def rewrite_localhost_targets(targets_info: list[dict[str, Any]], host_gateway: 
 API_SPEC_WORKSPACE_SUBDIR = "api-specs"
 
 
+def _spec_staging() -> Path:
+    """A directory for API specifications that other users of this machine cannot enter."""
+    staging = Path(tempfile.gettempdir()) / "airaider_api_specs"
+    with contextlib.suppress(FileExistsError):
+        staging.mkdir(mode=0o700)
+    info = staging.lstat()
+    if sys.platform != "win32":
+        # The name is known, so somebody else may have made it first.
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return Path(tempfile.mkdtemp(prefix="airaider_api_specs-"))
+        staging.chmod(0o700)
+    return staging
+
+
 def write_fetched_collection(collection: dict[str, Any], collection_uid: str) -> str:
     """Write a collection fetched from the Postman API to a local file.
 
     Returns the file path, so a ``postman://`` target continues as an ordinary
     spec file from here on and the API key never leaves the host.
     """
-    staging = Path(tempfile.gettempdir()) / "airaider_api_specs" / "fetched"
-    staging.mkdir(parents=True, exist_ok=True)
+    staging = _spec_staging() / "fetched"
+    staging.mkdir(mode=0o700, exist_ok=True)
     path = staging / f"{sanitize_name(collection_uid)}.postman_collection.json"
+    path.unlink(missing_ok=True)
+    make_private(path)
     path.write_text(json.dumps(collection, indent=2), encoding="utf-8")
     return str(path)
 
@@ -1527,8 +1618,10 @@ def stage_api_specs(targets_info: list[dict[str, Any]], run_name: str) -> list[d
     if not specs:
         return []
 
-    staging = Path(tempfile.gettempdir()) / "airaider_api_specs" / run_name
-    staging.mkdir(parents=True, exist_ok=True)
+    staging = _spec_staging() / run_name
+    staging.mkdir(exist_ok=True)
+    # Only this directory is mounted. The user in the sandbox may be another one.
+    staging.chmod(0o755)
 
     used: set[str] = set()
     for target in specs:
@@ -1541,7 +1634,8 @@ def stage_api_specs(targets_info: list[dict[str, Any]], run_name: str) -> list[d
             count += 1
             name = f"{stem}-{count}{suffix}"
         used.add(name)
-        shutil.copy2(source, staging / name)
+        shutil.copyfile(source, staging / name)
+        (staging / name).chmod(0o644)
         details["workspace_path"] = f"/workspace/{API_SPEC_WORKSPACE_SUBDIR}/{name}"
 
     return [
@@ -1741,6 +1835,16 @@ def _workspace_file_dest(spec: str, source: Path) -> str:
     return candidate
 
 
+#: Reading these returns the state of this process and machine, not a file.
+_VIRTUAL_TREES = (Path("/proc"), Path("/sys"), Path("/dev"))
+
+
+def workspace_file_source(spec: str) -> Path:
+    """The host path named by a ``PATH[:DEST]`` spec, before links are followed."""
+    raw, sep, dest = spec.rpartition(":")
+    return Path((raw if sep and dest.strip() else spec).strip()).expanduser()
+
+
 def resolve_workspace_files(specs: list[str] | None) -> list[dict[str, str]]:
     """Validate ``PATH[:DEST]`` specs into source/destination pairs.
 
@@ -1751,9 +1855,14 @@ def resolve_workspace_files(specs: list[str] | None) -> list[dict[str, str]]:
     resolved: list[dict[str, str]] = []
     seen: dict[str, str] = {}
     for spec in specs or []:
-        raw, sep, dest = spec.rpartition(":")
-        source_text = raw if sep and dest.strip() else spec
-        source = Path(source_text.strip()).expanduser()
+        source = workspace_file_source(spec)
+        # is_file() is also true for /proc/self/environ, which holds the model key.
+        if any(
+            _is_within(place, tree)
+            for tree in _VIRTUAL_TREES
+            for place in (source, source.resolve())
+        ):
+            raise ValueError(f"'{source}' is not a regular file: it lies in a virtual file system")
         if not source.is_file():
             raise ValueError(f"'{source}' is not an existing file")
         try:
@@ -1785,7 +1894,7 @@ def read_workspace_files(workspace_files: list[dict[str, str]] | None) -> list[d
         entries.append(
             {
                 "workspace_path": workspace_file["workspace_path"],
-                "content": source.read_bytes(),
+                "content": read_bytes(source) if in_run_directory(source) else source.read_bytes(),
             }
         )
     return entries

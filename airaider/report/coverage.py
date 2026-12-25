@@ -32,6 +32,8 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
 
@@ -164,7 +166,7 @@ def read_agent_graph(state_dir: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text(path))
     except (OSError, json.JSONDecodeError):
         logger.warning("agent graph snapshot at %s is unreadable", path, exc_info=True)
         return {}
@@ -445,7 +447,9 @@ def build_coverage_document(
 def write_coverage(run_dir: Path, document: dict[str, Any]) -> Path:
     """Write ``coverage.json`` into the run directory and return its path."""
     path = run_dir / COVERAGE_FILENAME
-    atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=2, default=str))
+    atomic_write_text(
+        path, json.dumps(mask_data(document), ensure_ascii=False, indent=2, default=str)
+    )
     logger.info(
         "Saved coverage record to: %s (%d surface(s), %d gap(s))",
         path,

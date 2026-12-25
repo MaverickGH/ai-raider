@@ -29,6 +29,7 @@ from typing import Any
 
 import yaml
 
+from airaider.core.run_files import read_text
 from airaider.report.fingerprint import FINGERPRINT_RE, Identity
 from airaider.report.writer import atomic_write_text
 
@@ -43,7 +44,7 @@ ACCEPTED_RISK = "accepted_risk"
 FIXED = "fixed"
 STATES = (OPEN, FALSE_POSITIVE, ACCEPTED_RISK, FIXED)
 
-_MAX_FILE_BYTES = 5_000_000
+MAX_FILE_BYTES = 5_000_000
 _REQUIRED = ("fingerprint", "state", "reason", "author", "date", "match")
 _OPTIONAL = ("expires", "title", "severity", "run")
 
@@ -111,6 +112,7 @@ class TriageStore:
         self.entries.append(entry)
 
     def save(self) -> None:
+        _refuse_linked_directory(self.path)
         document = {
             "version": TRIAGE_VERSION,
             "findings": [entry.to_dict() for entry in self.entries],
@@ -198,15 +200,29 @@ def _parse_entry(raw: Any) -> TriageEntry:
     )
 
 
+def _refuse_linked_directory(path: Path) -> None:
+    """Agents can write in a scanned checkout, so ``.ai-raider`` there may be their link."""
+    if path.parent.name == Path(DEFAULT_TRIAGE_PATH).parent.name and path.parent.is_symlink():
+        raise TriageError(f"{path.parent} is a symbolic link; triage decisions are not kept there")
+
+
 def load_triage(path: Path) -> TriageStore:
     """Read and fully validate a triage file."""
     try:
-        if path.stat().st_size > _MAX_FILE_BYTES:
+        _refuse_linked_directory(path)
+        if path.stat().st_size > MAX_FILE_BYTES:
             raise TriageError(f"Triage file {path} is too large")
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError, ValueError) as exc:
-        if isinstance(exc, TriageError):
-            raise
+        text = read_text(path)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TriageError(f"Cannot read triage file {path}: {exc}") from exc
+    return parse_triage(text, path)
+
+
+def parse_triage(text: str, path: Path) -> TriageStore:
+    """Fully validate the text of a triage file; *path* names it in messages."""
+    try:
+        document = yaml.safe_load(text)
+    except (yaml.YAMLError, RecursionError, ValueError) as exc:
         raise TriageError(f"Cannot read triage file {path}: {exc}") from exc
     if not isinstance(document, dict) or set(document) - {"version", "findings"}:
         raise TriageError(f"Triage file {path} must contain only 'version' and 'findings'")
@@ -239,7 +255,7 @@ def find_triage(explicit: str | None = None) -> TriageStore | None:
     would be a silent change of outcome.
     """
     path, named = resolve_triage_path(explicit)
-    if not named and not path.exists():
+    if not named and not os.path.lexists(path):
         return None
     return load_triage(path)
 
@@ -248,6 +264,7 @@ __all__ = [
     "ACCEPTED_RISK",
     "FALSE_POSITIVE",
     "FIXED",
+    "MAX_FILE_BYTES",
     "OPEN",
     "STATES",
     "TriageEntry",
@@ -256,6 +273,7 @@ __all__ = [
     "find_triage",
     "load_triage",
     "parse_date",
+    "parse_triage",
     "resolve_triage_path",
     "utc_today",
 ]

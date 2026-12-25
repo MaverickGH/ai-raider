@@ -33,6 +33,7 @@ from mcp.client.stdio import stdio_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
 from airaider.tools.mcp.failures import HttpStatusRecorder
+from airaider.tools.mcp.launch import launch_settings
 from airaider.tools.mcp.session import McpConnectionUnavailableError, SupervisedMcpSession
 
 
@@ -137,11 +138,14 @@ def _build_server(config: McpConnectionConfig) -> BuiltMcpServer:
     )
 
     if config.transport == "stdio":
+        launched, directory = launch_settings(config)
         stdio_params: MCPServerStdioParams = {
-            "command": cast("str", config.command),
-            "args": config.args,
-            "env": config.env,
+            "command": cast("str", launched.command),
+            "args": launched.args,
+            "env": launched.env,
         }
+        if directory is not None:
+            stdio_params["cwd"] = directory
         return BuiltMcpServer(
             _QuietMCPServerStdio(
                 params=stdio_params,

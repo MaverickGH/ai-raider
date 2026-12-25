@@ -17,7 +17,7 @@ ai-raider (--target <target> | --target-list <path>) [options]
   When the target is an API spec, AiRaider copies it into the agent's workspace and authorizes the base URLs it declares (including those resolved from a Postman environment) as in-scope hosts - so the agent reads the contract and tests the full declared surface instead of discovering endpoints by crawling. Pair the spec with the deployed base URL (e.g. `--target ./openapi.yaml --target https://api.example.com`) so the agent has a reachable host to attack.
 
   <Note>
-    A local directory is mounted into the sandbox live and **writable**, so the agent edits your real files (`.git` excepted). Commit or stash first.
+    A local directory is mounted into the sandbox live and **writable**, so the agent edits your real files (`.git` excepted). Commit or stash first, or use `--protect-checkout`. A scan of a pull request always works in a copy. The runs directory (`ai-raider_runs`) appears empty and read-only in the sandbox.
   </Note>
 
   <Note>
@@ -88,7 +88,21 @@ ai-raider (--target <target> | --target-list <path>) [options]
 </ParamField>
 
 <ParamField path="--config" type="string">
-  Path to a custom config file (JSON) to use instead of `~/.airaider/cli-config.json`.
+  Path to a custom config file (JSON) to use instead of `~/.ai-raider/cli-config.json`.
+</ParamField>
+
+<ParamField path="--protect-checkout" type="boolean">
+  Let the agents work in a disposable copy of local directories, so your files stay unchanged.
+  Their edits are saved as `workspace-changes.patch` in the run directory, and the copy is deleted
+  after the scan. Always on when the scan tests a pull request. See
+  [What else a pull request can influence](/usage/findings-lifecycle#what-else-a-pull-request-can-influence)
+  and [After a scan of a live checkout](#after-a-scan-of-a-live-checkout).
+</ParamField>
+
+<ParamField path="--dangerously-trust-config-from-change" type="boolean">
+  Use an `--mcp-config` or `--config` that lies inside the pull request under test. Its author can
+  then run programs on your machine and read the model key. Without it the scan stops with exit code
+  `1`. There is no environment variable or setting for this option.
 </ParamField>
 
 <ParamField path="--max-budget" type="number">
@@ -197,6 +211,12 @@ ai-raider --target ./my-project --workspace-file ./wordlist.txt
 ai-raider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
 ```
 
+In a scan of changed files the sandbox gets the complete list as
+`/workspace/ai-raider-changed-files.txt` when there are more than 120 of a kind, because the
+instruction names only the first ones. The scan prints a warning then.
+
+`--workspace-file` takes regular files only. Paths under `/proc`, `/sys` and `/dev` are refused.
+
 ## Models without a known price
 
 `--max-budget` only works when the cost of a call is known. AiRaider looks for it in this order: the cost the provider reports, your own `--model-price`, LiteLLM's price list, and last a small price list of its own. With a budget set, every model the run can call is checked first: the main model, the ones in `AIRAIDER_EFFORT_LLMS`, and `AIRAIDER_DEDUPE_MODEL`.
@@ -230,8 +250,8 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 
 | Code | Meaning |
 |------|---------|
-| 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
-| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), a budget that cannot be enforced, or a paused scan with work left |
+| 0 | Headless: the scan finished with a final report, and no finding counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
+| 1 | A fatal error (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), or a headless scan that did not finish and has no finding that counts |
 | 2 | Headless: at least one finding counts |
 | 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
 
@@ -244,12 +264,48 @@ Reports the agents withdrew never count. When several codes apply:
 
 | How the run ended | A finding counts | None counts |
 |-------------------|------------------|-------------|
-| Scan completed, or stopped at `--max-budget` | 2 | 0 |
-| Scan paused (budget, quota or rate limit) | 2 | 1 |
-| Retest, every verdict decided | 2 | 0, or 1 if it paused |
+| Scan finished (`completed`) | 2 | 0 |
+| Scan stopped at `--max-budget`, or its spend became unknown (`stopped`) | 2 | 1 |
+| The model refused, or the agent stopped without a final report (`stopped`) | 2 | 1 |
+| Scan paused by budget, quota or rate limit (`paused`) | 2 | 1 |
+| Scan interrupted or failed with an error (`interrupted`, `failed`) | 1 | 1 |
+| Retest, every verdict decided | 2 | 0, or 1 if it did not finish |
 | Retest, a verdict is inconclusive | 2 | 3 |
+
+An unfinished scan never exits `0`, and no option changes that. The run prints one line that starts
+with "The scan is incomplete" and gives the cause; the same line is at the top of the report, and
+`run.json` has the cause under `stop.reason` or `pause.reason`. Raise the limit and
+[resume the run](#paused-scans) to finish it.
+
+An agent that ends early on a budget *warning* still writes a final report, so that run counts as
+finished. Its report lists what was not covered.
 
 In a retest, findings that were reproduced (`still_vulnerable`) are filtered the same way as new
 ones. A retest that paused or stopped early cannot prove a fix, so its unverified findings are
 inconclusive and it exits `3`; resume it to get the remaining verdicts. An invalid command line also
 exits `2`, before any run directory exists.
+
+## After a scan of a live checkout
+
+Without `--protect-checkout` the agents, and any code of the target that they run, can write to the
+directory you scan. AI-Raider itself does not run programs named by Git settings or hooks it finds
+there, and does not let Git fetch from there. `.git`, `.agents`, `.codex` and `.ai-raider` at the
+top of the target are read-only in the sandbox when they exist.
+
+What you do in that directory later is not protected:
+
+- **Git.** A repository below the top of the target, or a `.git` that did not exist before the scan,
+  can name programs in its settings (`core.fsmonitor`, `core.hooksPath`, filters, pagers). Even
+  `git status` or a shell prompt that shows the branch runs them.
+- **Editors, build tools, test runners and coding agents.** They run or obey files such as
+  `.vscode/tasks.json`, `.envrc`, `package.json`, `conftest.py` or `CLAUDE.md`.
+- **The next scan.** An MCP configuration, `--config`, instruction file or skill inside the target may
+  have been edited. AI-Raider names these files when a scan starts. Keep them outside of the target.
+
+AI-Raider warns when one of the four top-level names appeared during the scan. Compare the directory
+with a clean clone before you use it, or avoid the question with `--protect-checkout`: the agents then
+work in a copy, and you get their edits as a patch to read before you apply it.
+
+A scan does not fetch missing objects. In a partial clone (`git clone --filter=...`) the diff scope
+lists renamed files as deleted and added; if it cannot be computed at all, the error says how to
+get the objects.

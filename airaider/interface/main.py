@@ -49,6 +49,7 @@ from airaider.interface.utils import (
     build_final_stats_text,
 )
 from airaider.llm.warmup import start_import_warmup, wait_for_import_warmup
+from airaider.report.severity import UNKNOWN, severity_of
 from airaider.telemetry import posthog, report_error, scarf, set_scan_phase
 from airaider.telemetry.logging import configure_dependency_logging
 
@@ -77,6 +78,7 @@ Additional commands:
   ai-raider findings ...       List findings and record triage decisions
   ai-raider compare OLD NEW    Compare the findings of two runs
   ai-raider retest RUN         Verify the findings of a run again
+  ai-raider report ...         Sign, verify or render the report of a run
   ai-raider completions SHELL  Generate zsh, bash, or fish tab completion
 """
 
@@ -365,10 +367,10 @@ def findings_fail_build(reports: list[dict[str, Any]], fail_on: str | None) -> b
         return True
     threshold = FAIL_ON_SEVERITIES.index(fail_on)
     for report in reports:
-        severity = str(report.get("severity") or "").strip().lower()
-        if severity == "none":
+        if str(report.get("severity") or "").strip().lower() == "none":
             continue
-        if severity not in FAIL_ON_SEVERITIES:
+        severity = severity_of(report)
+        if severity == UNKNOWN:
             return True
         if FAIL_ON_SEVERITIES.index(severity) <= threshold:
             return True
@@ -463,27 +465,22 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
 
 def _load_triage(args: argparse.Namespace) -> None:
     """Load triage decisions before anything runs; a bad file stops the scan."""
-    from airaider.report.lifecycle import set_active_triage
-    from airaider.report.triage import TriageError, find_triage
+    from airaider.interface.triage_guard import load_configured_triage
+    from airaider.report.triage import TriageError
 
     try:
-        store = find_triage(getattr(args, "triage_file", None))
+        load_configured_triage(args)
     except TriageError as exc:
         _print_error_panel("TRIAGE FILE NOT USABLE", str(exc))
         sys.exit(1)
-    set_active_triage(store)
-    if store is not None and args.non_interactive:
-        Console().print(
-            f"Using triage file {store.path} ({len(store.entries)} decision(s))", markup=False
-        )
 
 
 def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     """Exit code of a headless scan that ended without an error.
 
     2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
-    scan paused with work left or stopped because its spend was unknown, 0 otherwise; the
-    first that applies wins. Triage decides which findings count at all, and ``--fail-on``
+    scan did not finish for any reason, 0 only for a finished scan; the first that applies
+    wins. Triage decides which findings count at all, and ``--fail-on``
     then asks how severe they are.
     A withdrawn report is no longer among the findings, so it never counts.
     """
@@ -505,9 +502,8 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
         result["verdict"] == VERDICT_INCONCLUSIVE for result in retest.results(completed=completed)
     ):
         return EXIT_INCONCLUSIVE
-    # An unfinished scan must never look like a clean one.
-    record = report_state.run_record
-    return 1 if is_paused(record) or stop_notice(record) else 0
+    # An unfinished scan must never look like a clean one, whatever its status is called.
+    return 0 if completed else 1
 
 
 def main() -> None:
@@ -544,6 +540,11 @@ def main() -> None:
 
         command = run_findings if sys.argv[1] == "findings" else run_compare
         sys.exit(command(sys.argv[2:]))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "report":
+        from airaider.interface.report_cli import run_report
+
+        sys.exit(run_report(sys.argv[2:]))
 
     # Generate native shell completion scripts before scan argument parsing.
     if len(sys.argv) > 1 and sys.argv[1] in ("completion", "completions"):
@@ -587,6 +588,8 @@ def main() -> None:
     if args.non_interactive:
         _bootstrap_scan(args)
 
+    from airaider.interface.checkout_copy import finish_checkout_copies
+    from airaider.interface.live_checkout import find_new_metadata
     from airaider.report.state import get_global_report_state
 
     exit_reason = "user_exit"
@@ -612,6 +615,10 @@ def main() -> None:
         report_error("unhandled_exception", exc)
         raise
     finally:
+        # The sandbox is gone by now, so its copy of the checkout can be read and removed.
+        with contextlib.suppress(KeyboardInterrupt):
+            for message in [*finish_checkout_copies(), *find_new_metadata()]:
+                Console().print(message, markup=False, highlight=False, soft_wrap=True)
         report_state = get_global_report_state()
         if report_state:
             status = {"interrupted": "interrupted", "error": "failed"}.get(
@@ -619,6 +626,12 @@ def main() -> None:
                 "stopped",
             )
             report_state.cleanup(status=status)
+            if (
+                args.non_interactive
+                and exit_reason == "error"
+                and (notice := stop_notice(report_state.run_record))
+            ):
+                Console().print(notice, markup=False, highlight=False)
             # Best-effort beacons on the way out. They reach the network, so a
             # second Ctrl-C lands here; abandon them rather than trading a clean
             # exit for a traceback.

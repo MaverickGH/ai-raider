@@ -1,0 +1,474 @@
+"""Give the sandbox a disposable copy of the checkout.
+
+The sandbox mounts the scanned directory writable. An agent that was talked into it by text
+in the code could then change files that a later CI step runs. In a scan of a proposed
+change, or with ``--protect-checkout``, the agents therefore work in a copy that is deleted
+after the scan. What they changed in it is kept as a patch in the run directory.
+
+The copy is made on the host before the sandbox starts and is read again after the sandbox
+is gone. Its content is untrusted by then: links in it are never followed.
+"""
+
+from __future__ import annotations
+
+import atexit
+import contextlib
+import json
+import logging
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit, urlunsplit
+
+from airaider.core.paths import run_dir_for, runs_base_dir
+from airaider.core.run_files import write_bytes
+from airaider.utils.git_command import run_git
+
+
+if TYPE_CHECKING:
+    import argparse
+    from collections.abc import Iterator
+
+
+logger = logging.getLogger(__name__)
+
+PATCH_NAME = "workspace-changes"
+# Mounted read-only by the sandbox, so the agents cannot change them.
+_METADATA = frozenset({".git", ".agents", ".codex", ".ai-raider"})
+_MAX_FILE_BYTES = 1024 * 1024
+_MAX_PATCH_FILES = 500
+_MAX_PATCH_INPUT = 20 * 1024 * 1024
+_MAX_LISTED = 50
+_GIT_TIMEOUT = 120
+_CONFIGS = frozenset({"config", "config.worktree"})
+_ALLOWED = {
+    "core": frozenset(
+        {
+            "repositoryformatversion",
+            "filemode",
+            "bare",
+            "ignorecase",
+            "precomposeunicode",
+            "symlinks",
+            "autocrlf",
+            "eol",
+            "sparsecheckout",
+            "sparsecheckoutcone",
+            "worktree",
+        }
+    ),
+    "remote": frozenset({"url", "fetch", "promisor", "partialclonefilter"}),
+    "branch": frozenset({"remote", "merge"}),
+    "submodule": frozenset({"url", "active"}),
+}
+_NAMED_SECTIONS = frozenset({"remote", "branch", "submodule"})
+_PLAIN_VALUE = re.compile(r"[\w./-]{0,100}")
+
+
+@dataclass
+class CheckoutCopy:
+    """One scanned directory and the copy that the sandbox gets instead."""
+
+    original: Path
+    root: Path
+    label: str
+    run_name: str
+    # Path in the copy -> what changes when the file is written, and whether it is a file.
+    before: dict[str, tuple[int, int, int, bool]] = field(default_factory=dict)
+
+    @property
+    def tree(self) -> Path:
+        return self.root / "tree"
+
+
+_active: list[CheckoutCopy] = []
+
+
+# --- before the scan ----------------------------------------------------------------
+
+
+def protect_checkout(args: argparse.Namespace) -> list[str]:
+    """Point local sources at disposable copies; raises ``ValueError`` when one fails."""
+    messages = []
+    sources: list[dict[str, Any]] = []
+    for source in getattr(args, "local_sources", None) or []:
+        # Clones and staged specs are temporary already; only the operator's own
+        # directories ask for protected metadata.
+        if not source.get("protect_metadata") or source.get("original_path"):
+            sources.append(source)
+            continue
+        original = Path(str(source["source_path"])).expanduser().resolve()
+        copy = _make_copy(original, str(source.get("workspace_subdir") or ""), args.run_name)
+        sources.append({**source, "source_path": str(copy.tree), "original_path": str(original)})
+        messages.append(
+            f"The agents work in a disposable copy of {original}; your files stay unchanged. "
+            f"Edits they make are saved as {PATCH_NAME}.patch in the run directory."
+        )
+    args.local_sources = sources
+    return messages
+
+
+def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
+    root = Path(tempfile.mkdtemp(prefix="ai-raider-checkout-")).resolve()
+    copy = CheckoutCopy(original, root, label, run_name)
+    _active.append(copy)
+    try:
+        if root.is_relative_to(original):
+            raise ValueError(  # noqa: TRY301
+                f"the temporary directory {root.parent} lies inside {original}; set TMPDIR to a "
+                "directory outside of it"
+            )
+        shutil.copytree(original, copy.tree, symlinks=True, ignore=_skipped)
+        _clean_repositories(copy.tree)
+        copy.before = dict(_inventory(copy.tree))
+    except OSError as exc:
+        _discard(copy)
+        raise ValueError(f"{original} could not be copied for the scan: {exc}") from exc
+    except ValueError as exc:
+        _discard(copy)
+        raise ValueError(f"no safe copy of {original} could be made for the scan: {exc}") from exc
+    except BaseException:
+        _discard(copy)
+        raise
+    return copy
+
+
+def _skipped(directory: str, names: list[str]) -> set[str]:
+    """Leave out the runs directory, and entries that are no file, directory or link."""
+    # By identity: it may be a link to a directory elsewhere in the checkout.
+    runs = {(info.st_dev, info.st_ino) for info in _runs_dir_entries()}
+    skipped = set()
+    for name in names:
+        with contextlib.suppress(OSError):
+            info = os.lstat(os.path.join(directory, name))  # noqa: PTH118
+            mode = info.st_mode
+            if (info.st_dev, info.st_ino) in runs:
+                skipped.add(name)
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+                skipped.add(name)
+    return skipped
+
+
+def _runs_dir_entries() -> Iterator[os.stat_result]:
+    runs = runs_base_dir()
+    with contextlib.suppress(OSError):
+        yield runs.lstat()
+        yield runs.stat()
+
+
+def _clean_repositories(tree: Path) -> None:
+    """Rewrite the configuration of every repository in the copy; raises ``ValueError``.
+
+    CI checkouts keep access tokens in many places of it: headers, remote URLs, URL
+    rewrites, proxies, included files. So nothing is removed from the configuration,
+    but a new one is built from the few settings that git needs to read the repository.
+    """
+    for directory, names, files in os.walk(tree):
+        here = Path(directory)
+        # The second and third form are a bare or submodule repository, and a worktree.
+        # Below them, "config" can also be the name of a branch.
+        repository = "HEAD" in files and ({"objects", "refs"} <= set(names) or "commondir" in files)
+        if here.name != ".git" and not repository:
+            continue
+        for name in _CONFIGS.intersection((*files, *names)):
+            path = here / name
+            if path.is_symlink():
+                raise ValueError(f"{path.relative_to(tree)} is a symbolic link")
+            if path.is_file():
+                _rebuild_config(path)
+        # Git writes the URL it fetched from into these. The agents do not need them.
+        for name in files:
+            if name == "FETCH_HEAD" or "credential" in name.lower():
+                (here / name).unlink()
+        if "logs" in names and not (here / "logs").is_symlink():
+            names.remove("logs")
+            shutil.rmtree(here / "logs")
+
+
+def _rebuild_config(path: Path) -> None:
+    lines = [
+        "# Written by AI-Raider: only what git needs, so that no credentials are left.",
+    ]
+    for key, value in _config_entries(path):
+        section, _, rest = key.partition(".")
+        subsection, _, name = rest.rpartition(".")
+        section, name = section.lower(), name.lower()
+        kept = _allowed_value(section, subsection, name, value)
+        if kept is None:
+            continue
+        title = f"{section} {_quoted(subsection)}" if subsection else section
+        lines += [f"[{title}]", f"\t{name} = {_quoted(kept)}"]
+    mode = stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR
+    path.unlink()
+    path.write_text("\n".join([*lines, ""]), encoding="utf-8", errors="surrogateescape")
+    path.chmod(mode)
+
+
+def _config_entries(path: Path) -> list[tuple[str, str]]:
+    try:
+        result = run_git(None, "config", "--file", str(path), "--no-includes", "-z", "--list")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"its git configuration could not be read: {exc}") from exc
+    if result.returncode != 0:
+        raise ValueError(
+            f"its git configuration could not be read: {os.fsdecode(result.stderr).strip()}"
+        )
+    listing = result.stdout.decode("utf-8", errors="surrogateescape")
+    pairs = (entry.partition("\n") for entry in listing.split("\0") if entry)
+    # A key without a value is a boolean that is on.
+    return [(key, value if separator else "true") for key, separator, value in pairs]
+
+
+def _allowed_value(section: str, subsection: str, name: str, value: str) -> str | None:
+    """The value to keep for a setting, or ``None`` to leave the setting out."""
+    if section == "extensions" and not subsection:
+        # Git must know them all, or it would misread the repository.
+        return value if _PLAIN_VALUE.fullmatch(value) else None
+    if name not in _ALLOWED.get(section, frozenset()):
+        return None
+    if bool(subsection) != (section in _NAMED_SECTIONS):
+        return None
+    # A remote can be named by its URL.
+    if "://" in subsection or "@" in subsection:
+        return None
+    return _without_credentials(value) if name == "url" else value
+
+
+def _quoted(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'"{escaped}"'
+
+
+def _without_credentials(url: str) -> str | None:
+    """A URL that holds no password or token, or ``None`` when that is not certain."""
+    if "://" not in url:
+        # A local path, or the scp form user@host:path, which cannot hold a password.
+        return url if "::" not in url and url.count("@") <= 1 else None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https", "ssh", "git", "file"):
+        return None
+    user, _, host = parts.netloc.rpartition("@")
+    if parts.scheme == "ssh" and user and ":" not in user:
+        host = f"{user}@{host}"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+# --- after the scan -----------------------------------------------------------------
+
+
+def finish_checkout_copies() -> list[str]:
+    """Save what the agents changed, then delete the copies. Call it once the sandbox is gone."""
+    messages = []
+    while _active:
+        copy = _active[0]
+        try:
+            run_dir = run_dir_for(copy.run_name)
+            if run_dir.is_dir() and (patch := _save_changes(copy, run_dir)):
+                messages.append(f"Edits the agents made in the copy of {copy.original}: {patch}")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            logger.exception("saving the changes made in %s failed", copy.tree)
+            messages.append(f"WARNING: edits made in the copy of {copy.original} were not saved")
+        finally:
+            _discard(copy)
+    return messages
+
+
+def _discard(copy: CheckoutCopy) -> None:
+    if copy in _active:
+        _active.remove(copy)
+
+    def retry(function: Any, path: str, _error: BaseException) -> None:
+        # A directory without write permission keeps its entries from being removed.
+        with contextlib.suppress(OSError):
+            for place in (Path(path).parent, Path(path)):
+                if place.is_relative_to(copy.root) and not place.is_symlink():
+                    place.chmod(0o700)
+            function(path)
+
+    shutil.rmtree(copy.root, onexc=retry)
+    if copy.root.exists():
+        logger.warning("the disposable copy %s could not be deleted completely", copy.root)
+
+
+def _inventory(tree: Path) -> Iterator[tuple[str, tuple[int, int, int, bool]]]:
+    """Files and links below *tree*, without following links."""
+    for directory, names, files in os.walk(tree):
+        here = Path(directory)
+        if here == tree:
+            names[:] = [name for name in names if name not in _METADATA]
+        for name in (*files, *(n for n in names if (here / n).is_symlink())):
+            path = here / name
+            if here == tree and name in _METADATA:
+                continue
+            with contextlib.suppress(OSError):
+                info = path.lstat()
+                identity = (info.st_ino, info.st_ctime_ns, info.st_size)
+                yield (
+                    path.relative_to(tree).as_posix(),
+                    (*identity, stat.S_ISREG(info.st_mode)),
+                )
+
+
+def _read(root: Path, name: str) -> tuple[bytes, bool] | None:
+    """Content and executable bit of a regular file; ``None`` if a link is on the way."""
+    parts = name.split("/")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    if os.open not in os.supports_dir_fd:
+        path = root
+        for part in parts:
+            path /= part
+            if path.is_symlink():
+                return None
+        handle = os.open(path, flags | getattr(os, "O_BINARY", 0))
+    else:
+        handle = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        for index, part in enumerate(parts):
+            kind = os.O_DIRECTORY if index < len(parts) - 1 else 0
+            try:
+                following = os.open(part, flags | kind, dir_fd=handle)
+            finally:
+                os.close(handle)
+            handle = following
+    with os.fdopen(handle, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        content = stream.read(_MAX_FILE_BYTES + 1)
+    if len(content) > _MAX_FILE_BYTES:
+        raise ValueError("too large")
+    return content, bool(info.st_mode & stat.S_IXUSR)
+
+
+def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
+    after = dict(_inventory(copy.tree))
+    names = sorted(n for n in {*copy.before, *after} if copy.before.get(n) != after.get(n))
+    ignored = _ignored(
+        copy.original,
+        [
+            name
+            for name in names
+            # Git gives up on a path below something that is a file or link in the original.
+            if copy.before.keys().isdisjoint((name, *map(str, PurePosixPath(name).parents)))
+        ],
+    )
+    omitted: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="ai-raider-patch-") as scratch_name:
+        scratch = Path(scratch_name).resolve()
+        for side in ("a", "b"):
+            (scratch / side).mkdir()
+        count = size = 0
+        for name in names:
+            if name in ignored:
+                continue
+            try:
+                pair = _versions(copy, name, after)
+            except (OSError, ValueError):
+                pair = None
+            if pair is not None and pair[0] == pair[1]:
+                continue
+            weight = sum(len(version[0]) for version in pair or () if version)
+            if pair is None or count >= _MAX_PATCH_FILES or size + weight > _MAX_PATCH_INPUT:
+                omitted.append(name)
+                continue
+            count, size = count + 1, size + weight
+            for side, version in zip(("a", "b"), pair, strict=True):
+                if version is not None:
+                    path = scratch / side / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(version[0])
+                    path.chmod(0o755 if version[1] else 0o644)
+        diff = _diff(scratch) if count else b""
+    if not diff and not omitted:
+        return None
+    note = [
+        "Edits the agents made in the disposable copy of the scanned directory.",
+        "They are not reviewed. Read them before you apply any of them.",
+    ]
+    if ignored:
+        note.append(f"Left out: {len(ignored)} new file(s) that .gitignore excludes.")
+    if omitted:
+        note.append(f"Left out: {len(omitted)} link(s), large or unreadable file(s):")
+        note += [f"  {json.dumps(name)}" for name in omitted[:_MAX_LISTED]]
+    path = _free_name(run_dir, copy.label)
+    write_bytes(path, "\n".join([*note, "", ""]).encode() + diff)
+    return path
+
+
+def _versions(
+    copy: CheckoutCopy, name: str, after: dict[str, tuple[int, int, int, bool]]
+) -> tuple[tuple[bytes, bool] | None, tuple[bytes, bool] | None] | None:
+    """The file before and after, or ``None`` when a patch cannot show the difference."""
+    old, new = copy.before.get(name), after.get(name)
+    if (old and not old[3]) or (new and not new[3]) or ".git" in name.lower().split("/"):
+        return None
+    # The original is read only at paths it had as a plain file: a link there may lead
+    # to any file of the host, and the agents choose the names in the copy.
+    before = _read(copy.original, name) if old else None
+    now = _read(copy.tree, name) if new else None
+    if (old and before is None) or (new and now is None):
+        return None
+    return before, now
+
+
+def _ignored(original: Path, names: list[str]) -> set[str]:
+    """New files that the project ignores, such as build output."""
+    if not names:
+        return set()
+    try:
+        data = b"\0".join(os.fsencode(name) for name in names) + b"\0"
+        result = run_git(original, "check-ignore", "-z", "--stdin", data=data)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {os.fsdecode(name) for name in result.stdout.split(b"\0") if name}
+
+
+def _diff(scratch: Path) -> bytes:
+    result = subprocess.run(  # noqa: S603
+        [
+            *("git", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-renames"),
+            *("--no-color", "--no-prefix", "--binary", "a", "b"),
+        ],
+        cwd=scratch,
+        capture_output=True,
+        check=False,
+        timeout=_GIT_TIMEOUT,
+        env={
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CEILING_DIRECTORIES": str(scratch.parent),
+        },
+    )
+    if result.returncode not in (0, 1):
+        raise ValueError(result.stderr.decode("utf-8", errors="replace").strip())
+    return result.stdout
+
+
+def _free_name(run_dir: Path, label: str) -> Path:
+    """A name no earlier part of a resumed run, or other target, has used."""
+    path = run_dir / f"{PATCH_NAME}.patch"
+    if os.path.lexists(path) and label:
+        path = run_dir / f"{PATCH_NAME}-{label}.patch"
+    number = 2
+    while os.path.lexists(path):
+        path = run_dir / f"{PATCH_NAME}-{number}.patch"
+        number += 1
+    return path
+
+
+@atexit.register
+def _discard_all() -> None:
+    while _active:
+        _discard(_active[0])
+
+
+__all__ = ["PATCH_NAME", "CheckoutCopy", "finish_checkout_copies", "protect_checkout"]

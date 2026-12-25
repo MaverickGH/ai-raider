@@ -5,6 +5,9 @@ from __future__ import annotations
 import shlex
 from typing import TYPE_CHECKING, Any
 
+from airaider.interface.terminal_text import sanitize_terminal_text
+from airaider.report.unfinished import unfinished_line
+
 
 if TYPE_CHECKING:
     import argparse
@@ -37,13 +40,19 @@ def is_paused(run_record: Mapping[str, Any]) -> bool:
 
 
 def stop_notice(run_record: Mapping[str, Any]) -> str | None:
-    """Why a run was ended early, when its status alone would not say so."""
-    stop = run_record.get("stop")
-    if not isinstance(stop, dict) or stop.get("reason") != "budget_unknown":
+    """Why a run ended before its final report, and what to change. None when it finished."""
+    line = unfinished_line(run_record)
+    if line is None:
         return None
-    detail = " ".join(str(stop.get("detail") or "").split())
-    cause, action = _CAUSES["budget_unknown"]
-    return f"{cause}\n{detail}.\nThe scan is not finished. {action}, and resume it."
+    stop = run_record.get("stop")
+    stop = stop if isinstance(stop, dict) else {}
+    lines = [line]
+    if detail := " ".join(str(stop.get("detail") or "").split()):
+        lines.append(sanitize_terminal_text(detail[:300]))
+    if stop.get("reason") in ("budget_unknown", "budget_exceeded"):
+        reason = "budget" if stop["reason"] == "budget_exceeded" else "budget_unknown"
+        lines.append(f"{_CAUSES[reason][1]}, and resume it.")
+    return "\n".join(lines)
 
 
 def resume_command(args: argparse.Namespace, reason: str) -> str:
@@ -77,7 +86,7 @@ def pause_notice(args: argparse.Namespace, run_record: Mapping[str, Any]) -> str
     if detail and reason == "budget_unknown":
         lines.append(detail)
     elif detail and reason != "budget":
-        lines.append(f"Provider message: {detail[:300]}")
+        lines.append(f"Provider message: {sanitize_terminal_text(detail[:300])}")
     lines += [
         "The scan is not finished. Findings and agent progress are saved.",
         f"{action}, then continue with:",

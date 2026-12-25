@@ -420,6 +420,26 @@ def test_a_reported_cost_does_not_hide_calls_that_bypass_litellm(
     assert ledger.priced_requests == 2
 
 
+def test_a_dedupe_call_does_not_replace_the_spend_of_the_main_model(
+    configure: Callable[..., Settings],
+) -> None:
+    """Review finding 3, through the calls the scan itself makes."""
+    configure(AIRAIDER_LLM="openai/gpt-priced", AIRAIDER_DEDUPE_MODEL="anthropic/claude-haiku-4-5")
+    report_state = ReportState("dedupe-cost")
+    set_global_report_state(report_state)
+    report_state.record_sdk_usage(agent_id="root", model="openai/gpt-priced", usage=_usage())
+    before = report_state.get_total_llm_cost()
+    reply = litellm.ModelResponse(model="claude-haiku-4-5")
+    reply._hidden_params = {"response_cost": 0.004}
+    litellm_cost_callback({"model": "claude-haiku-4-5"}, reply)
+    report_state.record_sdk_usage(
+        agent_id="dedupe", model="anthropic/claude-haiku-4-5", usage=_usage(2000, 200)
+    )
+
+    assert before == pytest.approx(5.0)
+    assert report_state.get_total_llm_cost() == pytest.approx(5.004)
+
+
 def test_a_reply_without_token_counts_is_unpriced(configure: Callable[..., Settings]) -> None:
     configure(AIRAIDER_LLM="openai/gpt-priced")
     ledger = LLMUsageLedger()
@@ -578,7 +598,7 @@ def test_a_stopped_run_is_not_reported_as_clean(state: ReportState) -> None:
     assert "--allow-unpriced" in (stop_notice(state.run_record) or "")
 
     state.set_scan_config({"targets": []})
-    assert stop_notice(state.run_record) is None
+    assert "stop" not in state.run_record
 
 
 def test_the_resume_command_repeats_the_price_options() -> None:

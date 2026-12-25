@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
-from airaider.core import paths
+# First: it moves the home directory before the package computes paths in it.
+from tests import isolated_home  # isort: split
+
+
+from airaider.config import loader
+from airaider.core import paths, run_files
+from airaider.core.run_files import unpin_runs_dir
 from airaider.report.i18n import set_report_lang
 from airaider.report.model_prices import run_prices
 from airaider.report.state import set_global_report_state
@@ -19,13 +26,26 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_home() -> Iterator[None]:
+    """Start every test without saved settings, and without settings read by another one."""
+    shutil.rmtree(isolated_home.HOME / ".ai-raider", ignore_errors=True)
+    loader._cached = None
+    loader._override = None
+    yield
+    loader._cached = None
+    loader._override = None
+    unpin_runs_dir()
+    run_files._roots.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_mcp_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
     """Keep the whole suite from reading the developer's real MCP config.
 
     ``run_airaider_scan`` connects the MCP servers listed in
-    ``~/.airaider/mcp-servers.json`` and threads an inventory of them into the
+    ``~/.ai-raider/mcp-servers.json`` and threads an inventory of them into the
     prompt context. Without isolation, any test that drives the runner on a
     machine that has a real config would do real network I/O and see MCP
     connections it never asked for. Point the loader at a path that does not

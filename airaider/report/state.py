@@ -16,13 +16,24 @@ from uuid import uuid4
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.run_files import make_dir, move, read_text
+from airaider.report.audit import AuditContext, load_context
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
 from airaider.report.i18n import get_report_lang
-from airaider.report.lifecycle import DERIVED_KEYS, active_triage, annotate
+from airaider.report.lifecycle import (
+    DERIVED_KEYS,
+    active_triage,
+    active_triage_source,
+    annotate,
+)
+from airaider.report.markdown import write_markdown_report
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
+from airaider.report.severity import peak_severity
+from airaider.report.signoff import CHANGED, SIGNED
+from airaider.report.unfinished import STATUS_REASONS, is_finished
 from airaider.report.writer import (
     is_safe_id,
     read_run_record,
@@ -31,6 +42,8 @@ from airaider.report.writer import (
     write_vulnerabilities,
 )
 from airaider.telemetry import posthog, scarf
+from airaider.utils.git_command import run_git
+from airaider.utils.surrogates import writable
 
 
 if TYPE_CHECKING:
@@ -175,18 +188,12 @@ def _git_head(repo_path: str) -> tuple[str | None, str | None]:
 
     def _run(args: list[str]) -> str | None:
         try:
-            result = subprocess.run(  # noqa: S603
-                ["git", "-C", str(path), *args],  # noqa: S607
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=5,
-            )
+            result = run_git(path, *args, timeout=5)
         except (OSError, subprocess.SubprocessError):
             return None
         if result.returncode != 0:
             return None
-        return result.stdout.strip() or None
+        return result.stdout.decode("utf-8", errors="replace").strip() or None
 
     commit = _run(["rev-parse", "HEAD"])
     branch = _run(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -271,7 +278,7 @@ class ReportState:
         if self._run_dir is None:
             run_dir_name = self.run_name if self.run_name else self.run_id
             self._run_dir = run_dir_for(run_dir_name)
-            self._run_dir.mkdir(parents=True, exist_ok=True)
+            make_dir(self._run_dir)
 
         return self._run_dir
 
@@ -291,7 +298,7 @@ class ReportState:
         a corrupt ``vulnerabilities.json`` would let the next vuln
         allocate ``vuln-0001`` and overwrite the prior MD on disk
         (data loss). Caller is expected to fail the run loud and let
-        the user inspect ``{run_dir}`` or pick a fresh ``--run-name``.
+        the user inspect ``{run_dir}`` or start a new scan.
         """
         run_dir = self.get_run_dir()
 
@@ -313,7 +320,7 @@ class ReportState:
         json_path = run_dir / "vulnerabilities.json"
         if json_path.exists():
             try:
-                data = json.loads(json_path.read_text(encoding="utf-8"))
+                data = json.loads(read_text(json_path))
             except (OSError, json.JSONDecodeError) as exc:
                 raise RuntimeError(
                     f"vulnerabilities.json at {json_path} is corrupt ({exc}); "
@@ -452,6 +459,7 @@ class ReportState:
             report["agent_id"] = agent_id
         if agent_name:
             report["agent_name"] = agent_name
+        report = writable(report)
 
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
@@ -518,7 +526,7 @@ class ReportState:
                     continue
             if report.get(key) == value:
                 continue
-            changed[key] = value
+            changed[key] = writable(value)
 
         superseded = {
             dependent
@@ -555,6 +563,7 @@ class ReportState:
         history.append(entry)
 
         revised = {**report, **changed}
+        history = writable(history)
         for dependent in superseded:
             revised.pop(dependent, None)
         revised["update_history"] = history
@@ -590,10 +599,9 @@ class ReportState:
     ) -> dict[str, Any] | None:
         """Withdraw a report from the run, keeping a record of the withdrawal.
 
-        Returns the removed report, or ``None`` when the id is unknown. Every
-        agent in a run shares one trust boundary, so any of them may withdraw
-        any report (just as any of them may revise one); the run record keeps
-        who filed it, who withdrew it and why. The report leaves
+        Returns the removed report, or ``None`` when the id is unknown. The
+        tool that agents call decides who may withdraw a report; the run record
+        keeps who filed it, who withdrew it, its highest severity and why. The report leaves
         ``vulnerability_reports`` and its rendered artifacts, and its id is
         never reissued.
 
@@ -611,6 +619,7 @@ class ReportState:
             "id": report_id,
             "title": report.get("title"),
             "severity": report.get("severity"),
+            "peak_severity": peak_severity(report),
             "filed_at": report.get("timestamp"),
             "deleted_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "reason": delete_reason.strip()[:500],
@@ -622,6 +631,7 @@ class ReportState:
         if deleted_by_agent_name:
             entry["agent_name"] = deleted_by_agent_name
 
+        entry = writable(entry)
         position = self.vulnerability_reports.index(report)
         was_saved = report_id in self._saved_vuln_ids
         history = self._deleted_vulnerability_reports()
@@ -660,8 +670,7 @@ class ReportState:
         withdrawn_dir = runtime_state_dir(run_dir) / "withdrawn"
         try:
             if md_path.exists():
-                withdrawn_dir.mkdir(parents=True, exist_ok=True)
-                md_path.replace(withdrawn_dir / md_path.name)
+                move(md_path, withdrawn_dir / md_path.name)
         except OSError:
             logger.exception("could not move %s out of the findings", md_path)
 
@@ -778,6 +787,7 @@ class ReportState:
             "recommendations": recommendations.strip(),
             "success": True,
         }
+        self.scan_results = writable(self.scan_results)
 
         self.final_scan_result = self._format_final_scan_result(self.scan_results)
         self.run_record["scan_results"] = self.scan_results
@@ -837,6 +847,8 @@ class ReportState:
                 "diff_base": config.get("diff_base"),
                 # Persist the report language so the viewer PDF matches this run.
                 "report_lang": get_report_lang(),
+                # Which decisions applied, and which were ignored as untrusted.
+                "triage_source": active_triage_source(),
                 "skills": list(config.get("skills") or []),
             }
         )
@@ -856,6 +868,7 @@ class ReportState:
             self.run_record["status"] = status
 
         self._sync_llm_usage_record()
+        self._record_tool_version()
         self._save_artifacts()
 
     def mark_paused(self, reason: str, detail: str) -> None:
@@ -865,10 +878,19 @@ class ReportState:
 
     def mark_stopped(self, reason: str, detail: str) -> None:
         """Record why the run was ended early, for a cause its status does not tell."""
-        self.run_record["stop"] = {"reason": reason, "detail": detail}
+        if is_finished(self.run_record):
+            return  # The final report was already delivered; nothing was cut short.
+        # The first cause is the real one; what follows it is the shutdown.
+        self.run_record.setdefault("stop", {"reason": reason, "detail": detail})
         self.save_run_data()
 
     def cleanup(self, status: str = "stopped") -> None:
+        ended = self.run_record.get("status")
+        if ended not in {"completed", "paused"} and "stop" not in self.run_record:
+            # A status the run already ended with outranks the plain "stopped" of the exit.
+            final = ended if ended in {"failed", "interrupted"} else status
+            if reason := STATUS_REASONS.get(str(final)):
+                self.run_record["stop"] = {"reason": reason, "detail": ""}
         self.save_run_data(status=status)
 
     def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
@@ -934,11 +956,32 @@ class ReportState:
         write_retest(run_dir, document)
         return document
 
+    def _record_tool_version(self) -> None:
+        """Note every version that worked on the run; a resume may use a newer one."""
+        recorded = self.run_record.get("tool_versions")
+        versions = list(recorded) if isinstance(recorded, list) else []
+        current = _airaider_version()
+        if current and current not in versions:
+            self.run_record["tool_versions"] = [*versions, current]
+
+    def _audit_context(
+        self, run_dir: Path, reports: list[dict[str, Any]], coverage: dict[str, Any] | None
+    ) -> AuditContext:
+        try:
+            context = load_context(run_dir, self.run_record, reports, coverage)
+        except Exception:
+            logger.exception("audit context failed; the report counts as not reviewed")
+            return AuditContext(self.run_record, reports, coverage)
+        if context.signoff_state == SIGNED:
+            # The run is being written again, so what the tester reviewed is not final.
+            context.signoff_state = CHANGED
+        return context
+
     def _save_artifacts(self) -> None:
         """Write scan artifacts under ``run_dir``; a write failure is logged."""
         try:
             self._write_artifacts()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             logger.exception("Failed to save scan data")
 
     def _write_artifacts(self) -> None:
@@ -956,7 +999,7 @@ class ReportState:
 
     def _write_artifacts_now(self) -> None:
         run_dir = self.get_run_dir()
-        run_dir.mkdir(parents=True, exist_ok=True)
+        make_dir(run_dir)
         reports = self._annotated_reports()
         retest = self._retest_document(run_dir)
 
@@ -967,8 +1010,14 @@ class ReportState:
             except OSError:
                 logger.exception("coverage.json write failed (non-fatal)")
 
-        if self.final_scan_result or retest is not None:
-            write_executive_report(run_dir, self.final_scan_result or "", retest)
+        audit = self._audit_context(run_dir, reports, coverage)
+        ended_early = self.end_time is not None and not is_finished(self.run_record)
+        if self.final_scan_result or retest is not None or ended_early:
+            try:
+                write_markdown_report(run_dir, audit, self.final_scan_result or "", retest)
+            except Exception:
+                logger.exception("audit sections failed; writing the plain report")
+                write_executive_report(run_dir, self.final_scan_result or "", retest)
 
         # An index is written for an empty list too once a report was
         # deleted, or the CSV/JSON on disk would still list it.
@@ -1004,6 +1053,7 @@ class ReportState:
                 reports,
                 self.final_scan_result,
                 retest,
+                audit,
             )
         except Exception:
             logger.exception("HTML report write failed (non-fatal)")

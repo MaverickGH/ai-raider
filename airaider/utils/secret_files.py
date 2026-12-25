@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import contextlib
 import os
-from typing import TYPE_CHECKING
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
+import tempfile
+from pathlib import Path
 
 
 SECRET_FILE_MODE = 0o600
@@ -15,11 +11,10 @@ SECRET_FILE_MODE = 0o600
 def write_secret_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with contextlib.suppress(FileNotFoundError):
-        tmp.unlink()
-
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, SECRET_FILE_MODE)
+    # A name of its own for every writer: two processes may save the same file at once.
+    # mkstemp creates the file with mode 0600.
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -32,6 +27,13 @@ def write_secret_text(path: Path, text: str) -> None:
     except BaseException as exc:
         _cleanup_tmp(tmp, exc)
         raise
+
+
+def make_private(path: Path) -> None:
+    """Make sure *path* exists and only its owner can read it, before data goes into it."""
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT, SECRET_FILE_MODE))
+    if path.is_file():
+        path.chmod(SECRET_FILE_MODE)
 
 
 def _cleanup_tmp(tmp: Path, cause: BaseException) -> None:

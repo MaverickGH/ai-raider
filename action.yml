@@ -33,7 +33,7 @@ inputs:
     required: false
     default: "en"
   fail-on-findings:
-    description: "Fail the job (exit 2) when validated vulnerabilities are found. Only the exact value false turns this off; errors always fail the job."
+    description: "Fail the job (exit 2) when validated vulnerabilities are found. Only the exact value false turns this off; errors and scans that did not finish, for example at max-budget, always fail the job."
     required: false
     default: "true"
   fail-on:
@@ -57,9 +57,12 @@ runs:
   using: "composite"
   steps:
     - name: Install uv
-      uses: astral-sh/setup-uv@v5
+      # A tag can be moved, and this step runs with the caller's secrets.
+      uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
       with:
-        python-version: ${{ inputs.python-version }}
+        version: "0.11.21"
+      env:
+        UV_NO_CONFIG: "1"
 
     - name: Install AI-Raider
       shell: bash
@@ -67,10 +70,19 @@ runs:
       # them into `run:` would let their text be executed as shell code.
       env:
         ACTION_PATH: ${{ github.action_path }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+        # This step starts in the checkout under test. uv would follow a uv.toml or
+        # pyproject.toml found there, for example to another package index, and so
+        # let the author of a pull request run code on the runner.
+        UV_NO_CONFIG: "1"
       # uv's managed Python is externally-managed, so `uv pip install --system`
-      # is refused on the runner. setup-uv already created a venv (VIRTUAL_ENV);
-      # install into it and put its bin on PATH so `ai-raider` resolves below.
+      # is refused on the runner. Install into a venv of our own, outside of the
+      # checkout, and put its bin on PATH so `ai-raider` resolves below.
       run: |
+        VIRTUAL_ENV="$(mktemp -d "${RUNNER_TEMP}/ai-raider.XXXXXX")/venv"
+        export VIRTUAL_ENV
+        cd "$ACTION_PATH"
+        uv venv --python "$PYTHON_VERSION" "$VIRTUAL_ENV"
         uv pip install -e "$ACTION_PATH"
         echo "${VIRTUAL_ENV}/bin" >> "$GITHUB_PATH"
 
@@ -150,8 +162,8 @@ runs:
         echo "sarif=${sarif}" >> "$GITHUB_OUTPUT"
         echo "AI-Raider exit code: ${code}"
 
-        # 0 clean, 2 vulnerabilities found, anything else is an error (1 includes a
-        # scan that paused with work left).
+        # 0 finished and clean, 2 vulnerabilities found, anything else is an error or a
+        # scan that did not finish (budget reached, model refusal, pause).
         if [ "$code" -eq 2 ]; then
           # The argument parser also exits 2, before any run exists. That is a
           # broken configuration, and must not pass as "findings, but allowed".

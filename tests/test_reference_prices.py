@@ -20,6 +20,7 @@ from airaider.config.settings import Settings
 from airaider.interface.budget_check import check_budget_prices, wait_for_reported_costs
 from airaider.interface.utils import build_final_stats_text
 from airaider.report import model_prices, pricing
+from airaider.report.audit import AuditContext
 from airaider.report.html import _header
 from airaider.report.i18n import set_report_lang
 from airaider.report.model_prices import (
@@ -269,8 +270,9 @@ def test_reports_and_the_console_say_estimate(state: ReportState, lang: str, lab
     usage = state.get_total_llm_usage()
     try:
         set_report_lang(lang)
-        assert label in _header({"llm_usage": usage}, {})
-        assert label not in _header({"llm_usage": {**usage, "cost_is_estimate": False}}, {})
+        assert label in _header(AuditContext({"llm_usage": usage}, []), {})
+        exact = {**usage, "cost_is_estimate": False}
+        assert label not in _header(AuditContext({"llm_usage": exact}, []), {})
     finally:
         set_report_lang("en")
     assert "(estimate)" in build_final_stats_text(state).plain

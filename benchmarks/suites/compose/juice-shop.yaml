@@ -1,0 +1,4 @@
+# bkimminich/juice-shop:v20.5.0
+services:
+  app:
+    image: bkimminich/juice-shop@sha256:c9fee339f833aafdcd7da115c9b99409f2766de5e2882f0267838efafbfedd09

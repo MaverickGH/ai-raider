@@ -1,0 +1,902 @@
+{
+  "id": "owasp_wstg",
+  "name": "OWASP WSTG",
+  "version": "4.2",
+  "id_format": "{id}",
+  "source": "https://owasp.org/www-project-web-security-testing-guide/v42/",
+  "verified_against": "https://github.com/OWASP/wstg/tree/v4.2/document/4-Web_Application_Security_Testing (test ids and titles, complete)",
+  "verified_on": "2026-12-25",
+  "license": "CC BY-SA 4.0, OWASP Foundation",
+  "basis": "WSTG publishes no CWE list. The CWE and risk-area tables are maintained by this project: a weakness is linked only to a test whose title or text covers it. Weaknesses without a v4.2 test (deserialization, mass assignment, race conditions, JWT) stay unmapped.",
+  "categories": {
+    "INFO": "Information Gathering",
+    "CONF": "Configuration and Deployment Management Testing",
+    "IDNT": "Identity Management Testing",
+    "ATHN": "Authentication Testing",
+    "ATHZ": "Authorization Testing",
+    "SESS": "Session Management Testing",
+    "INPV": "Input Validation Testing",
+    "ERRH": "Testing for Error Handling",
+    "CRYP": "Testing for Weak Cryptography",
+    "BUSL": "Business Logic Testing",
+    "CLNT": "Client-side Testing",
+    "APIT": "API Testing"
+  },
+  "items": {
+    "WSTG-INFO-01": "Conduct Search Engine Discovery Reconnaissance for Information Leakage",
+    "WSTG-INFO-02": "Fingerprint Web Server",
+    "WSTG-INFO-03": "Review Webserver Metafiles for Information Leakage",
+    "WSTG-INFO-04": "Enumerate Applications on Webserver",
+    "WSTG-INFO-05": "Review Webpage Content for Information Leakage",
+    "WSTG-INFO-06": "Identify Application Entry Points",
+    "WSTG-INFO-07": "Map Execution Paths Through Application",
+    "WSTG-INFO-08": "Fingerprint Web Application Framework",
+    "WSTG-INFO-09": "Fingerprint Web Application",
+    "WSTG-INFO-10": "Map Application Architecture",
+    "WSTG-CONF-01": "Test Network Infrastructure Configuration",
+    "WSTG-CONF-02": "Test Application Platform Configuration",
+    "WSTG-CONF-03": "Test File Extensions Handling for Sensitive Information",
+    "WSTG-CONF-04": "Review Old Backup and Unreferenced Files for Sensitive Information",
+    "WSTG-CONF-05": "Enumerate Infrastructure and Application Admin Interfaces",
+    "WSTG-CONF-06": "Test HTTP Methods",
+    "WSTG-CONF-07": "Test HTTP Strict Transport Security",
+    "WSTG-CONF-08": "Test RIA Cross Domain Policy",
+    "WSTG-CONF-09": "Test File Permission",
+    "WSTG-CONF-10": "Test for Subdomain Takeover",
+    "WSTG-CONF-11": "Test Cloud Storage",
+    "WSTG-IDNT-01": "Test Role Definitions",
+    "WSTG-IDNT-02": "Test User Registration Process",
+    "WSTG-IDNT-03": "Test Account Provisioning Process",
+    "WSTG-IDNT-04": "Testing for Account Enumeration and Guessable User Account",
+    "WSTG-IDNT-05": "Testing for Weak or Unenforced Username Policy",
+    "WSTG-ATHN-01": "Testing for Credentials Transported over an Encrypted Channel",
+    "WSTG-ATHN-02": "Testing for Default Credentials",
+    "WSTG-ATHN-03": "Testing for Weak Lock Out Mechanism",
+    "WSTG-ATHN-04": "Testing for Bypassing Authentication Schema",
+    "WSTG-ATHN-05": "Testing for Vulnerable Remember Password",
+    "WSTG-ATHN-06": "Testing for Browser Cache Weaknesses",
+    "WSTG-ATHN-07": "Testing for Weak Password Policy",
+    "WSTG-ATHN-08": "Testing for Weak Security Question Answer",
+    "WSTG-ATHN-09": "Testing for Weak Password Change or Reset Functionalities",
+    "WSTG-ATHN-10": "Testing for Weaker Authentication in Alternative Channel",
+    "WSTG-ATHZ-01": "Testing Directory Traversal File Include",
+    "WSTG-ATHZ-02": "Testing for Bypassing Authorization Schema",
+    "WSTG-ATHZ-03": "Testing for Privilege Escalation",
+    "WSTG-ATHZ-04": "Testing for Insecure Direct Object References",
+    "WSTG-SESS-01": "Testing for Session Management Schema",
+    "WSTG-SESS-02": "Testing for Cookies Attributes",
+    "WSTG-SESS-03": "Testing for Session Fixation",
+    "WSTG-SESS-04": "Testing for Exposed Session Variables",
+    "WSTG-SESS-05": "Testing for Cross Site Request Forgery",
+    "WSTG-SESS-06": "Testing for Logout Functionality",
+    "WSTG-SESS-07": "Testing Session Timeout",
+    "WSTG-SESS-08": "Testing for Session Puzzling",
+    "WSTG-SESS-09": "Testing for Session Hijacking",
+    "WSTG-INPV-01": "Testing for Reflected Cross Site Scripting",
+    "WSTG-INPV-02": "Testing for Stored Cross Site Scripting",
+    "WSTG-INPV-03": "Testing for HTTP Verb Tampering",
+    "WSTG-INPV-04": "Testing for HTTP Parameter Pollution",
+    "WSTG-INPV-05": "Testing for SQL Injection",
+    "WSTG-INPV-06": "Testing for LDAP Injection",
+    "WSTG-INPV-07": "Testing for XML Injection",
+    "WSTG-INPV-08": "Testing for SSI Injection",
+    "WSTG-INPV-09": "Testing for XPath Injection",
+    "WSTG-INPV-10": "Testing for IMAP SMTP Injection",
+    "WSTG-INPV-11": "Testing for Code Injection",
+    "WSTG-INPV-12": "Testing for Command Injection",
+    "WSTG-INPV-13": "Testing for Format String Injection",
+    "WSTG-INPV-14": "Testing for Incubated Vulnerability",
+    "WSTG-INPV-15": "Testing for HTTP Splitting Smuggling",
+    "WSTG-INPV-16": "Testing for HTTP Incoming Requests",
+    "WSTG-INPV-17": "Testing for Host Header Injection",
+    "WSTG-INPV-18": "Testing for Server-side Template Injection",
+    "WSTG-INPV-19": "Testing for Server-Side Request Forgery",
+    "WSTG-ERRH-01": "Testing for Improper Error Handling",
+    "WSTG-ERRH-02": "Testing for Stack Traces",
+    "WSTG-CRYP-01": "Testing for Weak Transport Layer Security",
+    "WSTG-CRYP-02": "Testing for Padding Oracle",
+    "WSTG-CRYP-03": "Testing for Sensitive Information Sent via Unencrypted Channels",
+    "WSTG-CRYP-04": "Testing for Weak Encryption",
+    "WSTG-BUSL-01": "Test Business Logic Data Validation",
+    "WSTG-BUSL-02": "Test Ability to Forge Requests",
+    "WSTG-BUSL-03": "Test Integrity Checks",
+    "WSTG-BUSL-04": "Test for Process Timing",
+    "WSTG-BUSL-05": "Test Number of Times a Function Can Be Used Limits",
+    "WSTG-BUSL-06": "Testing for the Circumvention of Work Flows",
+    "WSTG-BUSL-07": "Test Defenses Against Application Misuse",
+    "WSTG-BUSL-08": "Test Upload of Unexpected File Types",
+    "WSTG-BUSL-09": "Test Upload of Malicious Files",
+    "WSTG-CLNT-01": "Testing for DOM-Based Cross Site Scripting",
+    "WSTG-CLNT-02": "Testing for JavaScript Execution",
+    "WSTG-CLNT-03": "Testing for HTML Injection",
+    "WSTG-CLNT-04": "Testing for Client-side URL Redirect",
+    "WSTG-CLNT-05": "Testing for CSS Injection",
+    "WSTG-CLNT-06": "Testing for Client-side Resource Manipulation",
+    "WSTG-CLNT-07": "Testing Cross Origin Resource Sharing",
+    "WSTG-CLNT-08": "Testing for Cross Site Flashing",
+    "WSTG-CLNT-09": "Testing for Clickjacking",
+    "WSTG-CLNT-10": "Testing WebSockets",
+    "WSTG-CLNT-11": "Testing Web Messaging",
+    "WSTG-CLNT-12": "Testing Browser Storage",
+    "WSTG-CLNT-13": "Testing for Cross Site Script Inclusion",
+    "WSTG-APIT-01": "Testing GraphQL"
+  },
+  "cwe": {
+    "CWE-22": [
+      "WSTG-ATHZ-01"
+    ],
+    "CWE-23": [
+      "WSTG-ATHZ-01"
+    ],
+    "CWE-24": [
+      "WSTG-ATHZ-01"
+    ],
+    "CWE-35": [
+      "WSTG-ATHZ-01"
+    ],
+    "CWE-36": [
+      "WSTG-ATHZ-01"
+    ],
+    "CWE-73": [
+      "WSTG-ATHZ-01"
+    ],
+    "CWE-77": [
+      "WSTG-INPV-12"
+    ],
+    "CWE-78": [
+      "WSTG-INPV-12"
+    ],
+    "CWE-79": [
+      "WSTG-INPV-01",
+      "WSTG-INPV-02",
+      "WSTG-CLNT-01"
+    ],
+    "CWE-80": [
+      "WSTG-INPV-01",
+      "WSTG-INPV-02",
+      "WSTG-CLNT-01"
+    ],
+    "CWE-87": [
+      "WSTG-INPV-01",
+      "WSTG-INPV-02",
+      "WSTG-CLNT-01"
+    ],
+    "CWE-88": [
+      "WSTG-INPV-12"
+    ],
+    "CWE-89": [
+      "WSTG-INPV-05"
+    ],
+    "CWE-90": [
+      "WSTG-INPV-06"
+    ],
+    "CWE-91": [
+      "WSTG-INPV-07"
+    ],
+    "CWE-94": [
+      "WSTG-INPV-11"
+    ],
+    "CWE-95": [
+      "WSTG-INPV-11"
+    ],
+    "CWE-97": [
+      "WSTG-INPV-08"
+    ],
+    "CWE-98": [
+      "WSTG-ATHZ-01",
+      "WSTG-INPV-11"
+    ],
+    "CWE-113": [
+      "WSTG-INPV-15"
+    ],
+    "CWE-134": [
+      "WSTG-INPV-13"
+    ],
+    "CWE-204": [
+      "WSTG-IDNT-04"
+    ],
+    "CWE-209": [
+      "WSTG-ERRH-01"
+    ],
+    "CWE-215": [
+      "WSTG-CONF-02"
+    ],
+    "CWE-235": [
+      "WSTG-INPV-04"
+    ],
+    "CWE-269": [
+      "WSTG-ATHZ-03"
+    ],
+    "CWE-276": [
+      "WSTG-CONF-09"
+    ],
+    "CWE-284": [
+      "WSTG-ATHZ-02"
+    ],
+    "CWE-285": [
+      "WSTG-ATHZ-02"
+    ],
+    "CWE-287": [
+      "WSTG-ATHN-04"
+    ],
+    "CWE-288": [
+      "WSTG-ATHN-04"
+    ],
+    "CWE-290": [
+      "WSTG-ATHN-04"
+    ],
+    "CWE-295": [
+      "WSTG-CRYP-01"
+    ],
+    "CWE-306": [
+      "WSTG-ATHN-04"
+    ],
+    "CWE-307": [
+      "WSTG-ATHN-03"
+    ],
+    "CWE-319": [
+      "WSTG-CRYP-03"
+    ],
+    "CWE-326": [
+      "WSTG-CRYP-04"
+    ],
+    "CWE-327": [
+      "WSTG-CRYP-04"
+    ],
+    "CWE-328": [
+      "WSTG-CRYP-04"
+    ],
+    "CWE-352": [
+      "WSTG-SESS-05"
+    ],
+    "CWE-384": [
+      "WSTG-SESS-03"
+    ],
+    "CWE-425": [
+      "WSTG-ATHZ-02"
+    ],
+    "CWE-434": [
+      "WSTG-BUSL-08",
+      "WSTG-BUSL-09"
+    ],
+    "CWE-444": [
+      "WSTG-INPV-15"
+    ],
+    "CWE-489": [
+      "WSTG-CONF-02"
+    ],
+    "CWE-521": [
+      "WSTG-ATHN-07"
+    ],
+    "CWE-523": [
+      "WSTG-ATHN-01"
+    ],
+    "CWE-525": [
+      "WSTG-ATHN-06"
+    ],
+    "CWE-530": [
+      "WSTG-CONF-04"
+    ],
+    "CWE-538": [
+      "WSTG-CONF-04"
+    ],
+    "CWE-564": [
+      "WSTG-INPV-05"
+    ],
+    "CWE-566": [
+      "WSTG-ATHZ-04"
+    ],
+    "CWE-598": [
+      "WSTG-SESS-04"
+    ],
+    "CWE-601": [
+      "WSTG-CLNT-04"
+    ],
+    "CWE-611": [
+      "WSTG-INPV-07"
+    ],
+    "CWE-613": [
+      "WSTG-SESS-06",
+      "WSTG-SESS-07"
+    ],
+    "CWE-614": [
+      "WSTG-SESS-02"
+    ],
+    "CWE-615": [
+      "WSTG-INFO-05"
+    ],
+    "CWE-620": [
+      "WSTG-ATHN-09"
+    ],
+    "CWE-639": [
+      "WSTG-ATHZ-04"
+    ],
+    "CWE-640": [
+      "WSTG-ATHN-09"
+    ],
+    "CWE-643": [
+      "WSTG-INPV-09"
+    ],
+    "CWE-650": [
+      "WSTG-INPV-03"
+    ],
+    "CWE-732": [
+      "WSTG-CONF-09"
+    ],
+    "CWE-759": [
+      "WSTG-CRYP-04"
+    ],
+    "CWE-760": [
+      "WSTG-CRYP-04"
+    ],
+    "CWE-776": [
+      "WSTG-INPV-07"
+    ],
+    "CWE-799": [
+      "WSTG-BUSL-05"
+    ],
+    "CWE-841": [
+      "WSTG-BUSL-06"
+    ],
+    "CWE-862": [
+      "WSTG-ATHZ-02"
+    ],
+    "CWE-863": [
+      "WSTG-ATHZ-02"
+    ],
+    "CWE-916": [
+      "WSTG-CRYP-04"
+    ],
+    "CWE-918": [
+      "WSTG-INPV-19"
+    ],
+    "CWE-922": [
+      "WSTG-CLNT-12"
+    ],
+    "CWE-942": [
+      "WSTG-CLNT-07"
+    ],
+    "CWE-943": [
+      "WSTG-INPV-05"
+    ],
+    "CWE-1004": [
+      "WSTG-SESS-02"
+    ],
+    "CWE-1021": [
+      "WSTG-CLNT-09"
+    ],
+    "CWE-1275": [
+      "WSTG-SESS-02"
+    ],
+    "CWE-1336": [
+      "WSTG-INPV-18"
+    ],
+    "CWE-1385": [
+      "WSTG-CLNT-10"
+    ],
+    "CWE-1392": [
+      "WSTG-ATHN-02"
+    ],
+    "CWE-1393": [
+      "WSTG-ATHN-02"
+    ]
+  },
+  "risk_areas": {
+    "sql injection": [
+      "WSTG-INPV-05"
+    ],
+    "sqli": [
+      "WSTG-INPV-05"
+    ],
+    "nosql": [
+      "WSTG-INPV-05"
+    ],
+    "nosql injection": [
+      "WSTG-INPV-05"
+    ],
+    "orm injection": [
+      "WSTG-INPV-05"
+    ],
+    "ldap injection": [
+      "WSTG-INPV-06"
+    ],
+    "xpath injection": [
+      "WSTG-INPV-09"
+    ],
+    "xml injection": [
+      "WSTG-INPV-07"
+    ],
+    "xxe": [
+      "WSTG-INPV-07"
+    ],
+    "xml external entity": [
+      "WSTG-INPV-07"
+    ],
+    "xml external entities": [
+      "WSTG-INPV-07"
+    ],
+    "xml entity": [
+      "WSTG-INPV-07"
+    ],
+    "xss": [
+      "WSTG-INPV-01",
+      "WSTG-INPV-02",
+      "WSTG-CLNT-01"
+    ],
+    "cross site scripting": [
+      "WSTG-INPV-01",
+      "WSTG-INPV-02",
+      "WSTG-CLNT-01"
+    ],
+    "script injection": [
+      "WSTG-INPV-01",
+      "WSTG-INPV-02",
+      "WSTG-CLNT-01"
+    ],
+    "reflected xss": [
+      "WSTG-INPV-01"
+    ],
+    "reflected cross site scripting": [
+      "WSTG-INPV-01"
+    ],
+    "stored xss": [
+      "WSTG-INPV-02"
+    ],
+    "stored cross site scripting": [
+      "WSTG-INPV-02"
+    ],
+    "dom xss": [
+      "WSTG-CLNT-01"
+    ],
+    "dom based xss": [
+      "WSTG-CLNT-01"
+    ],
+    "dom based cross site scripting": [
+      "WSTG-CLNT-01"
+    ],
+    "code injection": [
+      "WSTG-INPV-11"
+    ],
+    "command injection": [
+      "WSTG-INPV-12"
+    ],
+    "argument injection": [
+      "WSTG-INPV-12"
+    ],
+    "option injection": [
+      "WSTG-INPV-12"
+    ],
+    "rce": [
+      "WSTG-INPV-11",
+      "WSTG-INPV-12"
+    ],
+    "remote code execution": [
+      "WSTG-INPV-11",
+      "WSTG-INPV-12"
+    ],
+    "code execution": [
+      "WSTG-INPV-11",
+      "WSTG-INPV-12"
+    ],
+    "ssti": [
+      "WSTG-INPV-18"
+    ],
+    "template injection": [
+      "WSTG-INPV-18"
+    ],
+    "ssrf": [
+      "WSTG-INPV-19"
+    ],
+    "server side request forgery": [
+      "WSTG-INPV-19"
+    ],
+    "request smuggling": [
+      "WSTG-INPV-15"
+    ],
+    "response splitting": [
+      "WSTG-INPV-15"
+    ],
+    "crlf": [
+      "WSTG-INPV-15"
+    ],
+    "crlf injection": [
+      "WSTG-INPV-15"
+    ],
+    "desync": [
+      "WSTG-INPV-15"
+    ],
+    "host header": [
+      "WSTG-INPV-17"
+    ],
+    "host header injection": [
+      "WSTG-INPV-17"
+    ],
+    "parameter pollution": [
+      "WSTG-INPV-04"
+    ],
+    "format string": [
+      "WSTG-INPV-13"
+    ],
+    "smtp injection": [
+      "WSTG-INPV-10"
+    ],
+    "imap injection": [
+      "WSTG-INPV-10"
+    ],
+    "mail injection": [
+      "WSTG-INPV-10"
+    ],
+    "verb tampering": [
+      "WSTG-INPV-03"
+    ],
+    "path traversal": [
+      "WSTG-ATHZ-01"
+    ],
+    "directory traversal": [
+      "WSTG-ATHZ-01"
+    ],
+    "lfi": [
+      "WSTG-ATHZ-01"
+    ],
+    "local file inclusion": [
+      "WSTG-ATHZ-01"
+    ],
+    "file inclusion": [
+      "WSTG-ATHZ-01"
+    ],
+    "rfi": [
+      "WSTG-ATHZ-01"
+    ],
+    "remote file inclusion": [
+      "WSTG-ATHZ-01"
+    ],
+    "authorization": [
+      "WSTG-ATHZ-02"
+    ],
+    "access control": [
+      "WSTG-ATHZ-02"
+    ],
+    "broken access control": [
+      "WSTG-ATHZ-02"
+    ],
+    "authorization bypass": [
+      "WSTG-ATHZ-02"
+    ],
+    "broken function level authorization": [
+      "WSTG-ATHZ-02"
+    ],
+    "function level authorization": [
+      "WSTG-ATHZ-02"
+    ],
+    "bfla": [
+      "WSTG-ATHZ-02"
+    ],
+    "privilege escalation": [
+      "WSTG-ATHZ-03"
+    ],
+    "idor": [
+      "WSTG-ATHZ-04"
+    ],
+    "insecure direct object reference": [
+      "WSTG-ATHZ-04"
+    ],
+    "insecure direct object references": [
+      "WSTG-ATHZ-04"
+    ],
+    "bola": [
+      "WSTG-ATHZ-04"
+    ],
+    "object level authorization": [
+      "WSTG-ATHZ-04"
+    ],
+    "authentication bypass": [
+      "WSTG-ATHN-04"
+    ],
+    "broken authentication": [
+      "WSTG-ATHN-04"
+    ],
+    "default credentials": [
+      "WSTG-ATHN-02"
+    ],
+    "default credential": [
+      "WSTG-ATHN-02"
+    ],
+    "default password": [
+      "WSTG-ATHN-02"
+    ],
+    "brute force": [
+      "WSTG-ATHN-03"
+    ],
+    "account lockout": [
+      "WSTG-ATHN-03"
+    ],
+    "lockout": [
+      "WSTG-ATHN-03"
+    ],
+    "login rate limiting": [
+      "WSTG-ATHN-03"
+    ],
+    "weak password": [
+      "WSTG-ATHN-07"
+    ],
+    "weak passwords": [
+      "WSTG-ATHN-07"
+    ],
+    "password policy": [
+      "WSTG-ATHN-07"
+    ],
+    "password reset": [
+      "WSTG-ATHN-09"
+    ],
+    "password change": [
+      "WSTG-ATHN-09"
+    ],
+    "browser cache": [
+      "WSTG-ATHN-06"
+    ],
+    "user enumeration": [
+      "WSTG-IDNT-04"
+    ],
+    "account enumeration": [
+      "WSTG-IDNT-04"
+    ],
+    "username enumeration": [
+      "WSTG-IDNT-04"
+    ],
+    "user registration": [
+      "WSTG-IDNT-02"
+    ],
+    "registration": [
+      "WSTG-IDNT-02"
+    ],
+    "session management": [
+      "WSTG-SESS-01"
+    ],
+    "cookie attributes": [
+      "WSTG-SESS-02"
+    ],
+    "cookie flags": [
+      "WSTG-SESS-02"
+    ],
+    "cookie security": [
+      "WSTG-SESS-02"
+    ],
+    "cookies": [
+      "WSTG-SESS-02"
+    ],
+    "session fixation": [
+      "WSTG-SESS-03"
+    ],
+    "csrf": [
+      "WSTG-SESS-05"
+    ],
+    "cross site request forgery": [
+      "WSTG-SESS-05"
+    ],
+    "logout": [
+      "WSTG-SESS-06"
+    ],
+    "session timeout": [
+      "WSTG-SESS-07"
+    ],
+    "session expiration": [
+      "WSTG-SESS-07"
+    ],
+    "session hijacking": [
+      "WSTG-SESS-09"
+    ],
+    "error handling": [
+      "WSTG-ERRH-01"
+    ],
+    "verbose errors": [
+      "WSTG-ERRH-01"
+    ],
+    "error messages": [
+      "WSTG-ERRH-01"
+    ],
+    "stack trace": [
+      "WSTG-ERRH-02"
+    ],
+    "stack traces": [
+      "WSTG-ERRH-02"
+    ],
+    "tls": [
+      "WSTG-CRYP-01"
+    ],
+    "ssl": [
+      "WSTG-CRYP-01"
+    ],
+    "transport layer security": [
+      "WSTG-CRYP-01"
+    ],
+    "tls configuration": [
+      "WSTG-CRYP-01"
+    ],
+    "padding oracle": [
+      "WSTG-CRYP-02"
+    ],
+    "cleartext transmission": [
+      "WSTG-CRYP-03"
+    ],
+    "unencrypted transmission": [
+      "WSTG-CRYP-03"
+    ],
+    "weak cryptography": [
+      "WSTG-CRYP-04"
+    ],
+    "weak encryption": [
+      "WSTG-CRYP-04"
+    ],
+    "weak hashing": [
+      "WSTG-CRYP-04"
+    ],
+    "file upload": [
+      "WSTG-BUSL-08",
+      "WSTG-BUSL-09"
+    ],
+    "file uploads": [
+      "WSTG-BUSL-08",
+      "WSTG-BUSL-09"
+    ],
+    "unrestricted file upload": [
+      "WSTG-BUSL-08",
+      "WSTG-BUSL-09"
+    ],
+    "workflow bypass": [
+      "WSTG-BUSL-06"
+    ],
+    "workflow circumvention": [
+      "WSTG-BUSL-06"
+    ],
+    "business logic data validation": [
+      "WSTG-BUSL-01"
+    ],
+    "open redirect": [
+      "WSTG-CLNT-04"
+    ],
+    "unvalidated redirect": [
+      "WSTG-CLNT-04"
+    ],
+    "cors": [
+      "WSTG-CLNT-07"
+    ],
+    "cross origin resource sharing": [
+      "WSTG-CLNT-07"
+    ],
+    "cors misconfiguration": [
+      "WSTG-CLNT-07"
+    ],
+    "clickjacking": [
+      "WSTG-CLNT-09"
+    ],
+    "ui redressing": [
+      "WSTG-CLNT-09"
+    ],
+    "websocket": [
+      "WSTG-CLNT-10"
+    ],
+    "websockets": [
+      "WSTG-CLNT-10"
+    ],
+    "postmessage": [
+      "WSTG-CLNT-11"
+    ],
+    "web messaging": [
+      "WSTG-CLNT-11"
+    ],
+    "browser storage": [
+      "WSTG-CLNT-12"
+    ],
+    "local storage": [
+      "WSTG-CLNT-12"
+    ],
+    "localstorage": [
+      "WSTG-CLNT-12"
+    ],
+    "html injection": [
+      "WSTG-CLNT-03"
+    ],
+    "css injection": [
+      "WSTG-CLNT-05"
+    ],
+    "xssi": [
+      "WSTG-CLNT-13"
+    ],
+    "cross site script inclusion": [
+      "WSTG-CLNT-13"
+    ],
+    "graphql": [
+      "WSTG-APIT-01"
+    ],
+    "subdomain takeover": [
+      "WSTG-CONF-10"
+    ],
+    "hsts": [
+      "WSTG-CONF-07"
+    ],
+    "strict transport security": [
+      "WSTG-CONF-07"
+    ],
+    "http methods": [
+      "WSTG-CONF-06"
+    ],
+    "cloud storage": [
+      "WSTG-CONF-11"
+    ],
+    "s3 bucket": [
+      "WSTG-CONF-11"
+    ],
+    "admin interface": [
+      "WSTG-CONF-05"
+    ],
+    "admin interfaces": [
+      "WSTG-CONF-05"
+    ],
+    "admin panel": [
+      "WSTG-CONF-05"
+    ],
+    "backup files": [
+      "WSTG-CONF-04"
+    ],
+    "unreferenced files": [
+      "WSTG-CONF-04"
+    ],
+    "file permissions": [
+      "WSTG-CONF-09"
+    ],
+    "file permission": [
+      "WSTG-CONF-09"
+    ],
+    "fingerprinting": [
+      "WSTG-INFO-02",
+      "WSTG-INFO-08",
+      "WSTG-INFO-09"
+    ],
+    "technology fingerprinting": [
+      "WSTG-INFO-02",
+      "WSTG-INFO-08",
+      "WSTG-INFO-09"
+    ],
+    "entry points": [
+      "WSTG-INFO-06"
+    ],
+    "attack surface mapping": [
+      "WSTG-INFO-06"
+    ],
+    "robots txt": [
+      "WSTG-INFO-03"
+    ],
+    "webserver metafiles": [
+      "WSTG-INFO-03"
+    ]
+  },
+  "risk_areas_category_only": {
+    "authentication": "ATHN",
+    "jwt": "ATHN",
+    "credentials": "ATHN",
+    "session": "SESS",
+    "session handling": "SESS",
+    "business logic": "BUSL",
+    "logic flaw": "BUSL",
+    "logic flaws": "BUSL",
+    "race condition": "BUSL",
+    "race conditions": "BUSL",
+    "injection": "INPV",
+    "input validation": "INPV",
+    "deserialization": "INPV",
+    "insecure deserialization": "INPV",
+    "mass assignment": "INPV",
+    "prototype pollution": "INPV",
+    "header injection": "INPV",
+    "security misconfiguration": "CONF",
+    "misconfiguration": "CONF",
+    "server configuration": "CONF",
+    "reconnaissance": "INFO",
+    "information gathering": "INFO",
+    "cryptography": "CRYP",
+    "cryptographic failures": "CRYP",
+    "client side security": "CLNT",
+    "browser security": "CLNT",
+    "api security": "APIT"
+  }
+}

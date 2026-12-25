@@ -14,15 +14,15 @@ A few things it pays off for:
 
 ## Setup
 
-Create the file `~/.airaider/mcp-servers.json`. It holds a JSON list of the servers you want the agent to reach. Each entry is either a local `stdio` server that AiRaider launches as a subprocess, or a remote `http` server.
+Create the file `~/.ai-raider/mcp-servers.json`. It holds a JSON list of the servers you want the agent to reach. Each entry is either a local `stdio` server that AiRaider launches as a subprocess, or a remote `http` server.
 
 Create the directory if it does not exist, then write the file:
 
 ```bash
-mkdir -p ~/.airaider
+mkdir -p ~/.ai-raider
 ```
 
-Paste the servers you want into `~/.airaider/mcp-servers.json`. The example below shows one of each transport: a local filesystem server over `stdio` and a remote GitHub server over `http` with a bearer token:
+Paste the servers you want into `~/.ai-raider/mcp-servers.json`. The example below shows one of each transport: a local filesystem server over `stdio` and a remote GitHub server over `http` with a bearer token:
 
 ```json
 [
@@ -61,7 +61,8 @@ AiRaider reads this file at the start of each run. There is no default file, so 
 </ParamField>
 
 <ParamField path="args" type="array">
-  For `stdio` servers: the arguments passed to `command`.
+  For `stdio` servers: the arguments passed to `command`. Prefer absolute paths: in a scan of a pull
+  request the server [starts in an empty directory](/usage/findings-lifecycle#what-else-a-pull-request-can-influence).
 </ParamField>
 
 <ParamField path="url" type="string">
@@ -103,7 +104,7 @@ a name, the first is kept and the rest are ignored.
 
 ## Pointing at a different file
 
-To read the config from another path instead of `~/.airaider/mcp-servers.json`, either pass `--mcp-config <path>` on the command line:
+To read the config from another path instead of `~/.ai-raider/mcp-servers.json`, either pass `--mcp-config <path>` on the command line:
 
 ```bash
 ai-raider --mcp-config ./mcp-servers.json -t ...
