@@ -5,7 +5,40 @@ description: "Run AiRaider security scans on every pull request"
 
 Integrate AiRaider into your GitHub workflow to catch vulnerabilities before they reach production.
 
-## Basic Workflow
+## Using the Action
+
+The composite action installs AiRaider, runs the scan, and exposes the artifacts:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: MaverickGH/ai-raider@v1
+  id: airaider
+  with:
+    target: ./
+    scan-mode: quick
+    model: anthropic/claude-sonnet-5
+    max-budget: "10"
+    fail-on-findings: "false"   # report only; remove to fail the job on findings
+  env:
+    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+- uses: github/codeql-action/upload-sarif@v3
+  if: always() && steps.airaider.outputs.sarif != ''
+  with:
+    sarif_file: ${{ steps.airaider.outputs.sarif }}
+```
+
+| Output | Value |
+|--------|-------|
+| `run-dir` | Directory of the run this step created, or empty if it created none |
+| `sarif` | Path to that run's `findings.sarif`, or empty if it was not written |
+
+Both outputs are set even when the step fails. Runs left in the workspace by earlier steps are never reported.
+
+`fail-on-findings: "false"` turns exit code 2 (findings) into success. Any other value keeps the job failing on findings, and errors fail the job either way. An invalid input, such as an unknown `scan-mode`, counts as an error (exit code 1).
+
+## Running the CLI Yourself
 
 ```yaml .github/workflows/security.yml
 name: Security Scan
@@ -28,7 +61,7 @@ jobs:
         env:
           AIRAIDER_LLM: ${{ secrets.AIRAIDER_LLM }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-        run: airaider -n -t ./ --scan-mode quick
+        run: ai-raider -n -t ./ --scan-mode quick
 ```
 
 ## Required Secrets
@@ -47,6 +80,7 @@ The workflow fails when vulnerabilities are found:
 | Code | Result |
 |------|--------|
 | 0 | Pass — No vulnerabilities |
+| 1 | Fail — The scan could not run or stopped on an error |
 | 2 | Fail — Vulnerabilities found |
 
 ## Scan Modes for CI

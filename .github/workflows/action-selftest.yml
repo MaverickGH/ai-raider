@@ -95,4 +95,6 @@ jobs:
 
       - name: The action produced a SARIF file
         if: steps.guard.outputs.run == 'true'
-        run: test -f "${{ steps.scan.outputs.sarif }}"
+        env:
+          SARIF: ${{ steps.scan.outputs.sarif }}
+        run: test -f "$SARIF"

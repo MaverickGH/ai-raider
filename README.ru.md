@@ -102,7 +102,7 @@ Job падает на подтверждённых находках (`fail-on-fi
 
 ```yaml
 - uses: github/codeql-action/upload-sarif@v3
-  if: always()                       # загрузить даже если скан упал на находках
+  if: always() && steps.airaider.outputs.sarif != ''   # в том числе если скан упал на находках
   with:
     sarif_file: ${{ steps.airaider.outputs.sarif }}
 ```
