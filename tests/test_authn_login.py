@@ -13,7 +13,7 @@ import pytest
 
 from airaider.authn import totp
 from airaider.authn.cli import run_auth_check
-from airaider.authn.client import retry_after
+from airaider.authn.client import _proxies, retry_after
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
 from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets, redact
@@ -554,3 +554,14 @@ def test_identities_of_one_account_share_the_limit(
 
 
 # --- limits of commands and network -----------------------------------------
+
+
+def test_local_login_does_not_use_a_proxy(
+    app: AuthApp, other: AuthApp, manager: Callable[..., AuthManager], monkeypatch: Any
+) -> None:
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", other.url)
+    assert manager(FORM).check_all()[0].status == "ok"
+    assert other.requests == []
+    assert _proxies("http://app.example.com/")["http"] == other.url

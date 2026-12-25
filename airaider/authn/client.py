@@ -103,6 +103,15 @@ def retry_after(value: str | None) -> float:
     return min(max(seconds, 1.0), _MAX_RETRY_AFTER)
 
 
+def _proxies(url: str) -> dict[str, str]:
+    """Proxies of the environment, but never for this machine.
+
+    ``http_proxy`` without ``no_proxy`` would send the password of a local application to
+    the proxy, which could not even reach it.
+    """
+    return {} if scope.is_loopback(scope.host_of(url)) else get_environ_proxies(url)
+
+
 def _as_dict(cookie: Cookie, host: str) -> dict[str, Any]:
     domain = cookie.domain if cookie.domain_specified else host
     return {
@@ -198,7 +207,7 @@ class OriginClient:
                 json=json_body,
                 timeout=_TIMEOUT,
                 verify=self._verify,
-                proxies=get_environ_proxies(url),
+                proxies=_proxies(url),
                 allow_redirects=False,
                 stream=True,
             ) as response:
