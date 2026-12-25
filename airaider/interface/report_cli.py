@@ -7,6 +7,7 @@ not prove who the reviewer is.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -170,11 +171,20 @@ def _sign(args: argparse.Namespace) -> int:
 
     path = run.path / SIGNOFF_FILENAME
     earlier: dict[str, Any] | None = None
+    previous: bytes | None = None
+    damaged: str | None = None
     if path.exists() or path.is_symlink():
         if not args.replace:
             raise SignoffError(f"Run {run.name} already has a sign-off; use --replace to sign anew")
-        earlier = load_signoff(run.path)
-    previous = path.read_bytes() if earlier else None
+        if path.is_symlink() or not path.is_file():
+            raise SignoffError(f"{path} is not a plain file; remove it before signing")
+        previous = path.read_bytes()
+        try:
+            earlier = load_signoff(run.path)
+        except SignoffError as exc:
+            damaged = hashlib.sha256(previous).hexdigest()
+            problem = sanitize_terminal_text(exc)
+            _out(f"WARNING: the earlier sign-off cannot be read and is replaced: {problem}")
     try:
         document = create_signoff(
             run,
@@ -183,6 +193,7 @@ def _sign(args: argparse.Namespace) -> int:
             statement=statement,
             tool_version=_tool_version(),
             replaces=earlier,
+            replaces_damaged=damaged,
         )
         _write_reports(run.path)
         document = seal_reports(run.path, document)

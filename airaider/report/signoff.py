@@ -47,6 +47,7 @@ _EVIDENCE = (
     "vulnerabilities.csv",
     "coverage.json",
     "retest.json",
+    "retest_findings.json",
     "findings.sarif",
     "report_branding.json",
 )
@@ -104,11 +105,13 @@ def create_signoff(
     statement: str = "",
     tool_version: str | None = None,
     replaces: dict[str, Any] | None = None,
+    replaces_damaged: str | None = None,
 ) -> dict[str, Any]:
     """Record the review of *run* and the hashes of its evidence.
 
-    ``reviews`` maps finding ids to a state; every finding it does not name is recorded as
-    not reviewed. Call :func:`seal_reports` after the reports are rendered again.
+    ``replaces`` is the earlier record, or ``replaces_damaged`` the SHA-256 of one that
+    could not be read. ``reviews`` maps finding ids to a state; every finding it does not
+    name is recorded as not reviewed. Call :func:`seal_reports` after the reports are rendered again.
     """
     known = {finding["id"] for finding in run.findings}
     if unknown := sorted(set(reviews) - known):
@@ -141,6 +144,8 @@ def create_signoff(
             "tester": replaces["tester"],
             "record_sha256": replaces["record_sha256"],
         }
+    elif replaces_damaged:
+        document["replaces"] = {"unreadable_file_sha256": replaces_damaged}
     _write(run.path, document)
     return document
 

@@ -75,6 +75,8 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- `report sign` also covers `retest_findings.json`, and `--replace` works when the earlier
+  `signoff.json` is damaged. Sign retested runs again.
 - A finding is suppressed as a duplicate only when the judge's answer is well-formed and
   names a report that exists; reports filed at the same time are checked against each other.
   (upstream #1634, #1912)
