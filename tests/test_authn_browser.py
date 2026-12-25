@@ -69,6 +69,11 @@ class BrowserSandbox(FakeSandbox):
         self.url = url
         self.pages: dict[str, dict[str, dict[str, Any]]] = {}
         self.late = 0.0
+        #: A script builds the form at this time.
+        self.form_at = 0.0
+        #: Status of the login page each time it is opened, then 200.
+        self.answers: list[int] = []
+        self.opened = 0
         self.spa = False
         self.noise = False
         #: The application keeps its session in localStorage only.
@@ -113,17 +118,28 @@ class BrowserSandbox(FakeSandbox):
 
     def _browse(self, session: str, arguments: list[str]) -> str:
         if arguments[0] == "close":
-            self.pages.pop(session, None)
+            closed = self.pages.pop(session, None)
+            if closed is not None and (timer := closed["at"].get("timer")) is not None:
+                timer.cancel()
             return ""
         start = {"document": 1, "form": True, "code": False, "requests": [], "token": ""}
         page = self.pages.setdefault(session, {"fields": {}, "cookies": {}, "at": start})
         match arguments:
             case ["open", url]:
                 page["at"]["url"] = url
+                page["at"]["status"] = self.answers.pop(0) if self.answers else 200
+                self.opened += 1
             case ["get", "url"]:
                 return page["at"]["url"]
+            case ["network", "requests", "--json"]:
+                headers = {"Retry-After": "120"}
+                row = {"resourceType": "Document", "status": page["at"]["status"]}
+                return json.dumps({"data": {"requests": [{**row, "responseHeaders": headers}]}})
+            case ["get", "count", _] if page["at"]["status"] >= 400:
+                return "0"
             case ["get", "count", selector]:
-                return "0" if selector == "#missing" else "1"
+                late = time.monotonic() < self.form_at
+                return "0" if selector == "#missing" or late else "1"
             case ["fill", selector, value]:
                 page["fields"][selector] = value
             case ["network", "requests", "--clear"]:
@@ -168,6 +184,7 @@ class BrowserSandbox(FakeSandbox):
         if self.late:
             timer = threading.Timer(self.late, self._submit, (page, path, fields))
             timer.daemon = True
+            page["at"]["timer"] = timer
             timer.start()
         else:
             self._submit(page, path, fields)
@@ -211,6 +228,7 @@ def _secrets(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("SEED", SEED)
     monkeypatch.setattr(totp, "_wait", lambda _seconds: None)
     monkeypatch.setattr(sandbox_module, "_LOOK_PAUSE", 0.05)
+    monkeypatch.setattr(sandbox_module, "_FORM_LIMIT", 0.5)
     yield
     clear_secrets()
 

@@ -26,7 +26,7 @@ _FORM = """<!doctype html><form id="f" method="post" action="/slow/{kind}">{fiel
 f.addEventListener('submit', event => {{ event.preventDefault(); setTimeout(() => f.submit(), {late}); }});
 {extra}
 </script>"""  # noqa: E501
-_SPA = """<!doctype html><div id="app">{fields}</div><p id="note"></p>
+_SPA = """<!doctype html><div id="app"></div><p id="note"></p>
 <script>
 const app = document.getElementById('app'), field = name => document.querySelector(`[name=${{name}}]`);
 const send = async (path, data) => {{
@@ -41,8 +41,11 @@ const send = async (path, data) => {{
     }};
   }}, 200);
 }};
-field('go').onclick = () => setTimeout(
+setTimeout(() => {{
+  app.innerHTML = '{fields}';
+  field('go').onclick = () => setTimeout(
   () => send('/slow/{kind}', {{email: field('email').value, pw: field('pw').value}}), {late});
+}}, 700);
 </script>"""  # noqa: E501
 
 

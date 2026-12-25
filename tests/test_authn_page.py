@@ -83,6 +83,41 @@ async def test_late_request_does_not_cost_an_attempt(
     assert app.logins() == 1
 
 
+async def test_form_that_a_script_builds_is_waited_for(app: AuthApp, tmp_path: Path) -> None:
+    sandbox, browser = _sandbox(app, tmp_path)
+    browser.form_at = time.monotonic() + 1.0
+    await sandbox.browser_login("user_a", SELECTORS)
+    assert app.logins() == 1
+
+
+async def test_error_page_of_the_proxy_is_opened_again(
+    app: AuthApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The proxy answers under the address of a site that it cannot reach."""
+    monkeypatch.setattr(sandbox_module, "_FORM_LIMIT", 5.0)
+    sandbox, browser = _sandbox(app, tmp_path)
+    browser.answers = [502, 400]
+    await sandbox.browser_login("user_a", SELECTORS)
+    assert (browser.opened, app.logins()) == (3, 1)
+
+
+async def test_page_that_stays_an_error_costs_no_attempt(
+    app: AuthApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox_module, "_FORM_LIMIT", 1.0)
+    sandbox, browser = _sandbox(app, tmp_path)
+    browser.answers = [502] * 50
+    with pytest.raises(IdentityUnavailableError, match="answered HTTP 502"):
+        await sandbox.browser_login("user_a", SELECTORS)
+    assert browser.opened <= 6
+    browser.answers = [429]
+    with pytest.raises(IdentityUnavailableError, match="slow down"):
+        await sandbox.browser_login("user_a", SELECTORS)
+    assert sandbox.manager.paused_for("user_a") > 60
+    assert browser.sent == []
+    assert sandbox.manager.state("user_a").failed_attempts == 0
+
+
 @pytest.mark.parametrize("spa", [False, True])
 async def test_code_is_typed_only_into_its_field(app: AuthApp, tmp_path: Path, spa: bool) -> None:
     app.totp_users.add("alice")
