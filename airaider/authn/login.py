@@ -115,6 +115,10 @@ class LoginError(RuntimeError):
     """A login did not work. The message is safe to show and to store."""
 
 
+class CheckUnansweredError(LoginError):
+    """The server did not say whether the session works."""
+
+
 @dataclass
 class _Form:
     action: str = ""

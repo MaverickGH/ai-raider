@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import shlex
+import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -28,10 +29,14 @@ from airaider.config import load_settings
 from airaider.core import runner
 from airaider.report.state import ReportState, set_global_report_state
 from tests.auth_app import PASSWORDS, SEED, AuthApp
+from tests.slow_login_app import SlowLoginApp
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
+
+    from airaider.authn.sandbox import SandboxAuth
 
 
 pytestmark = pytest.mark.skipif(
@@ -245,6 +250,7 @@ async def test_browser_logins_do_not_mix_identities_in_a_real_sandbox(
             manager, browser, check_page = (
                 sandbox.manager, sandbox._browser, sandbox._require_login_page
             )  # fmt: skip
+            accept, clean_up = manager.accept_browser_state, sandbox._clean_up_browser
 
             def owners(name: str) -> set[str]:
                 session = manager.state(name).session
@@ -263,18 +269,23 @@ async def test_browser_logins_do_not_mix_identities_in_a_real_sandbox(
                 await check_page(name)
                 clean.append(await browser("cookies"))
 
-            async def lose_the_state(*arguments: str) -> str:
-                if arguments[:2] == ("state", "save"):
-                    clean.append("control " + await browser("cookies"))
+            async def lose_the_state(name: str, state: str) -> None:
+                if '"sid"' in state:
                     raise TimeoutError
-                return await browser(*arguments)
+                accept(name, state)
+
+            async def look_last(name: str) -> None:
+                clean.append("control " + await browser("cookies"))
+                await clean_up(name)
 
             monkeypatch.setattr(sandbox, "_require_login_page", look_first)
             # alice logs in, then the login breaks off before its session is saved.
-            monkeypatch.setattr(sandbox, "_browser", lose_the_state)
+            monkeypatch.setattr(manager, "accept_browser_state", lose_the_state)
+            monkeypatch.setattr(sandbox, "_clean_up_browser", look_last)
             with pytest.raises(TimeoutError):
                 await sandbox.browser_login("user_a", SELECTORS)
-            monkeypatch.setattr(sandbox, "_browser", browser)
+            monkeypatch.setattr(manager, "accept_browser_state", accept)
+            monkeypatch.setattr(sandbox, "_clean_up_browser", clean_up)
             assert "alice" in app.sessions.values()
             await note_leftovers()
 
@@ -324,3 +335,131 @@ async def test_browser_logins_do_not_mix_identities_in_a_real_sandbox(
         assert ".fill" not in text
         assert ".browser.json" not in text
         assert not [p for p in PASSWORDS.values() if p in text]
+
+
+SLOW = """
+version: 1
+origin: {url}
+check: {{url: /me, text: Signed in}}
+max_login_attempts: 2
+identities:
+  user_a:
+    role: customer
+    auth: {{method: browser, login_url: /slow/{kind}, username: alice,
+           password: "env:PW_ALICE", totp: {{secret: "env:SEED"}}}}
+"""
+
+
+async def _in_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    app: AuthApp,
+    kind: str,
+    work: Callable[[SandboxAuth], Awaitable[None]],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(factory, "_EXTRA_TOOLS", [])
+    monkeypatch.setenv("AIRAIDER_LLM", "openai/gpt-4o")  # never called
+    monkeypatch.setenv("PW_ALICE", PASSWORDS["alice"])
+    monkeypatch.setenv("SEED", SEED)
+    profile = tmp_path / "auth.yaml"
+    profile.write_text(SLOW.format(url=app.url, kind=kind), encoding="utf-8")
+    site = app.url.replace("127.0.0.1", "host.docker.internal")
+    target = {"type": "web_application", "details": {"target_url": site}, "original": app.url}
+    activate_auth(
+        argparse.Namespace(
+            auth_profile=str(profile), resume=None, instruction="", targets_info=[target]
+        )
+    )
+    finished = []
+
+    async def loop(**_kwargs: Any) -> None:
+        sandbox = sandbox_auth()
+        assert sandbox is not None
+        await work(sandbox)
+        finished.append(True)
+
+    monkeypatch.setattr(runner, "run_agent_loop", loop)
+    config = {"targets": [target], "user_instructions": "", "scan_mode": "quick"}
+    name = f"authn-live-{uuid.uuid4().hex[:8]}"
+    state = ReportState(name)
+    state.set_scan_config(config)
+    set_global_report_state(state)
+    try:
+        await runner.run_airaider_scan(
+            scan_config=config, scan_id=name, image=load_settings().runtime.image
+        )
+    finally:
+        set_global_report_state(None)
+        set_active_auth(None)
+        clear_secrets()
+    assert finished == [True]
+
+
+@pytest.mark.parametrize("kind", ["redirect", "spa", "poll", "otp"])
+async def test_slow_login_needs_one_attempt_in_a_real_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The request leaves 300 ms after the click, and the answer takes 2 s."""
+    with SlowLoginApp() as app:
+
+        async def work(sandbox: SandboxAuth) -> None:
+            selectors = {**SELECTORS, "otp": "input[name=code]" if kind == "otp" else ""}
+            started = time.monotonic()
+            await sandbox.browser_login("user_a", selectors)
+            print(f"{kind}: {time.monotonic() - started:.1f} s")  # noqa: T201
+            state = sandbox.manager.state("user_a")
+            assert (state.status, state.failed_attempts) == ("ok", 0)
+            assert state.session is not None
+            if kind == "spa":
+                [stored] = state.session.storage
+                assert [item["name"] for item in stored["localStorage"]] == ["token"]
+
+        await _in_sandbox(tmp_path, monkeypatch, app, kind, work)
+        assert app.sent == (["password", "code"] if kind == "otp" else ["password"])
+
+
+@pytest.mark.parametrize("kind", ["redirect", "spa", "poll"])
+async def test_wrong_password_is_noticed_in_a_real_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    with SlowLoginApp() as app:
+
+        async def work(sandbox: SandboxAuth) -> None:
+            state = sandbox.manager.state("user_a")
+            monkeypatch.setitem(state.identity.secrets, "password", "wrong-password")
+            started = time.monotonic()
+            with pytest.raises(IdentityUnavailableError) as failed:
+                await sandbox.browser_login("user_a", SELECTORS)
+            taken = time.monotonic() - started
+            print(f"{kind}: {taken:.1f} s, {failed.value}")  # noqa: T201
+            assert (state.failed_attempts, app.failures["alice"]) == (1, 1)
+            if kind != "poll":  # A page that never rests is given the full time.
+                assert "still shows its form" in str(failed.value)
+
+        await _in_sandbox(tmp_path, monkeypatch, app, kind, work)
+
+
+async def test_cancel_while_waiting_closes_the_real_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with SlowLoginApp() as app:
+        app.delay = 15.0
+
+        async def work(sandbox: SandboxAuth) -> None:
+            task = asyncio.create_task(sandbox.browser_login("user_a", SELECTORS))
+            async with asyncio.timeout(60):
+                while not app.sent:
+                    await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert sandbox.manager.state("user_a").failed_attempts == 1
+            await asyncio.sleep(3)  # until the process of the closed browser has ended
+            listing = await sandbox._session.exec(f"agent-browser session list; ls {DIR}")
+            text = bytes(listing.stdout).decode()
+            assert "ai-raider-login" not in text
+            assert ".fill" not in text
+            assert ".browser.json" not in text
+
+        await _in_sandbox(tmp_path, monkeypatch, app, "redirect", work)

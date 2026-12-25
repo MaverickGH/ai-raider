@@ -301,13 +301,14 @@ def _scan(monkeypatch: pytest.MonkeyPatch, root: Path, world: World, method: str
         expires = world.time + world.lifetime if world.lifetime else None
         return Session(cookies=world.new_session(), expires_at=expires)
 
-    async def page(self: SandboxAuth, name: str, *_args: Any) -> str:
+    async def page(self: SandboxAuth, name: str, *_args: Any) -> None:
         self.manager.browser_credentials_leave(name)
         if world.rng.random() < 0.2 and not world.rotate:
             world.alive.discard(world.held)
             scan._test("root")  # another agent goes on during the login
         world.time += 5
-        return json.dumps({"cookies": world.new_session(), "origins": []})
+        state = json.dumps({"cookies": world.new_session(), "origins": []})
+        self.manager.accept_browser_state(name, state)
 
     async def stage(_session: Any, archive: bytes) -> None:
         world.now()

@@ -135,9 +135,9 @@ async def test_session_that_dies_during_a_browser_login_is_noticed(
     await sandbox.browser_login("user_a", SELECTORS)
     page = sandbox._log_in_through_page
 
-    async def slow(*args: Any) -> str:
+    async def slow(*args: Any) -> None:
         app.expire_sessions()
-        return await page(*args)
+        await page(*args)
 
     monkeypatch.setattr(sandbox, "_log_in_through_page", slow)
     await sandbox.browser_login("user_a", SELECTORS)
@@ -394,7 +394,7 @@ def test_resumed_run_goes_on_from_the_last_time_of_the_earlier_part(
     assert datetime.fromisoformat(manager.record()["recorded_at"]).timestamp() >= ahead - 0.001
 
 
-@pytest.mark.parametrize("step", ["click", "state", "close"])
+@pytest.mark.parametrize("step", ["click", "batch", "close"])
 async def test_second_cancel_does_not_leave_the_browser_open(
     app: AuthApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:

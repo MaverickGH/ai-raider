@@ -25,6 +25,7 @@ from airaider.authn.client import (
     merge_cookies,
 )
 from airaider.authn.login import (
+    CheckUnansweredError,
     LoginError,
     credentials_in,
     log_in,
@@ -324,9 +325,12 @@ class AuthManager:
     def _require_attempt_left(self, state: IdentityState) -> None:
         if state.exhausted:
             raise LoginError("no login attempt is left for this account")
+        self._require_no_pause(state)
+
+    def _require_no_pause(self, state: IdentityState) -> None:
         wait = state.account.wait_until - clock.now()
         if wait > 0:
-            raise LoginError(
+            raise CheckUnansweredError(
                 f"the server asked to slow down (HTTP 429); try again in {math.ceil(wait)} s"
             )
 
@@ -358,7 +362,8 @@ class AuthManager:
             elif health == "error":
                 health = "ok"  # The first answer counts.
         if health != "ok":
-            raise LoginError(f"logged in, but {reason}")
+            kind = CheckUnansweredError if health == "error" else LoginError
+            raise kind(f"logged in, but {reason}")
         self._replace(state, session, asked_at, old_confirmed=self._old_session_works(state))
         state.logins += 1
         state.account.failed_attempts = 0
@@ -481,15 +486,24 @@ class AuthManager:
             return state.session, state.version
 
     def accept_browser_state(self, name: str, storage_state: str) -> None:
-        """Take over the session of a browser login made in the sandbox."""
+        """Take over the session of a browser login made in the sandbox, if it works.
+
+        Can be called until it does: a ``LoginError`` changes nothing and is no attempt.
+        """
         state = self.state(name)
         with state.lock:
-            try:
-                self._require_meaningful_check(state)
-                self._accept(state, parse_storage_state(state.identity, storage_state))
-            except LoginError as exc:
-                self.browser_attempt_failed(name, str(exc))
-                raise IdentityUnavailableError(state.reason) from None
+            self._require_no_pause(state)
+            self._accept(state, parse_storage_state(state.identity, storage_state))
+
+    def slow_down(self, name: str, seconds: float) -> None:
+        """The login page answered 429 in the browser."""
+        state = self.state(name)
+        with state.lock:
+            state.account.wait_until = max(state.account.wait_until, clock.now() + seconds)
+
+    def paused_for(self, name: str) -> float:
+        """Seconds until the server may be asked again after a 429."""
+        return max(0.0, self.state(name).account.wait_until - clock.now())
 
     def begin_browser_attempt(self, name: str) -> IdentityState:
         state = self.state(name)
@@ -502,6 +516,8 @@ class AuthManager:
                 raise IdentityUnavailableError(state.reason)
             try:
                 self._require_attempt_left(state)
+                # Before the password leaves: a useless check must not cost an attempt.
+                self._require_meaningful_check(state)
             except LoginError as exc:
                 self._attempt_failed(state, str(exc))
                 raise IdentityUnavailableError(state.reason) from None

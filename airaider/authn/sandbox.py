@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
-from airaider.authn import scope
-from airaider.authn.login import LoginError, one_time_code
+from airaider.authn import page, scope
+from airaider.authn.client import retry_after
+from airaider.authn.login import CheckUnansweredError, LoginError, one_time_code
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
 from airaider.authn.profile import ANONYMOUS
 from airaider.authn.redaction import redact
@@ -35,6 +36,12 @@ SANDBOX_DIR = "/workspace/.ai-raider-auth"
 HELPER_NAME = "authn.py"
 
 _BROWSER_TIMEOUT = 60.0
+#: How long a login may take after its button was pressed.
+_LOGIN_LIMIT = 20.0
+#: Between two looks at the page.
+_LOOK_PAUSE = 0.3
+#: A page that changes has no answer for a moment, a broken browser has none at all.
+_MAX_FAILED_LOOKS = 10
 #: Cleaning up holds back a cancelled scan, so it may not take long.
 _CLEANUP_TIMEOUT = 10.0
 
@@ -233,7 +240,7 @@ class SandboxAuth:
                 )
             self._browser_session = f"ai-raider-login-{secrets.token_hex(6)}"
             try:
-                text = await self._log_in_through_page(name, url, chosen)
+                await self._log_in_through_page(name, url, chosen)
             except (IdentityUnavailableError, LoginError) as exc:
                 self.manager.browser_attempt_failed(name, str(exc))
                 raise IdentityUnavailableError(state.reason) from None
@@ -244,12 +251,10 @@ class SandboxAuth:
                 raise
             finally:
                 await _finish(self._clean_up_browser(name))
-            text = _to_host(text, scope.host_of(url), scope.host_of(identity.login_origin))
-            await asyncio.to_thread(self.manager.accept_browser_state, name, text)
         return await self.deliver(name)
 
-    async def _log_in_through_page(self, name: str, url: str, chosen: dict[str, str]) -> str:
-        """Type the credentials and return the saved browser state."""
+    async def _log_in_through_page(self, name: str, url: str, chosen: dict[str, str]) -> None:
+        """Type the credentials and wait until the manager accepts the session."""
         identity = self.manager.state(name).identity
         await self._browser("open", url)
         await self._require_login_page(name)
@@ -258,23 +263,110 @@ class SandboxAuth:
             # A wrong selector should not cost one of the few login attempts.
             if await self._browser("get", "count", chosen[kind]) == "0":
                 raise IdentityUnavailableError(f"the page has no element for the {kind} selector")
+        password, otp = identity.secrets["password"], chosen["otp"]
         await asyncio.to_thread(self.manager.browser_credentials_leave, name)
-        await self._fill(name, chosen["password"], identity.secrets["password"])
+        await self._fill(name, chosen["password"], password)
+        before = await self._first_look(name, chosen["password"], otp, password)
+        if before.code_field:
+            # One form asks for everything, so it is sent once.
+            await self._fill_code(name, otp)
+            before, otp = await self._first_look(name, chosen["password"], "", password), ""
         await self._browser("click", chosen["submit"])
-        await self._settle()
-        if chosen["otp"]:
-            await self._require_login_page(name)
-            code = await asyncio.to_thread(
-                one_time_code, identity, self.manager.profile.path.parent
-            )
-            await self._fill(name, chosen["otp"], code)
-            await self._browser("press", "Enter")
-            await self._settle()
+        if await self._wait_for_login(name, before, chosen["password"], otp, password):
+            return
+        await self._require_login_page(name)
+        # Some pages send the code as soon as its last digit is typed.
+        before = await self._first_look(name, otp, "", password)
+        code = await self._fill_code(name, otp)
+        await self._browser("press", "Enter")
+        await self._wait_for_login(name, before, otp, "", code)
+
+    async def _fill_code(self, name: str, selector: str) -> str:
+        identity = self.manager.state(name).identity
+        code = await asyncio.to_thread(one_time_code, identity, self.manager.profile.path.parent)
+        await self._fill(name, selector, code)
+        return code
+
+    async def _look(
+        self, name: str, form: str, otp: str, secret: str, timeout: float = _BROWSER_TIMEOUT
+    ) -> page.Look | None:
+        """The page as it is now; ``None`` if it is just changing."""
         path = f"{SANDBOX_DIR}/{name}.browser.json"
-        await self._browser("state", "save", path)
-        handle = await self._session.read(Path(path))
-        content = handle.read()
-        return content.decode("utf-8", "replace") if isinstance(content, bytes) else str(content)
+        steps = shlex.quote(page.commands(form, otp, path))
+        # A missing element makes the whole batch fail, so only its output counts.
+        output = await self._run(
+            f"rm -f {path}; printf %s {steps} | "
+            f"agent-browser --session {self._browser_session} batch --json; echo; cat {path}; true",
+            timeout=timeout,
+        )
+        rows, _, state = output.partition("\n")
+        login = self.manager.state(name).identity.login_origin
+        state = _to_host(state, scope.host_of(scope.sandbox_side(login)), scope.host_of(login))
+        return page.read_look(rows, state, secret)
+
+    async def _first_look(self, name: str, form: str, otp: str, secret: str) -> page.Look:
+        """The page before a step, with an empty list of requests."""
+        await self._browser("network", "requests", "--clear")
+        for _ in range(_MAX_FAILED_LOOKS):
+            if (look := await self._look(name, form, otp, secret)) is not None:
+                return look
+            await asyncio.sleep(_LOOK_PAUSE)
+        raise IdentityUnavailableError("the browser does not show the state of the login page")
+
+    async def _wait_for_login(
+        self, name: str, before: page.Look, form: str, otp: str, secret: str
+    ) -> bool:
+        """Watch the page until the login works, or until it asks for the code (``False``).
+
+        The check decides, not the page. Asking it is no login attempt.
+        """
+        watch = page.Watch(before, expects_code=bool(otp))
+        last, failed = before, 0
+        deadline = time.monotonic() + _LOGIN_LIMIT
+        while (left := deadline - time.monotonic()) > 0:
+            look = None
+            with contextlib.suppress(IdentityUnavailableError):
+                look = await self._look(name, form, otp, secret, timeout=max(left, 1.0))
+            failed = 0 if look is not None else failed + 1
+            if failed >= _MAX_FAILED_LOOKS:
+                raise IdentityUnavailableError("the browser does not show the state of the page")
+            if look is not None:
+                last = look
+                if look.answer == 429:
+                    self.manager.slow_down(name, retry_after(look.retry_after))
+                    raise LoginError("the login page asked to slow down (HTTP 429)")
+                action = watch.step(look, time.monotonic())
+                if action == "code":
+                    return False
+                if action == "again":
+                    raise LoginError(
+                        "the login was not accepted: the page still shows its form, and the "
+                        "check refuses the session"
+                    )
+                if action == "idle":
+                    break
+                pause = self.manager.paused_for(name)
+                if pause > deadline - time.monotonic():
+                    break
+                if action == "ask" and not pause and await self._accepted(name, look, watch):
+                    return True
+            await asyncio.sleep(_LOOK_PAUSE)
+        try:
+            await asyncio.to_thread(self.manager.accept_browser_state, name, last.state)
+        except LoginError as exc:
+            if otp and not isinstance(exc, CheckUnansweredError):
+                raise LoginError("the field for the one-time code did not appear") from None
+            raise
+        return True
+
+    async def _accepted(self, name: str, look: page.Look, watch: page.Watch) -> bool:
+        try:
+            await asyncio.to_thread(self.manager.accept_browser_state, name, look.state)
+        except LoginError as exc:
+            refused = not isinstance(exc, CheckUnansweredError)
+            watch.asked(time.monotonic(), refused=refused)
+            return False
+        return True
 
     async def _clean_up_browser(self, name: str) -> None:
         """Remove the password file and the saved state, and end the browser, on every path."""
@@ -285,11 +377,6 @@ class SandboxAuth:
                 await self._run(*command, timeout=_CLEANUP_TIMEOUT)
             except IdentityUnavailableError as exc:
                 logger.warning("Cleaning up after a browser login: %s", exc)
-
-    async def _settle(self) -> None:
-        # A page that keeps polling never becomes idle; the health check decides anyway.
-        with contextlib.suppress(IdentityUnavailableError):
-            await self._browser("wait", "--load", "networkidle")
 
 
 async def _finish(work: Coroutine[Any, Any, None]) -> None:
