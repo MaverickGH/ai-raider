@@ -25,5 +25,5 @@ Live test, using local containers only:
 AIRAIDER_DOCKER_TESTS=1 uv run pytest tests/test_egress_docker.py -v
 ```
 
-When the format of the gateway's configuration changes, raise `CONFIG_VERSION` in `gateway.py`,
+When the image or the format of its configuration changes in a release, raise `CONFIG_VERSION` in `gateway.py`,
 `GATEWAY_CONFIG_VERSION` in `egress.py` and the tag in `build.sh` together.
