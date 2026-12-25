@@ -28,7 +28,7 @@ from airaider.audit import (
 )
 from airaider.audit.calls import audited, record_gateway_events, result_status
 from airaider.audit.log import read_entries
-from airaider.audit.redaction import WITHHELD
+from airaider.audit.redaction import WITHHELD, redact_text
 from airaider.config.settings import ActionApprovalSettings
 from airaider.core import runner
 from airaider.core.action_approvals import ActionApprovalGuard, Verdict, check_action
@@ -629,10 +629,12 @@ async def test_a_secret_at_the_cut_is_not_half_written(log: AuditLog) -> None:
 
 def scan(tmp_path: Path, **kwargs: Any) -> Any:
     return runner.run_airaider_scan(
-        scan_config={"targets": [], "scan_mode": "deep"},
-        scan_id=tmp_path.name,
-        image="img",
-        **kwargs,
+        **{
+            "scan_config": {"targets": [], "scan_mode": "deep"},
+            "scan_id": tmp_path.name,
+            "image": "img",
+            **kwargs,
+        }
     )
 
 
@@ -804,3 +806,23 @@ def test_old_runs_and_unknown_runs(
     assert run_audit(["verify", "nope"]) == 1
     assert completion_candidates(["audit", ""]) == ["export", "verify"]
     assert completion_candidates(["audit", "verify", "o"]) == ["old"]
+
+
+async def test_the_scans_own_redaction_covers_the_first_entry_and_ends_with_the_run(
+    monkeypatch: pytest.MonkeyPatch, state: ReportState
+) -> None:
+    def install() -> None:
+        set_redactor(lambda text: text.replace("hunter2", "***"))
+
+    async def loop(**_kwargs: Any) -> None:
+        state.save_run_data(mark_complete=True)
+
+    monkeypatch.setattr(runner, "_install_redaction", install)
+    monkeypatch.setattr(runner, "run_agent_loop", loop)
+    await scan(
+        state.get_run_dir(),
+        scan_config={"targets": [{"original": "https://a.example.com/hunter2"}]},
+    )
+    first = read_entries(state.get_run_dir() / AUDIT_LOG_NAME)[0]
+    assert first["targets"] == ["https://a.example.com/***"]
+    assert redact_text("hunter2") == "hunter2"

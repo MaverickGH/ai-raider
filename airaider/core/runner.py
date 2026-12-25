@@ -22,7 +22,7 @@ from openai import RateLimitError
 from airaider.agents.factory import build_airaider_agent, make_child_factory
 from airaider.agents.prompt import render_system_prompt
 from airaider.audit import RUN_RECORD_KEY as AUDIT_RUN_RECORD_KEY
-from airaider.audit import AuditLog, AuditLogError, set_active_audit_log
+from airaider.audit import AuditLog, AuditLogError, set_active_audit_log, set_redactor
 from airaider.audit.log import AUDIT_LOG_VERSION
 from airaider.config import load_settings
 from airaider.config.models import (
@@ -193,6 +193,15 @@ def _record_action_approvals(approvals: ActionApprovalGuard) -> None:
         }
         with contextlib.suppress(Exception):
             report_state.save_run_data()
+
+
+def _install_redaction() -> None:
+    """Give the audit log the secrets of this scan, before its first entry.
+
+    The one place to connect a component that knows them:
+    ``set_redactor(redact, redact_data)``. Removed again when the scan ends.
+    """
+    set_redactor()
 
 
 def _open_audit_log(
@@ -541,6 +550,7 @@ async def run_airaider_scan(
     except BaseException:
         with contextlib.suppress(AuditLogError):
             _end_audit_log(audit, "the sandbox did not start")
+        set_redactor()
         raise
     report("Waiting for the first model response")
     logger.info("Sandbox ready for scan %s", scan_id)
@@ -1003,5 +1013,6 @@ async def run_airaider_scan(
         try:
             _end_audit_log(audit, _outcome(coordinator, root_id))
         finally:
+            set_redactor()
             logger.info("AiRaider scan %s done", scan_id)
             teardown_logging()
