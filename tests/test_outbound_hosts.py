@@ -39,13 +39,16 @@ CONTACTED_HOSTS = {
 # Hosts that are only text: identifiers, link targets a person clicks, comments.
 TEXT_ONLY_HOSTS = {
     "bitbucket.org": "viewer link to a scanned repository",
+    "cwe-api.mitre.org": "source of the bundled CWE table",
     "cwe.mitre.org": "SARIF help link",
     "gitlab.com": "viewer link to a scanned repository",
     "json.schemastore.org": "SARIF schema identifier",
+    "owasp.org": "source links of the bundled standards, printed in reports",
     "react.dev": "message inside bundled React",
     "reactflow.dev": "attribution link inside bundled React Flow",
     "sw.kovidgoyal.net": "comment about the kitty image protocol",
     "tailwindcss.com": "license comment in the bundled CSS",
+    "www.pcisecuritystandards.org": "source link of the bundled standards, printed in reports",
     "www.w3.org": "XML namespaces",
 }
 
