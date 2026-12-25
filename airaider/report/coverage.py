@@ -398,9 +398,7 @@ def _completeness(
     # A gap on which no result rests is worth reading, but nothing is missing because of it.
     caveats.extend(gap_caveats(run_record))
     caveats.extend(rotation_caveats(run_record))
-
-    complete = not caveats
-    # The scan did finish, so this is no reason to call it incomplete.
+    # The scan did finish, so this is no reason to call it incomplete either.
     caveats += describe_not_tested(not_tested_in(run_record))
 
     return {

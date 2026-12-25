@@ -92,6 +92,10 @@ def _isolate_mcp_config(
 def _isolate_model_prices(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Forget prices and reported costs an earlier test left in the process."""
     monkeypatch.delenv("AIRAIDER_MODEL_PRICES", raising=False)
+    # Set first, so that an endpoint the code itself exports is removed after the test. With a
+    # local one left behind, every later model would count as free.
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    monkeypatch.delenv("OPENAI_BASE_URL")
     run_prices.clear()
     yield
     run_prices.clear()
