@@ -191,6 +191,7 @@ LABELS: dict[str, dict[str, str]] = {
     "sev_medium": {"en": "Medium", "ru": "Средняя"},
     "sev_low": {"en": "Low", "ru": "Низкая"},
     "sev_info": {"en": "Info", "ru": "Справочная"},
+    "sev_unknown": {"en": "Unknown", "ru": "Неизвестная"},
     "client": {"en": "Client", "ru": "Заказчик"},
     "tester_company": {"en": "Tested by", "ru": "Исполнитель"},
     "ai_written": {
@@ -424,6 +425,18 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "The coverage record is incomplete, so no category is shown as fully tested.",
         "ru": "Запись о покрытии неполная, поэтому ни одна категория не отмечена как проверенная.",
     },
+    "withdrawn_serious": {
+        "en": "Withdrawn high and critical reports",
+        "ru": "Отозванные отчёты высокой и критической важности",
+    },
+    "withdrawn_note": {
+        "en": "The agents filed these reports and later withdrew them as disproved. They are not "
+        "counted as findings. Check the reasons.",
+        "ru": "Агенты подали эти отчёты, а затем отозвали их как опровергнутые. Они не "
+        "считаются находками. Проверьте причины.",
+    },
+    "withdrawn_by": {"en": "Withdrawn by", "ru": "Кто отозвал"},
+    "withdrawn_reason": {"en": "Reason", "ru": "Причина"},
     "lim_withdrawn_fmt": {
         "en": "Reports withdrawn by the agents as disproved: {n}. They are not counted here. The "
         "reasons are in run.json.",

@@ -20,6 +20,9 @@ from rich.text import Text
 
 from airaider.config import load_settings
 from airaider.interface.terminal_text import sanitize_terminal_block, sanitize_terminal_text
+from airaider.report.i18n import t
+from airaider.report.severity import count_severities, serious_withdrawals, severity_of
+from airaider.report.url_masking import mask_urls
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
 from airaider.utils.git_command import GIT
@@ -262,17 +265,12 @@ def _build_vulnerability_stats(stats_text: Text, report_state: Any) -> None:
     vuln_count = len(report_state.vulnerability_reports)
 
     if vuln_count > 0:
-        severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-        for report in report_state.vulnerability_reports:
-            severity = report.get("severity", "").lower()
-            if severity in severity_counts:
-                severity_counts[severity] += 1
+        severity_counts = count_severities(report_state.vulnerability_reports)
 
         stats_text.append("Vulnerabilities  ", style="bold red")
 
         severity_parts = []
-        for severity in ["critical", "high", "medium", "low", "info"]:
-            count = severity_counts[severity]
+        for severity, count in severity_counts.items():
             if count > 0:
                 severity_color = get_severity_color(severity)
                 severity_text = Text()
@@ -294,6 +292,20 @@ def _build_vulnerability_stats(stats_text: Text, report_state: Any) -> None:
         stats_text.append("0", style="bold white")
         stats_text.append(" (No exploitable vulnerabilities detected)", style="dim green")
         stats_text.append("\n")
+
+
+def _build_withdrawal_notice(stats_text: Text, report_state: Any) -> None:
+    """Name the serious reports the agents withdrew; the owner should check the reasons."""
+    withdrawn = serious_withdrawals(getattr(report_state, "run_record", None) or {})
+    if not withdrawn:
+        return
+    stats_text.append(f"{t('withdrawn_serious')}: {len(withdrawn)}\n", style="bold #fbbf24")
+    for entry in withdrawn:
+        severity = t(f"sev_{severity_of({'severity': entry['peak_severity']})}")
+        author = entry.get("agent_name") or entry.get("agent_id") or t("agent")
+        parts = (entry.get("id"), severity, entry.get("title"), author, entry.get("reason"))
+        line = " · ".join(sanitize_terminal_text(str(part or "—"))[:200] for part in parts)
+        stats_text.append(f"  {mask_urls(line)}\n", style="#fbbf24")
 
 
 def _llm_usage(report_state: Any) -> dict[str, Any]:
@@ -407,6 +419,7 @@ def build_final_stats_text(report_state: Any) -> Text:
         return stats_text
 
     _build_vulnerability_stats(stats_text, report_state)
+    _build_withdrawal_notice(stats_text, report_state)
     _build_llm_usage_stats(stats_text, report_state)
 
     return stats_text
@@ -430,15 +443,10 @@ def build_live_stats_text(report_state: Any) -> Text:
     stats_text.append(f"{vuln_count}", style="white")
     stats_text.append("\n")
     if vuln_count > 0:
-        severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-        for report in report_state.vulnerability_reports:
-            severity = report.get("severity", "").lower()
-            if severity in severity_counts:
-                severity_counts[severity] += 1
+        severity_counts = count_severities(report_state.vulnerability_reports)
 
         severity_parts = []
-        for severity in ["critical", "high", "medium", "low", "info"]:
-            count = severity_counts[severity]
+        for severity, count in severity_counts.items():
             if count > 0:
                 severity_color = get_severity_color(severity)
                 severity_text = Text()

@@ -2129,8 +2129,8 @@ def _assert_report_still_filed(
 
 
 def test_any_agent_in_the_run_may_delete_a_report(report_state: ReportState) -> None:
-    """Agents in a run share one trust boundary: a report another agent filed can be
-    withdrawn once disproved, and the history keeps both identities apart."""
+    """A report below high that another agent filed can be withdrawn once disproved, and
+    the history keeps both identities apart."""
     run_dir = _seed_saved_report(report_state)
     calls: list[dict[str, Any]] = []
     report_state.vulnerability_deleted_callback = calls.append
@@ -2289,6 +2289,70 @@ def test_delete_rejects_a_call_it_cannot_act_on(
     assert expected in result["error"]
     assert len(report_state.vulnerability_reports) == 1
     assert calls == [], "nothing reaches persistence for a call that is refused"
+
+
+@pytest.mark.parametrize(
+    ("severity", "earlier", "caller", "is_root", "allowed"),
+    [
+        ("critical", None, "bbbb2222", False, False),
+        ("high", None, None, False, False),
+        ("severe", None, "bbbb2222", False, False),
+        ("low", "critical", "bbbb2222", False, False),
+        ("low", "medium", "bbbb2222", False, True),
+        ("critical", None, "aaaa1111", False, True),
+        ("critical", None, "root0000", True, True),
+    ],
+)
+def test_serious_reports_are_withdrawn_only_by_their_author_or_the_root(
+    report_state: ReportState,
+    severity: str,
+    earlier: str | None,
+    caller: str | None,
+    is_root: bool,
+    allowed: bool,
+) -> None:
+    """A target that misleads one agent must not make it withdraw what others proved."""
+    _seed_saved_report(report_state)
+    report = report_state.vulnerability_reports[0]
+    report["severity"] = severity
+    if earlier:
+        report["update_history"] = [{"previous_severity": earlier}, {"fields": ["title"]}]
+
+    result = _do_delete(
+        report_id="vuln-0009", delete_reason="Disproved.", agent_id=caller, is_root=is_root
+    )
+
+    assert result["success"] is allowed
+    assert bool(report_state.vulnerability_reports) is not allowed
+    if not allowed:
+        assert "root agent" in result["error"]
+        assert "deleted_vulnerability_reports" not in report_state.run_record
+
+
+@pytest.mark.parametrize(
+    ("context", "allowed"),
+    [
+        ({"agent_id": "root0000", "parent_id": None}, True),
+        ({"agent_id": "bbbb2222", "parent_id": "root0000"}, False),
+        ({"agent_id": "bbbb2222"}, False),
+        ({}, False),
+    ],
+)
+async def test_delete_tool_knows_the_root_agent(
+    report_state: ReportState, context: dict[str, Any], allowed: bool
+) -> None:
+    _seed_saved_report(report_state)
+    report_state.vulnerability_reports[0]["severity"] = "high"
+    ctx = ToolContext(
+        context=context,
+        tool_name="delete_vulnerability_report",
+        tool_call_id="call-1",
+        tool_arguments="{}",
+    )
+    raw = await delete_vulnerability_report.on_invoke_tool(
+        ctx, json.dumps({"report_id": "vuln-0009", "delete_reason": "Disproved."})
+    )
+    assert json.loads(raw)["success"] is allowed
 
 
 async def test_delete_tool_carries_the_caller_identity(report_state: ReportState) -> None:

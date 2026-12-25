@@ -30,6 +30,7 @@ from airaider.report.markdown import write_markdown_report
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
+from airaider.report.severity import peak_severity
 from airaider.report.signoff import CHANGED, SIGNED
 from airaider.report.unfinished import STATUS_REASONS, is_finished
 from airaider.report.writer import (
@@ -603,10 +604,9 @@ class ReportState:
     ) -> dict[str, Any] | None:
         """Withdraw a report from the run, keeping a record of the withdrawal.
 
-        Returns the removed report, or ``None`` when the id is unknown. Every
-        agent in a run shares one trust boundary, so any of them may withdraw
-        any report (just as any of them may revise one); the run record keeps
-        who filed it, who withdrew it and why. The report leaves
+        Returns the removed report, or ``None`` when the id is unknown. The
+        tool that agents call decides who may withdraw a report; the run record
+        keeps who filed it, who withdrew it, its highest severity and why. The report leaves
         ``vulnerability_reports`` and its rendered artifacts, and its id is
         never reissued.
 
@@ -624,6 +624,7 @@ class ReportState:
             "id": report_id,
             "title": report.get("title"),
             "severity": report.get("severity"),
+            "peak_severity": peak_severity(report),
             "filed_at": report.get("timestamp"),
             "deleted_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "reason": delete_reason.strip()[:500],

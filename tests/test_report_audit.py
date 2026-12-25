@@ -202,7 +202,8 @@ def test_a_paused_run_is_shown_as_incomplete(tmp_path: Path, lang: str) -> None:
 
 def test_withdrawn_reports_are_counted_nowhere(tmp_path: Path) -> None:
     state = ReportState("app")
-    state.vulnerability_reports = [route(title="Real one"), code(title="Disproved one")]
+    low = code(title="Disproved one", severity="low")
+    state.vulnerability_reports = [route(title="Real one"), low]
     state.save_run_data()
     assert state.delete_vulnerability_report("vuln-0002", delete_reason="escaped")
     state.update_scan_final_fields("Summary.", "Method.", "Analysis.", "Advice.")

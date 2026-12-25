@@ -75,6 +75,9 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- A severity that is not on the scale fails the build, but was shown as "info" or "low". It is now
+  "Unknown" in the console and every report, and `warning` in SARIF. The PDF counts "info" findings
+  separately. `informational` is the same as `info` for `--fail-on`.
 - Two runs that save their settings at the same moment no longer break each other's
   `cli-config.json`.
 - The benchmark harness records every setting that changes results, including
@@ -117,6 +120,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 - Raw HTML and images in agent text no longer work in the Markdown report and the finding cards.
+- Only the agent that filed a report, or the root agent, can withdraw it if it was high or critical at
+  any time. The console summary and the report list these withdrawals with the reason.
 - User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including
   the log, databases and patch, are readable only by their owner. `run.json` keeps the real target.

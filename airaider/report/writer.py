@@ -20,6 +20,7 @@ from pygments.util import ClassNotFound
 from airaider.core.paths import run_record_path
 from airaider.report.i18n import t
 from airaider.report.md_text import md_code, md_prose
+from airaider.report.severity import UNKNOWN, severity_of, severity_rank
 from airaider.report.standards import map_finding
 from airaider.report.url_masking import mask_data, mask_urls
 from airaider.utils.surrogates import replace_surrogates
@@ -29,8 +30,6 @@ if TYPE_CHECKING:
     from pygments.lexer import Lexer
 
 logger = logging.getLogger(__name__)
-
-_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -277,7 +276,7 @@ def write_vulnerabilities(
 
     sorted_reports = sorted(
         vulnerability_reports,
-        key=lambda r: (_SEVERITY_ORDER.get(r["severity"], 5), r["timestamp"]),
+        key=lambda r: (severity_rank(r), str(r.get("timestamp"))),
     )
     csv_path = run_dir / "vulnerabilities.csv"
     csv_buf = io.StringIO()
@@ -299,7 +298,7 @@ def write_vulnerabilities(
             {
                 "id": csv_safe(report["id"]),
                 "title": csv_safe(report.get("title")),
-                "severity": csv_safe(report["severity"].upper()),
+                "severity": csv_safe(_severity_text(report)),
                 "timestamp": csv_safe(report.get("timestamp")),
                 "file": csv_safe(f"vulnerabilities/{report['id']}.md"),
                 **(state_columns if triaged else {}),
@@ -350,12 +349,21 @@ def atomic_write_text(path: Path, payload: str) -> None:
             raise
 
 
+def _severity_text(report: dict[str, Any]) -> str:
+    """The severity as filed, marked when it is not on the scale."""
+    raw = str(report.get("severity") or "").strip()
+    if severity_of(report) != UNKNOWN:
+        return raw.upper()
+    label = t("sev_unknown").upper()
+    return f"{label} ({raw})" if raw and raw.lower() != UNKNOWN else label
+
+
 def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PLR0915
     report = mask_data(report)
     lines: list[str] = [
         f"# {md_inline(report.get('title') or t('untitled'))}\n",
         f"**ID:** {md_inline(report.get('id', 'unknown'))}",
-        f"**{t('severity')}:** {md_inline(str(report.get('severity', 'unknown')).upper())}",
+        f"**{t('severity')}:** {md_inline(_severity_text(report))}",
         f"**{t('detected')}:** {md_inline(report.get('timestamp', 'unknown'))}",
     ]
 

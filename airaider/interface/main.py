@@ -49,6 +49,7 @@ from airaider.interface.utils import (
     build_final_stats_text,
 )
 from airaider.llm.warmup import start_import_warmup, wait_for_import_warmup
+from airaider.report.severity import UNKNOWN, severity_of
 from airaider.telemetry import posthog, report_error, scarf, set_scan_phase
 from airaider.telemetry.logging import configure_dependency_logging
 
@@ -366,10 +367,10 @@ def findings_fail_build(reports: list[dict[str, Any]], fail_on: str | None) -> b
         return True
     threshold = FAIL_ON_SEVERITIES.index(fail_on)
     for report in reports:
-        severity = str(report.get("severity") or "").strip().lower()
-        if severity == "none":
+        if str(report.get("severity") or "").strip().lower() == "none":
             continue
-        if severity not in FAIL_ON_SEVERITIES:
+        severity = severity_of(report)
+        if severity == UNKNOWN:
             return True
         if FAIL_ON_SEVERITIES.index(severity) <= threshold:
             return True

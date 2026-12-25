@@ -36,6 +36,7 @@ from airaider.report.i18n import set_report_lang, t
 from airaider.report.lifecycle import without_withdrawn
 from airaider.report.markdown import read_prose
 from airaider.report.retest import load_retest_document
+from airaider.report.severity import count_severities, severity_of, severity_rank
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text, standards_rows, triage_lines
 
@@ -43,8 +44,6 @@ from airaider.report.writer import atomic_write_text, standards_rows, triage_lin
 if TYPE_CHECKING:
     from pathlib import Path
 
-_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
-_SEVERITY_NAMES = ["critical", "high", "medium", "low", "info"]
 
 # Palette shared by the summary bar, badges and card accents (light + dark safe).
 _SEVERITY_COLOR = {
@@ -53,6 +52,7 @@ _SEVERITY_COLOR = {
     "medium": "#a16207",
     "low": "#1d4ed8",
     "info": "#4b5563",
+    "unknown": "#7e22ce",
 }
 
 _CSS = """
@@ -117,11 +117,6 @@ footer{margin-top:48px;color:var(--muted);font-size:12px;text-align:center}
 
 def _esc(value: Any) -> str:
     return html.escape(str(value), quote=True)
-
-
-def _severity(report: dict[str, Any]) -> str:
-    sev = str(report.get("severity", "info")).strip().lower()
-    return sev if sev in _SEVERITY_ORDER else "info"
 
 
 def _meta_row(key: str, value: Any) -> str:
@@ -203,12 +198,12 @@ def _header(context: AuditContext, counts: dict[str, int]) -> str:
     rows += [_meta_row(label, value) for label, value in branding_fields(context)]
 
     pills = []
-    for name in _SEVERITY_NAMES:
-        if counts.get(name):
+    for name, count in counts.items():
+        if count:
             color = _SEVERITY_COLOR[name]
             pills.append(
                 f'<span class="pill"><span class="dot" style="background:{color}"></span>'
-                f"{_esc(t(f'sev_{name}'))}: {counts[name]}</span>"
+                f"{_esc(t(f'sev_{name}'))}: {count}</span>"
             )
     if not pills:
         pills.append(f'<span class="pill">{_esc(t("no_findings"))}</span>')
@@ -288,7 +283,7 @@ def _code_locations(report: dict[str, Any]) -> str:
 
 
 def _finding_card(report: dict[str, Any], review: str) -> str:
-    sev = _severity(report)
+    sev = severity_of(report)
     color = _SEVERITY_COLOR[sev]
     title = report.get("title") or t("untitled_finding")
     badge = f'<span class="badge" style="background:{color}">{_esc(t(f"sev_{sev}").upper())}</span>'
@@ -375,13 +370,11 @@ def render_html_report(
     reports = mask_data([r for r in vulnerability_reports if isinstance(r, dict)])
     exec_summary, retest = mask_data(exec_summary), mask_data(retest)
     context = audit or AuditContext(run_record, reports)
-    counts = dict.fromkeys(_SEVERITY_NAMES, 0)
-    for report in reports:
-        counts[_severity(report)] += 1
+    counts = count_severities(reports)
 
     ordered = sorted(
         reports,
-        key=lambda r: (_SEVERITY_ORDER[_severity(r)], str(r.get("timestamp", ""))),
+        key=lambda r: (severity_rank(r), str(r.get("timestamp", ""))),
     )
 
     summary, details = prose(mask_data(run_record))
