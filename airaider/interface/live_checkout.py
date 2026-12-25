@@ -137,9 +137,18 @@ def _copy_skills(roots: list[Path]) -> list[str]:
 def _isolate_launchers(roots: list[Path]) -> list[str]:
     if is_isolated() or not inside(roots, Path.cwd()):
         return []
-    launchers = [config for config in load_user_mcp_configs() if is_launcher(config)]
+    servers = [config for config in load_user_mcp_configs() if config.transport == "stdio"]
+    launchers = [config for config in servers if is_launcher(config)]
+    others = [config.name for config in servers if not is_launcher(config)]
+    messages = []
+    if others:
+        messages.append(
+            f"WARNING: MCP server(s) {', '.join(others)} start on this machine in {Path.cwd()}, "
+            "where the agents can write. A server that reads settings or programs from its current "
+            "directory would use what they put there."
+        )
     if not launchers:
-        return []
+        return messages
     isolation = IsolatedLaunch(
         directory=private_directory(roots, "mcp-"),
         origin=Path.cwd(),
@@ -150,6 +159,7 @@ def _isolate_launchers(roots: list[Path]) -> list[str]:
     set_isolated_launch(isolation)
     names = ", ".join(config.name for config in launchers)
     return [
+        *messages,
         f"MCP server(s) {names} start in an empty directory, because the agents can write to the "
         "current one. Settings such as .npmrc or uv.toml are read from your home directory only.",
         *(f"WARNING: {note}" for note in notes),

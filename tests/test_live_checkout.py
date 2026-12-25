@@ -356,3 +356,52 @@ def test_live_mode_needs_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
     scan_setup._record_runs_dir(argparse.Namespace(run_name="r", live_checkout=False))
     with pytest.raises(ValueError, match="--live-checkout needs"):
         scan_setup._record_runs_dir(argparse.Namespace(run_name="r", live_checkout=True))
+
+
+# --- MCP servers ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "expected"),
+    [
+        ("cmd", ["/c", "npx", "-y", "x"], True),
+        ("C:\\Windows\\System32\\cmd.exe", ["/d", "/C", "npx -y x"], True),
+        ("cmd", ["/c", '"C:\\node\\npx.cmd" -y x'], True),
+        ("/usr/bin/env", ["npx", "-y", "x"], True),
+        ("env", ["-u", "HOME", "A=1", "uvx", "x"], True),
+        ("env", ["-S", "npx -y x"], True),
+        ("sh", ["-c", "npx -y x"], True),
+        ("bash", ["-lc", "A=1 exec npx -y x"], True),
+        ("env", ["sh", "-c", "exec uvx x"], True),
+        ("powershell", ["-Command", "npx", "x"], True),
+        ("corepack", ["pnpm", "dlx", "x"], True),
+        ("poetry", ["run", "x"], True),
+        ("npx", ["x"], True),
+        ("env", ["python", "npx"], False),
+        ("sh", ["npx"], False),
+        ("sh", ["-c", "'"], False),
+        ("env", [], False),
+        ("python", ["-m", "server"], False),
+    ],
+)
+def test_launchers_are_found_behind_wrappers(command: str, args: list[str], expected: bool) -> None:
+    config = McpConnectionConfig(name="x", transport="stdio", command=command, args=args)
+    assert launch.is_launcher(config) is expected
+
+
+def test_other_servers_are_named_in_one_warning(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _servers(
+        tmp_path / "mcp.json",
+        monkeypatch,
+        one={"command": "python", "args": ["-m", "one"]},
+        two={"command": "node", "args": ["two.js"]},
+        three={"command": "sh", "args": ["-c", "npx ./three"]},
+    )
+    messages = guard_live_checkout(_args(work))[1:]
+    assert "MCP server(s) one, two start on this machine" in messages[0]
+    assert "three start in an empty directory" in messages[1]
+    assert "relative path inside its command line" in messages[2]
+    assert _started("sh", "-c", "npx ./three").cwd is not None
+    assert _started("python").cwd is None
