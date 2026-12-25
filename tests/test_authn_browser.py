@@ -548,7 +548,52 @@ async def test_two_names_of_this_machine_in_one_profile(
     assert _owner(app, sandbox, "user_a") == ["alice"]
 
 
-async def test_archive_of_an_upload_that_broke_off_is_removed(tmp_path: Path, app: AuthApp) -> None:
+@pytest.mark.parametrize("part", ["batch --json", "sh "])
+async def test_command_that_outlives_a_cancel_leaves_nothing(
+    tmp_path: Path, app: AuthApp, part: str
+) -> None:
+    """A cancelled exec goes on in the container, and writes its file there later."""
+    sandbox, browser = _sandbox(app, tmp_path)
+    run, reached = browser.exec, asyncio.Event()
+    late: list[asyncio.Task[ExecResult]] = []
+
+    async def slow(*command: str, timeout: float | None = None) -> ExecResult:
+        counted = sandbox.manager.state("user_a").failed_attempts
+        if late or not counted or part not in f"{command[0]} ":
+            return await run(*command, timeout=timeout)
+
+        async def in_the_container() -> ExecResult:
+            # A command that waits for its page ends when the browser is closed.
+            while part != "sh " and browser.pages:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.3)
+            try:
+                return await run(*command, timeout=timeout)
+            finally:
+                folder = browser.root / ".ai-raider-auth"
+                folder.mkdir(exist_ok=True)
+                (folder / "user_a.browser.json").write_text("{}", encoding="utf-8")
+                if part != "sh ":  # The next command of a batch starts the browser again.
+                    browser._browse(sandbox._browser_session, ["open", "about:blank"])
+
+        late.append(asyncio.create_task(in_the_container()))
+        reached.set()
+        return await asyncio.shield(late[0])
+
+    browser.exec = slow  # type: ignore[method-assign]
+    task = asyncio.create_task(sandbox.browser_login("user_a", SELECTORS))
+    await asyncio.wait_for(reached.wait(), 20)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait(late)
+    assert _left_behind(browser) == []
+
+
+async def test_archive_of_an_upload_that_broke_off_is_removed(
+    tmp_path: Path, app: AuthApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox_module, "_CLEANUP_TIMEOUT", 1.0)
     sandbox, browser = _sandbox(app, tmp_path)
     run, reached = browser.exec, asyncio.Event()
 

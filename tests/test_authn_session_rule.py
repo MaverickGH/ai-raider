@@ -12,6 +12,7 @@ import pytest
 from agents.tool_context import ToolContext
 
 from airaider.authn import manager as manager_module
+from airaider.authn import sandbox as sandbox_module
 from airaider.authn import set_active_auth, set_sandbox_auth
 from airaider.authn.manager import AuthManager, IdentityUnavailableError
 from airaider.authn.profile import load_profile
@@ -410,6 +411,7 @@ async def test_second_cancel_does_not_leave_the_browser_open(
         await asyncio.sleep(0.03)
         return await run(*command, timeout=timeout)
 
+    monkeypatch.setattr(sandbox_module, "_CLEANUP_TIMEOUT", 1.0)
     monkeypatch.setattr(box, "exec", slow)
     task = asyncio.create_task(sandbox.browser_login("user_a", SELECTORS))
     await asyncio.wait_for(reached.wait(), 20)

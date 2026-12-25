@@ -72,6 +72,8 @@ class SandboxAuth:
         #: Held for a complete browser login, from the first page to the saved session.
         self._browser_lock = asyncio.Lock()
         self._browser_session = ""
+        #: Browser commands whose login was cancelled. They go on in the sandbox.
+        self._going_on: set[asyncio.Task[Any]] = set()
         self._helper_ready = False
         self._monitor: asyncio.Task[None] | None = None
         manager.sandbox_emptied()
@@ -184,9 +186,13 @@ class SandboxAuth:
     ) -> str:
         """Run a command in the sandbox. An error quotes its message, never the command."""
         try:
-            result = await self._session.exec(
-                shlex.join(command) if len(command) > 1 else command[0], timeout=timeout
-            )
+            line = shlex.join(command) if len(command) > 1 else command[0]
+            task = asyncio.create_task(self._session.exec(line, timeout=timeout))
+            try:
+                result = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                self._going_on.add(task)
+                raise
         except Exception as exc:  # noqa: BLE001 - every kind of failure ends the login
             # The text of the exception can quote the command.
             logger.warning("A browser command did not finish (%s)", type(exc).__name__)
@@ -237,7 +243,8 @@ class SandboxAuth:
         """
         async with self._lock:
             script = step.script(kind, value)
-            await stage_extra_files(self._session, _archive({f"{name}.fill": script}))
+            files = _archive({f"{name}.fill": script})
+            await _until_done(stage_extra_files(self._session, files))
         path = shlex.quote(f"{SANDBOX_DIR}/{name}.fill")
         output = await self._run(
             f"{{ rm -f {path}; agent-browser --session {self._browser_session} "
@@ -482,15 +489,29 @@ class SandboxAuth:
         return True
 
     async def _clean_up_browser(self, name: str) -> None:
-        """Remove the password file and the saved state, and end the browser, on every path."""
+        """Remove the password file and the saved state, and end the browser, on every path.
+
+        A command that still runs could write its file or start the browser again. It may
+        wait for a page, and closing the browser ends that; so all is removed once more then.
+        """
         paths = (f"{SANDBOX_DIR}/{name}.fill", f"{SANDBOX_DIR}/{name}.browser.json")
+        remove = ("rm", "-f", *paths)
         close = ("agent-browser", "--session", self._browser_session, "close")
-        for command in (("rm", "-f", *paths), close):
+        await self._clean_up_with(remove, close)
+        if self._going_on:
+            await _wait_a_little(self._going_on)
+            self._going_on.clear()
+            await self._clean_up_with(close)
+        # Also for a command that ran into its time limit.
+        await self._clean_up_with(remove)
+        await self._remove_upload()
+
+    async def _clean_up_with(self, *commands: tuple[str, ...]) -> None:
+        for command in commands:
             try:
                 await self._run(*command, timeout=_CLEANUP_TIMEOUT)
             except IdentityUnavailableError as exc:
                 logger.warning("Cleaning up after a browser login: %s", exc)
-        await self._remove_upload()
 
     async def _remove_upload(self) -> None:
         """An upload that broke off leaves its archive, with the password in it."""
@@ -500,6 +521,25 @@ class SandboxAuth:
                 await self._run("rm", "-f", EXTRA_FILE_ARCHIVE, timeout=_CLEANUP_TIMEOUT)
         except (IdentityUnavailableError, TimeoutError) as exc:
             logger.warning("Removing an upload: %s", type(exc).__name__)
+
+
+async def _until_done(work: Coroutine[Any, Any, None]) -> None:
+    """An upload goes on when this task is cancelled, so its lock is held until it ended."""
+    task = asyncio.create_task(work)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await _finish(_wait_a_little({task}))
+        raise
+
+
+async def _wait_a_little(tasks: set[asyncio.Task[Any]]) -> None:
+    done, late = await asyncio.wait(tasks, timeout=_CLEANUP_TIMEOUT)
+    for task in late:
+        task.cancel()
+    for task in done:
+        if not task.cancelled():
+            task.exception()  # Nobody else asks for it.
 
 
 async def _finish(work: Coroutine[Any, Any, None]) -> None:
