@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -20,24 +21,27 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
-from collections import Counter
 from dataclasses import dataclass, field
-from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 from airaider.core.paths import run_dir_for, runs_base_dir
 from airaider.core.run_files import write_bytes
-from airaider.interface.copy_place import Place, make_place, remove_leftovers
+from airaider.interface.copy_cleanup import delete_tree, make_readable
+from airaider.interface.copy_exclude import Exclusions
+from airaider.interface.copy_place import Place, left_behind, make_place, remove_leftovers
+from airaider.report.not_tested import not_tested_part
 from airaider.utils.git_command import run_git
-from airaider.utils.tree_copy import copy_tree
+from airaider.utils.tree_copy import clone_tree, copy_tree
 
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterator
+    from io import BufferedReader
 
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,16 @@ logger = logging.getLogger(__name__)
 PATCH_NAME = "workspace-changes"
 # Mounted read-only by the sandbox, so the agents cannot change them.
 _METADATA = frozenset({".git", ".agents", ".codex", ".ai-raider"})
+# Names, at any depth, that make programs on the user's machine do something.
+_ACTING = frozenset(
+    {
+        *(".gitattributes", ".gitmodules", ".github", ".gitlab-ci.yml", ".husky"),
+        *(".pre-commit-config.yaml", ".vscode", ".idea", ".devcontainer", ".envrc"),
+        *(".claude", ".cursor", ".codex", ".agents", ".mcp.json", "claude.md", "agents.md"),
+        *("package.json", ".npmrc", ".yarnrc.yml", "setup.py", "conftest.py", "pyproject.toml"),
+        *("makefile", "justfile", "jenkinsfile", "build.gradle", "build.rs", "cargo.toml"),
+    }
+)
 _MAX_FILE_BYTES = 1024 * 1024
 _MAX_PATCH_FILES = 500
 _MAX_PATCH_INPUT = 20 * 1024 * 1024
@@ -89,13 +103,18 @@ class CheckoutCopy:
     place: Place
     label: str
     run_name: str
-    # Path in the copy -> what changes when the file is written, and whether it is a file.
-    before: dict[str, tuple[int, int, int, bool]] = field(default_factory=dict)
+    exclusions: Exclusions = field(default_factory=lambda: Exclusions(Path(), []))
+    # Path in the copy -> how to notice that the file was written.
+    before: dict[str, _Entry] = field(default_factory=dict)
+    # The contents at that time: a second copy, or hashes where files cannot be cloned.
+    earlier: Path | None = None
+    digests: dict[str, tuple[bytes, bool]] = field(default_factory=dict)
     # Git configurations that could not be rebuilt and were left out.
     left_out: list[str] = field(default_factory=list)
-    # Files the user may not read, and how many entries each --copy-exclude left out.
+    # Files the user may not read.
     unreadable: list[str] = field(default_factory=list)
-    excluded: Counter[str] = field(default_factory=Counter)
+    # Files that both the agents and the user changed during the scan.
+    user_changed: list[str] = field(default_factory=list)
 
     @property
     def root(self) -> Path:
@@ -114,36 +133,62 @@ _active: list[CheckoutCopy] = []
 
 def protect_checkout(args: argparse.Namespace) -> list[str]:
     """Point local sources at disposable copies; raises ``ValueError`` when one fails."""
-    messages = remove_leftovers(_delete)
+    messages = remove_leftovers(delete_tree)
     sources: list[dict[str, Any]] = []
     present = getattr(args, "local_sources", None) or []
     reachable = [Path(str(source["source_path"])).expanduser().resolve() for source in present]
-    patterns = [
-        pattern
-        for item in getattr(args, "copy_exclude", None) or []
-        if (pattern := item.strip("/"))
-    ]
+    patterns = list(dict.fromkeys(getattr(args, "copy_exclude", None) or []))
     made: list[CheckoutCopy] = []
-    for source in present:
-        # Clones and staged specs are temporary already; only the operator's own
-        # directories ask for protected metadata.
-        if not source.get("protect_metadata") or source.get("original_path"):
-            sources.append(source)
-            continue
-        original = Path(str(source["source_path"])).expanduser().resolve()
-        label = str(source.get("workspace_subdir") or "")
-        try:
+    try:
+        for source in present:
+            # Clones and staged specs are temporary already; only the operator's own
+            # directories ask for protected metadata.
+            if not source.get("protect_metadata") or source.get("original_path"):
+                sources.append(source)
+                continue
+            original = Path(str(source["source_path"])).expanduser().resolve()
+            label = str(source.get("workspace_subdir") or "")
             copy = _make_copy(original, label, args.run_name, reachable, patterns)
-        except BaseException:
-            # The interactive interface may go on and try again.
-            for earlier in made:
-                _discard(earlier)
-            raise
-        made.append(copy)
-        sources.append({**source, "source_path": str(copy.tree), "original_path": str(original)})
-        messages += _describe(copy)
+            made.append(copy)
+            paths = {"source_path": str(copy.tree), "original_path": str(original)}
+            missing = _not_tested(copy)
+            sources.append({**source, **paths, **({"not_tested": missing} if missing else {})})
+            messages += _describe(copy)
+        messages += _check_patterns(args, patterns, made)
+    except BaseException:
+        # The interactive interface may go on and try again.
+        for copy in made:
+            _discard(copy)
+        raise
     args.local_sources = sources
     return messages
+
+
+def _check_patterns(
+    args: argparse.Namespace, patterns: list[str], copies: list[CheckoutCopy]
+) -> list[str]:
+    """A pattern without a match was probably meant to keep something from the agents."""
+    found = {raw for copy in copies for raw in copy.exclusions.matched()}
+    missing = [raw for raw in patterns if raw not in found]
+    if not missing:
+        return []
+    problem = (
+        f"--copy-exclude matches nothing for: {_listed(missing)}. A pattern is a name such as "
+        "'.env' or '*.pem', or a path below the target such as 'data/raw'"
+    )
+    # A resumed run repeats the patterns of its first part, which did match then.
+    if getattr(args, "non_interactive", False) and not getattr(args, "copy_exclude_stored", False):
+        raise ValueError(f"{problem}. The scan did not start, so the agents saw no file")
+    return [f"WARNING: {problem}. The agents can read what you wanted to leave out"]
+
+
+def _not_tested(copy: CheckoutCopy) -> dict[str, Any] | None:
+    return not_tested_part(
+        str(copy.original),
+        unreadable=copy.unreadable,
+        excluded=dict(copy.exclusions.counts),
+        git_configurations=copy.left_out,
+    )
 
 
 def _describe(copy: CheckoutCopy) -> list[str]:
@@ -152,9 +197,15 @@ def _describe(copy: CheckoutCopy) -> list[str]:
         "holds the directory as it is now, with uncommitted, untracked and ignored files such as "
         ".env. If the agents edit files, the edits are saved as a patch in the run directory."
     ]
-    if copy.excluded:
-        counts = ", ".join(f"{pattern} ({count})" for pattern, count in copy.excluded.items())
-        messages.append(f"Left out of the copy and not tested, by --copy-exclude: {counts}")
+    if (copy.original / ".git").is_file():
+        messages.append(
+            f"WARNING: the agents see no Git history of {copy.original}. It is a worktree or "
+            "submodule, and its repository lies outside of the target. Scan the main checkout if "
+            "the history matters."
+        )
+    if counts := copy.exclusions.counts:
+        shown = ", ".join(f"{pattern} ({count})" for pattern, count in counts.items())
+        messages.append(f"Left out of the copy and not tested, by --copy-exclude: {shown}")
     if copy.left_out:
         messages.append(
             "WARNING: the copy lacks these git configurations, because they are damaged or "
@@ -177,8 +228,8 @@ def _listed(names: list[str]) -> str:
 def _make_copy(
     original: Path, label: str, run_name: str, reachable: list[Path], patterns: list[str]
 ) -> CheckoutCopy:
-    excluded: Counter[str] = Counter()
-    skip = _Skip(patterns, excluded)
+    exclusions = Exclusions(original, patterns)
+    skip = _Skip(exclusions)
     try:
         place = make_place(original, reachable, skip)
     except (OSError, ValueError) as exc:
@@ -187,15 +238,15 @@ def _make_copy(
             "with --copy-exclude PATTERN, or let the agents work in the directory itself with "
             "--live-checkout (not in a scan of a proposed change)"
         ) from exc
-    excluded.clear()
-    copy = CheckoutCopy(original, place, label, run_name, excluded=excluded)
+    exclusions.clear()
+    copy = CheckoutCopy(original, place, label, run_name, exclusions)
     _active.append(copy)
     try:
         copy.unreadable += copy_tree(original, copy.tree, skip, clone=place.clones)
         if copy.unreadable[:1] == ["."]:
             raise ValueError("you may not read it")  # noqa: TRY301
         copy.left_out += _clean_repositories(copy.tree)
-        copy.before = dict(_inventory(copy.tree))
+        _remember_contents(copy)
     except OSError as exc:
         _discard(copy)
         raise ValueError(f"{original} could not be copied for the scan: {exc}") from exc
@@ -208,26 +259,39 @@ def _make_copy(
     return copy
 
 
+def _remember_contents(copy: CheckoutCopy) -> None:
+    """Keep what the files were, so that later edits of the user are not taken for the agents'."""
+    earlier = copy.root / "before"
+    if copy.place.clones:
+        # Outside of the mount, and almost free.
+        if clone_tree(copy.tree, earlier):
+            copy.earlier = earlier
+        else:
+            delete_tree(earlier)
+    copy.before = dict(_inventory(copy.tree))
+    if copy.earlier is None:
+        files = (name for name, entry in copy.before.items() if entry.is_file)
+        copy.digests = {name: found for name in files if (found := _digest(copy.tree, name))}
+
+
 class _Skip:
     """Leave out the runs directory, what the user named, and sockets, pipes and devices."""
 
-    def __init__(self, patterns: Iterable[str], excluded: Counter[str]) -> None:
-        self.patterns, self.excluded = list(patterns), excluded
+    def __init__(self, exclusions: Exclusions) -> None:
+        self.exclusions = exclusions
         # By identity: it may be a link to a directory elsewhere in the checkout.
         self.runs = {(info.st_dev, info.st_ino) for info in _runs_dir_entries()}
 
     def __call__(self, entry: os.DirEntry[str], name: str) -> bool:
-        for pattern in self.patterns:
-            if fnmatchcase(name if "/" in pattern else entry.name, pattern):
-                self.excluded[pattern] += 1
-                return True
+        if self.exclusions.leaves_out(entry, name):
+            return True
         if name == ".git/lfs":
             # Can be large, and is removed from the copy anyway.
             return True
         inode = entry.inode()
         if any(inode == number for _, number in self.runs):
             with contextlib.suppress(OSError):
-                info = os.lstat(entry.path)
+                info = entry.stat(follow_symlinks=False)
                 return (info.st_dev, info.st_ino) in self.runs
         return not (
             entry.is_symlink()
@@ -398,67 +462,89 @@ def _without_credentials(url: str) -> str | None:
 
 
 def finish_checkout_copies() -> list[str]:
-    """Save what the agents changed, then delete the copies. Call it once the sandbox is gone."""
-    messages = []
+    """Save what the agents changed, then delete the copies. Call it once the sandbox is gone.
+
+    A problem becomes a message: it must not change how the scan ends.
+    """
+    messages: list[str] = []
     while _active:
         copy = _active[0]
         try:
             run_dir = run_dir_for(copy.run_name)
             if run_dir.is_dir() and (patch := _save_changes(copy, run_dir)):
                 messages.append(f"Edits the agents made in the copy of {copy.original}: {patch}")
-        except (OSError, ValueError, subprocess.SubprocessError):
+                if copy.user_changed:
+                    messages.append(
+                        "WARNING: not in the patch, because you changed them during the scan too: "
+                        f"{_listed(copy.user_changed)}"
+                    )
+        except Exception:
             logger.exception("saving the changes made in %s failed", copy.tree)
             messages.append(f"WARNING: edits made in the copy of {copy.original} were not saved")
         finally:
-            _discard(copy)
+            messages += _discard(copy)
     return messages
 
 
-def _discard(copy: CheckoutCopy) -> None:
+def _discard(copy: CheckoutCopy) -> list[str]:
+    """Delete the copy; returns a warning when that fails. Never raises an ``Exception``."""
     if copy in _active:
         _active.remove(copy)
-    _delete(copy.root)
-    if not copy.root.exists():
-        copy.place.release()
+    if not delete_tree(copy.root):
+        # The record stays, so the next scan tries again.
+        return [left_behind(copy.root, str(copy.original))]
+    copy.place.release()
+    return []
 
 
-def _delete(root: Path) -> None:
-    def retry(function: Any, path: str, _error: BaseException) -> None:
-        # A directory without write permission keeps its entries from being removed.
-        with contextlib.suppress(OSError):
-            for place in (Path(path).parent, Path(path)):
-                if place.is_relative_to(root) and not place.is_symlink():
-                    if hasattr(os, "chflags"):
-                        os.chflags(place, 0)  # a file can be locked against changes
-                    place.chmod(0o700)
-            function(path)
+class _Entry(NamedTuple):
+    """What changes when a file is written, or where a link leads."""
 
-    shutil.rmtree(root, onexc=retry)
-    if root.exists():
-        logger.warning("the disposable copy %s could not be deleted completely", root)
+    inode: int
+    changed: int
+    size: int
+    is_file: bool
+    link: str | None = None
 
 
-def _inventory(tree: Path) -> Iterator[tuple[str, tuple[int, int, int, bool]]]:
-    """Files and links below *tree*, without following links."""
-    for directory, names, files in os.walk(tree):
+def _inventory(tree: Path, unread: list[str] | None = None) -> Iterator[tuple[str, _Entry]]:
+    """Files and links below *tree*, without following links.
+
+    *unread* receives what could not be read.
+    """
+
+    unread = [] if unread is None else unread
+
+    def note(error: OSError) -> None:
+        unread.append(Path(error.filename).relative_to(tree).as_posix())
+
+    for directory, names, files in os.walk(tree, onerror=note):
         here = Path(directory)
         if here == tree:
-            names[:] = [name for name in names if name not in _METADATA]
-        for name in (*files, *(n for n in names if (here / n).is_symlink())):
+            # The next scan would read them, and a disk may ignore case.
+            names[:] = [name for name in names if name.casefold() not in _METADATA]
+            files[:] = [name for name in files if name.casefold() not in _METADATA]
+        links = [name for name in names if os.path.islink(here / name)]  # noqa: PTH114
+        for name in (*files, *links):
             path = here / name
-            if here == tree and name in _METADATA:
-                continue
-            with contextlib.suppress(OSError):
+            try:
                 info = path.lstat()
-                identity = (info.st_ino, info.st_ctime_ns, info.st_size)
-                yield (
-                    path.relative_to(tree).as_posix(),
-                    (*identity, stat.S_ISREG(info.st_mode)),
-                )
+                link = str(path.readlink()) if stat.S_ISLNK(info.st_mode) else None
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                note(exc)
+                continue
+            yield (
+                path.relative_to(tree).as_posix(),
+                _Entry(info.st_ino, info.st_ctime_ns, info.st_size, stat.S_ISREG(info.st_mode))
+                if link is None
+                else _Entry(0, 0, 0, is_file=False, link=link),
+            )
 
 
-def _read(root: Path, name: str) -> tuple[bytes, bool] | None:
-    """Content and executable bit of a regular file; ``None`` if a link is on the way."""
+def _open(root: Path, name: str) -> tuple[BufferedReader, bool] | None:
+    """A regular file and its executable bit; ``None`` or ``OSError`` if a link is on the way."""
     parts = name.split("/")
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     if os.open not in os.supports_dir_fd:
@@ -477,25 +563,48 @@ def _read(root: Path, name: str) -> tuple[bytes, bool] | None:
             finally:
                 os.close(handle)
             handle = following
-    with os.fdopen(handle, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            return None
+    info = os.fstat(handle)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(handle)
+        return None
+    return os.fdopen(handle, "rb"), bool(info.st_mode & stat.S_IXUSR)
+
+
+def _read(root: Path, name: str) -> tuple[bytes, bool] | None:
+    """Content and executable bit of a regular file."""
+    opened = _open(root, name)
+    if opened is None:
+        return None
+    with opened[0] as stream:
         content = stream.read(_MAX_FILE_BYTES + 1)
     if len(content) > _MAX_FILE_BYTES:
         raise ValueError("too large")
-    return content, bool(info.st_mode & stat.S_IXUSR)
+    return content, opened[1]
+
+
+def _digest(root: Path, name: str) -> tuple[bytes, bool] | None:
+    """Like :func:`_read` with a hash of the content; ``None`` also for a missing file."""
+    try:
+        opened = _open(root, name)
+    except OSError:
+        return None
+    if opened is None:
+        return None
+    with opened[0] as stream:
+        return hashlib.file_digest(stream, "sha256").digest(), opened[1]
 
 
 def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
-    after = dict(_inventory(copy.tree))
+    make_readable(copy.tree)
+    unread: list[str] = []
+    after = dict(_inventory(copy.tree, unread))
     names = sorted(
         name
         for name in {*copy.before, *after}
         # What --copy-exclude left out would look new here.
-        if copy.before.get(name) != after.get(name) and not _is_excluded(copy, name)
+        if copy.before.get(name) != after.get(name) and not copy.exclusions.covers(name)
     )
-    ignored = _ignored(
+    ignored, unchecked = _ignored(
         copy.original,
         [
             name
@@ -504,7 +613,11 @@ def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
             if copy.before.keys().isdisjoint((name, *map(str, PurePosixPath(name).parents)))
         ],
     )
+    # Not in the copy, or not readable any more: nothing is known about a change.
+    unknown = {*unread, *copy.unreadable, *copy.left_out}
     omitted: list[str] = []
+    acting: list[str] = []
+    copy.user_changed.clear()
     with tempfile.TemporaryDirectory(prefix="ai-raider-patch-") as scratch_name:
         scratch = Path(scratch_name).resolve()
         for side in ("a", "b"):
@@ -513,75 +626,161 @@ def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
         for name in names:
             if name in ignored:
                 continue
-            try:
-                pair = _versions(copy, name, after)
-            except (OSError, ValueError):
-                pair = None
-            if pair is not None and pair[0] == pair[1]:
-                continue
+            pair = None
+            if unknown.isdisjoint((name, *map(str, PurePosixPath(name).parents))):
+                if not _was_edited(copy, name, after):
+                    continue
+                if _user_changed(copy, name):
+                    copy.user_changed.append(name)
+                    continue
+                with contextlib.suppress(OSError, ValueError):
+                    pair = _versions(copy, name, after)
             weight = sum(len(version[0]) for version in pair or () if version)
             if pair is None or count >= _MAX_PATCH_FILES or size + weight > _MAX_PATCH_INPUT:
                 omitted.append(name)
                 continue
             count, size = count + 1, size + weight
-            for side, version in zip(("a", "b"), pair, strict=True):
-                if version is not None:
-                    path = scratch / side / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(version[0])
-                    path.chmod(0o755 if version[1] else 0o644)
+            if _acts_on_the_machine(name, *pair):
+                acting.append(name)
+            _write_sides(scratch, name, pair)
         diff = _diff(scratch) if count else b""
-    if not diff and not omitted:
+    if not diff and not omitted and not copy.user_changed:
         return None
     note = [
         "Edits the agents made in the disposable copy of the scanned directory.",
         "They are not reviewed. Read them before you apply any of them.",
+        *_note(
+            "CAUTION: these can start programs on your machine, or steer Git, editors, builds "
+            "and coding agents",
+            acting,
+        ),
+        *_note("Left out, because you changed them during the scan too", copy.user_changed),
     ]
     if ignored:
         note.append(f"Left out: {len(ignored)} new file(s) that .gitignore excludes.")
-    if omitted:
-        note.append(f"Left out: {len(omitted)} link(s), large or unreadable file(s):")
-        note += [f"  {json.dumps(name)}" for name in omitted[:_MAX_LISTED]]
+    if unchecked:
+        note.append("Git could not say which new files .gitignore excludes, so they may be here.")
+    note += _note("Left out: link(s), large or unreadable file(s)", omitted)
     path = _free_name(run_dir, copy.label)
     write_bytes(path, "\n".join([*note, "", ""]).encode() + diff)
     return path
 
 
-def _is_excluded(copy: CheckoutCopy, name: str) -> bool:
-    places = [PurePosixPath(name), *PurePosixPath(name).parents]
-    return any(
-        fnmatchcase(place.as_posix() if "/" in pattern else place.name, pattern)
-        for pattern in copy.excluded
-        for place in places
-    )
+def _write_sides(
+    scratch: Path, name: str, pair: tuple[tuple[bytes, bool] | None, tuple[bytes, bool] | None]
+) -> None:
+    for side, version in zip(("a", "b"), pair, strict=True):
+        if version is not None:
+            path = scratch / side / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(version[0])
+            path.chmod(0o755 if version[1] else 0o644)
+
+
+def _note(title: str, names: list[str]) -> list[str]:
+    if not names:
+        return []
+    more = [f"  and {len(names) - _MAX_LISTED} more"] if len(names) > _MAX_LISTED else []
+    return [f"{title}: {len(names)}", *(f"  {json.dumps(n)}" for n in names[:_MAX_LISTED]), *more]
+
+
+def _acts_on_the_machine(
+    name: str, before: tuple[bytes, bool] | None, now: tuple[bytes, bool] | None
+) -> bool:
+    if now is None:
+        return False
+    if now[1] and not (before and before[1]):
+        return True
+    return not _ACTING.isdisjoint(name.casefold().split("/"))
+
+
+def _was_edited(copy: CheckoutCopy, name: str, after: dict[str, _Entry]) -> bool:
+    """Whether more than the time stamp of a file is different from the time of the copy."""
+    old, new = copy.before.get(name), after.get(name)
+    if not old or not new or not old.is_file or not new.is_file:
+        return True
+    return _at_copy_time(copy, name) != _digest(copy.tree, name)
+
+
+def _at_copy_time(copy: CheckoutCopy, name: str) -> tuple[bytes, bool] | None:
+    return _digest(copy.earlier, name) if copy.earlier else copy.digests.get(name)
+
+
+def _user_changed(copy: CheckoutCopy, name: str) -> bool:
+    """Whether the original is no longer as it was when the copy was made."""
+    old = copy.before.get(name)
+    if old is None:
+        path = copy.original
+        for part in name.split("/"):
+            if path.is_symlink():
+                return False
+            path /= part
+        return os.path.lexists(path)
+    # The original is read only at paths it had as a plain file: a link there may lead
+    # to any file of the host, and the agents choose the names in the copy.
+    return old.is_file and _digest(copy.original, name) != _at_copy_time(copy, name)
 
 
 def _versions(
-    copy: CheckoutCopy, name: str, after: dict[str, tuple[int, int, int, bool]]
+    copy: CheckoutCopy, name: str, after: dict[str, _Entry]
 ) -> tuple[tuple[bytes, bool] | None, tuple[bytes, bool] | None] | None:
     """The file before and after, or ``None`` when a patch cannot show the difference."""
     old, new = copy.before.get(name), after.get(name)
-    if (old and not old[3]) or (new and not new[3]) or ".git" in name.lower().split("/"):
+    if (old and not old.is_file) or (new and not new.is_file) or ".git" in name.lower().split("/"):
         return None
-    # The original is read only at paths it had as a plain file: a link there may lead
-    # to any file of the host, and the agents choose the names in the copy.
-    before = _read(copy.original, name) if old else None
+    # Without an earlier copy, the original was just found to be as it was.
+    before = _read(copy.earlier or copy.original, name) if old else None
     now = _read(copy.tree, name) if new else None
     if (old and before is None) or (new and now is None):
         return None
     return before, now
 
 
-def _ignored(original: Path, names: list[str]) -> set[str]:
-    """New files that the project ignores, such as build output."""
-    if not names:
-        return set()
-    try:
-        data = b"\0".join(os.fsencode(name) for name in names) + b"\0"
-        result = run_git(original, "check-ignore", "-z", "--stdin", data=data)
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    return {os.fsdecode(name) for name in result.stdout.split(b"\0") if name}
+def _ignored(original: Path, names: list[str]) -> tuple[set[str], bool]:
+    """New files that the project ignores, such as build output; and whether Git failed.
+
+    Git does not answer for a path inside a submodule, so each repository is asked itself.
+    """
+    ignored: set[str] = set()
+    failed = False
+    repositories: dict[str, list[str]] = {}
+    known: dict[str, bool] = {}
+    for name in names:
+        inner = ""
+        for parent in map(str, PurePosixPath(name).parents[:-1]):
+            if parent not in known:
+                known[parent] = _is_repository(original, parent)
+            if known[parent]:
+                inner = parent
+                # The surrounding repository may ignore this one as a whole.
+                repositories.setdefault("", []).append(parent)
+                break
+        repositories.setdefault(inner, []).append(name)
+    for inner, members in sorted(repositories.items()):
+        paths = sorted({name.removeprefix(f"{inner}/") if inner else name for name in members})
+        try:
+            data = b"\0".join(os.fsencode(path) for path in paths) + b"\0"
+            result = run_git(original / inner, "check-ignore", "-z", "--stdin", data=data)
+        except (OSError, subprocess.SubprocessError):
+            failed = True
+            continue
+        failed |= result.returncode not in (0, 1) and (original / ".git").exists()
+        found = {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
+        ignored |= {f"{inner}/{path}" if inner else path for path in found}
+    return {
+        name
+        for name in names
+        if not ignored.isdisjoint((name, *map(str, PurePosixPath(name).parents)))
+    }, failed
+
+
+def _is_repository(original: Path, name: str) -> bool:
+    path = original
+    for part in name.split("/"):
+        path /= part
+        if path.is_symlink():
+            return False
+    return (path / ".git").exists()
 
 
 def _diff(scratch: Path) -> bytes:
@@ -621,7 +820,9 @@ def _free_name(run_dir: Path, label: str) -> Path:
 @atexit.register
 def _discard_all() -> None:
     while _active:
-        _discard(_active[0])
+        for message in _discard(_active[0]):
+            with contextlib.suppress(OSError, ValueError):
+                sys.stderr.write(f"{message}\n")
 
 
 __all__ = ["PATCH_NAME", "CheckoutCopy", "finish_checkout_copies", "protect_checkout"]

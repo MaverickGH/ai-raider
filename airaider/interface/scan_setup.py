@@ -42,6 +42,7 @@ from airaider.interface.utils import (
     stage_api_specs,
     write_fetched_collection,
 )
+from airaider.report.not_tested import add_not_tested
 from airaider.telemetry import posthog, scarf
 from airaider.utils.api_spec import (
     SpecParseError,
@@ -329,6 +330,11 @@ def _protect_checkout(args: argparse.Namespace) -> None:
     from airaider.interface.checkout_copy import protect_checkout
 
     args.live_checkout = _wants_live_checkout(args)
+    if args.live_checkout and getattr(args, "copy_exclude", None):
+        raise ValueError(
+            "--copy-exclude needs the disposable copy. In a live checkout the agents can read "
+            "every file. Leave out --copy-exclude, or --live-checkout and AIRAIDER_LIVE_CHECKOUT"
+        )
     if not args.live_checkout:
         _tell(args, protect_checkout(args))
 
@@ -445,4 +451,5 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,
     }
+    add_not_tested(run_record, run_record["local_sources"])
     write_run_record(run_dir, run_record)

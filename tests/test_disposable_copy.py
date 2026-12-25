@@ -175,7 +175,8 @@ def test_a_worktree_is_copied_with_its_link_to_the_repository(project: Path) -> 
     ):
         subprocess.run([*git, *command], check=True)  # noqa: S603
     args = _args(worktree)
-    assert len(protect_checkout(args)) == 1
+    _, message = protect_checkout(args)
+    assert "no Git history" in message
     [copy] = _copies(args)
     assert (copy / ".git").read_bytes() == (worktree / ".git").read_bytes()
     assert (copy / "app.py").is_file()
@@ -222,7 +223,7 @@ def test_several_targets_and_excluded_entries(project: Path) -> None:
     assert (first / "app.py").is_file()
     found = sorted(p.relative_to(second).as_posix() for p in second.rglob("*"))
     assert found == ["data", "data/ok.txt", "lib"]
-    for name in ("node_modules", "*.iso", "data/raw"):
+    for name in ("node_modules/", "*.iso", "data/raw"):
         assert f"{name} (1)" in messages[-1]
     # The agents install the packages again. That is no edit of the user's files.
     (second / "lib/node_modules").mkdir()

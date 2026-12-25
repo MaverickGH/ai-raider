@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,8 @@ from tests import isolated_home  # isort: split
 from airaider.config import loader
 from airaider.core import paths, run_files
 from airaider.core.run_files import unpin_runs_dir
+from airaider.interface import checkout_copy, copy_place
+from airaider.interface.copy_cleanup import delete_tree
 from airaider.report.i18n import set_report_lang
 from airaider.report.model_prices import run_prices
 from airaider.report.state import set_global_report_state
@@ -36,6 +39,31 @@ def _fresh_home() -> Iterator[None]:
     loader._override = None
     unpin_runs_dir()
     run_files._roots.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_copy_left(_fresh_home: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Delete the disposable copies of a test, which lie outside of its own directory.
+
+    Without this they would stay: the record that tells the next scan about them is in the
+    home directory of the test.
+    """
+    monkeypatch.setattr(checkout_copy, "_active", [])
+    yield
+    checkout_copy._discard_all()
+    records = copy_place._records()
+    left = [json.loads(path.read_text(encoding="utf-8"))["root"] for path in _json_in(records)]
+    left = [root for root in left if Path(root).name.startswith(copy_place.PREFIX)]
+    for root in left:
+        delete_tree(Path(root))
+    assert left == [], "the test left copies behind"
+
+
+def _json_in(directory: Path) -> list[Path]:
+    try:
+        return [path for path in directory.glob("*.json") if path.stat().st_size]
+    except OSError:
+        return []
 
 
 @pytest.fixture(autouse=True)

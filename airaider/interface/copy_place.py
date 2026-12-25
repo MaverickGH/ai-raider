@@ -8,9 +8,11 @@ a scan was killed, the next one finds the record unlocked and deletes the copy.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import shlex
 import shutil
 import stat
 import tempfile
@@ -35,6 +37,7 @@ logger = logging.getLogger(__name__)
 PREFIX = "ai-raider-checkout-"
 # Left free beside a copy that shares nothing, up to the size of the copy.
 _RESERVE = 1024**3
+_LOCK_TIMEOUT = 10.0
 
 
 @dataclass
@@ -49,7 +52,8 @@ class Place:
     def release(self) -> None:
         """Forget the record, once the directory is gone."""
         if self.record is not None:
-            self.record.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                self.record.unlink(missing_ok=True)
         if self.lock is not None:
             os.close(self.lock)
         self.record = self.lock = None
@@ -136,14 +140,35 @@ def _remember(place: Place, original: Path) -> None:
         # Only the cleanup after a crash depends on it.
         logger.warning("the copy %s is not recorded: %s", place.root, exc)
         return
+    # Another scan that looks at the new record holds its lock for a moment. Without the lock
+    # a later scan would take this copy for one that was left behind.
+    deadline = time.monotonic() + _LOCK_TIMEOUT
+    while not try_lock(handle):
+        if time.monotonic() > deadline:
+            logger.warning("the copy %s is not recorded: its record stays locked", place.root)
+            os.close(handle)
+            path.unlink(missing_ok=True)
+            return
+        time.sleep(0.02)
     place.record, place.lock = path, handle
-    try_lock(handle)
     os.lseek(handle, 0, os.SEEK_SET)
     os.write(handle, json.dumps(data).encode())
 
 
-def remove_leftovers(remove: Callable[[Path], None]) -> list[str]:
-    """Delete the copies of scans that were killed; returns what to tell the user."""
+def left_behind(root: Path, original: str) -> str:
+    """The warning about a copy that is still on the disk."""
+    return (
+        f"WARNING: the copy of {original} could not be deleted completely. What is left can hold "
+        "secrets such as .env. The next scan tries again. To delete it yourself, if needed as "
+        f"administrator: rm -rf {shlex.quote(str(root))}"
+    )
+
+
+def remove_leftovers(remove: Callable[[Path], bool]) -> list[str]:
+    """Delete the copies of scans that were killed; returns what to tell the user.
+
+    A copy that cannot be deleted must not keep the next scan from starting.
+    """
     messages = []
     try:
         paths = sorted(_records().glob(f"{PREFIX}*.json"))
@@ -155,17 +180,16 @@ def remove_leftovers(remove: Callable[[Path], None]) -> list[str]:
         except OSError:
             continue
         try:
-            if try_lock(handle) and (original := _leftover(path, handle, remove)):
-                messages.append(
-                    f"Deleted the copy of {original} that an interrupted scan left behind. Edits "
-                    "its agents made there are lost."
-                )
+            if try_lock(handle) and (message := _leftover(path, handle, remove)):
+                messages.append(message)
+        except Exception:
+            logger.exception("the copy recorded in %s could not be deleted", path)
         finally:
             os.close(handle)
     return messages
 
 
-def _leftover(path: Path, handle: int, remove: Callable[[Path], None]) -> str | None:
+def _leftover(path: Path, handle: int, remove: Callable[[Path], bool]) -> str | None:
     try:
         os.lseek(handle, 0, os.SEEK_SET)
         data = json.loads(os.read(handle, 65536))
@@ -178,15 +202,17 @@ def _leftover(path: Path, handle: int, remove: Callable[[Path], None]) -> str | 
     if not root.parent.is_dir():
         # Its disk is not connected.
         return None
-    found = None
+    message = None
     named = root.name == path.stem and not root.is_symlink() and root.is_dir()
     if named and root.stat().st_ino == inode:
-        remove(root)
-        if root.exists():
-            return None
-        found = original
+        if not remove(root):
+            return left_behind(root, original)
+        message = (
+            f"Deleted the copy of {original} that an interrupted scan left behind. Edits its "
+            "agents made there are lost."
+        )
     path.unlink(missing_ok=True)
-    return found
+    return message
 
 
-__all__ = ["PREFIX", "Place", "make_place", "remove_leftovers"]
+__all__ = ["PREFIX", "Place", "left_behind", "make_place", "remove_leftovers"]
