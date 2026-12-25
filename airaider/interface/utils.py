@@ -513,7 +513,8 @@ def _derive_target_label_for_run_name(targets_info: list[dict[str, Any]] | None)
         url = details.get("target_url", original)
         try:
             parsed = urlparse(url)
-            return str(parsed.netloc or parsed.path or url)
+            # The name ends up in every report, so it must not hold the user info.
+            return str(parsed.netloc.rpartition("@")[2] or parsed.path or url)
         except Exception:
             return str(url)
 

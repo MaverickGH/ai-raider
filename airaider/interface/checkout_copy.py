@@ -28,6 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from airaider.core.paths import run_dir_for, runs_base_dir
 from airaider.utils.git_command import GIT
+from airaider.utils.secret_files import make_private
 
 
 if TYPE_CHECKING:
@@ -392,6 +393,7 @@ def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
         note.append(f"Left out: {len(omitted)} link(s), large or unreadable file(s):")
         note += [f"  {json.dumps(name)}" for name in omitted[:_MAX_LISTED]]
     path = _free_name(run_dir, copy.label)
+    make_private(path)
     path.write_bytes("\n".join([*note, "", ""]).encode() + diff)
     return path
 

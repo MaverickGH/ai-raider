@@ -69,6 +69,7 @@ from airaider.report.audit import (
 )
 from airaider.report.i18n import get_report_lang, set_report_lang, t
 from airaider.report.retest import load_retest_document
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import standards_rows, triage_lines
 
 
@@ -1022,7 +1023,7 @@ def generate_report_pdf(run_dir: Path) -> bytes:
 
 
 def _build_pdf(run_dir: Path, context: AuditContext, retest: dict[str, Any] | None) -> bytes:
-    vulns = context.findings
+    vulns, retest = context.findings, mask_data(retest)
     counts = severity_counts(vulns)
     run_name = str(context.record.get("run_name") or run_dir.name)
 

@@ -12,7 +12,6 @@ not record in the sign-off.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
@@ -33,6 +32,7 @@ from airaider.report.signoff import (
 )
 from airaider.report.standards import WSTG, catalog, editions, map_finding
 from airaider.report.unfinished import unfinished_line
+from airaider.report.url_masking import mask_data, mask_urls
 
 
 if TYPE_CHECKING:
@@ -42,7 +42,6 @@ if TYPE_CHECKING:
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 _KEY_FINDINGS = 10
 _CELL = 300
-_CREDENTIALS_RE = re.compile(r"(://)[^/@\s]+@")
 
 
 @dataclass(frozen=True)
@@ -69,6 +68,12 @@ class AuditContext:
     signoff_state: str = UNSIGNED
     signoff: dict[str, Any] | None = None
     branding: Branding = field(default_factory=Branding)
+
+    def __post_init__(self) -> None:
+        """Every report is made from this object, so credentials in URLs end here."""
+        self.record = mask_data(self.record)
+        self.findings = mask_data(self.findings)
+        self.coverage = mask_data(self.coverage)
 
     @cached_property
     def matrix(self) -> CoverageMatrix:
@@ -169,7 +174,7 @@ def target_names(record: dict[str, Any]) -> list[str]:
         if isinstance(target, dict):
             value = target.get("original") or target.get("target") or target.get("value")
         if name := str(value or "").strip():
-            names.append(_CREDENTIALS_RE.sub(r"\1", name))
+            names.append(mask_urls(name))
     return names
 
 

@@ -35,6 +35,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from airaider.report.sarif import _class_keyword, _sarif_uri
+from airaider.report.url_masking import mask_data
 
 
 FINGERPRINT_VERSION = "air1"
@@ -395,7 +396,11 @@ def _code_location(report: dict[str, Any]) -> tuple[str, int, int, Any] | None:
 
 
 def identify(report: dict[str, Any]) -> Identity:
-    """Reduce one finding to its :class:`Identity`. Never raises on bad field types."""
+    """Reduce one finding to its :class:`Identity`. Never raises on bad field types.
+
+    Credentials in URLs are masked first, because the files of a run hold them masked.
+    """
+    report = mask_data(report)
     weakness = weakness_of(report)
     cve_match = _CVE_RE.search(_text(report.get("cve")))
     cve = cve_match.group(0).upper() if cve_match else ""

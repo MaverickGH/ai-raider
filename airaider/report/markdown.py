@@ -24,6 +24,7 @@ from airaider.report.audit import (
 )
 from airaider.report.i18n import set_report_lang, t
 from airaider.report.retest import load_retest_document
+from airaider.report.url_masking import mask_data, mask_urls
 from airaider.report.writer import (
     RETEST_MARKER,
     atomic_write_text,
@@ -71,6 +72,7 @@ def render_markdown_report(
     context: AuditContext, text: str = "", retest: dict[str, Any] | None = None
 ) -> str:
     """Render the report. ``text`` is used when the run record holds no prose of its own."""
+    text, retest = mask_urls(text), mask_data(retest)
     summary, details = prose(context.record)
     generated = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     parts = [

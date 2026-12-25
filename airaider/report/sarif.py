@@ -55,6 +55,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 
 
@@ -228,6 +229,8 @@ def build_sarif_report(
     partialFingerprints + class hash so cross-run dismissal stickiness
     works for them.
     """
+    vulnerability_reports = mask_data(vulnerability_reports)
+    repository_context, coverage = mask_data(repository_context), mask_data(coverage)
     rules_by_id: dict[str, dict[str, Any]] = {}
     rule_index_by_id: dict[str, int] = {}
     results: list[dict[str, Any]] = []

@@ -32,6 +32,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
 
@@ -445,7 +446,9 @@ def build_coverage_document(
 def write_coverage(run_dir: Path, document: dict[str, Any]) -> Path:
     """Write ``coverage.json`` into the run directory and return its path."""
     path = run_dir / COVERAGE_FILENAME
-    atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=2, default=str))
+    atomic_write_text(
+        path, json.dumps(mask_data(document), ensure_ascii=False, indent=2, default=str)
+    )
     logger.info(
         "Saved coverage record to: %s (%d surface(s), %d gap(s))",
         path,

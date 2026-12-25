@@ -20,6 +20,7 @@ from pygments.util import ClassNotFound
 from airaider.core.paths import run_record_path
 from airaider.report.i18n import t
 from airaider.report.standards import map_finding
+from airaider.report.url_masking import mask_data, mask_urls
 from airaider.utils.surrogates import replace_surrogates
 
 
@@ -164,7 +165,7 @@ def write_executive_report(
     text = f"# {t('report_title')}\n\n**{t('generated')}:** {generated}\n\n{final_scan_result}\n"
     if retest is not None:
         text += f"\n{RETEST_MARKER}\n\n{render_retest_md(retest)}\n"
-    atomic_write_text(path, text)
+    atomic_write_text(path, mask_urls(text))
     logger.info("Saved final penetration test report to: %s", path)
 
 
@@ -257,6 +258,7 @@ def write_vulnerabilities(
 ) -> int:
     vuln_dir = run_dir / "vulnerabilities"
     vuln_dir.mkdir(exist_ok=True)
+    vulnerability_reports = mask_data(vulnerability_reports)
 
     new_reports = [r for r in vulnerability_reports if r["id"] not in saved_vuln_ids]
 
@@ -347,6 +349,7 @@ def atomic_write_text(path: Path, payload: str) -> None:
 
 
 def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PLR0915
+    report = mask_data(report)
     lines: list[str] = [
         f"# {report.get('title') or t('untitled')}\n",
         f"**ID:** {report.get('id', 'unknown')}",

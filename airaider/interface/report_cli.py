@@ -38,6 +38,7 @@ from airaider.report.signoff import (
     signoff_view,
     verify_signoff,
 )
+from airaider.utils.secret_files import make_private
 
 
 if TYPE_CHECKING:
@@ -275,7 +276,9 @@ def _render(args: argparse.Namespace) -> int:
         )
 
         path = args.pdf.expanduser()
-        path.write_bytes(generate_report_pdf(run.path))
+        pdf = generate_report_pdf(run.path)
+        make_private(path)
+        path.write_bytes(pdf)
         _out(f"Wrote {path} (not encrypted)")
     return EXIT_INTACT
 

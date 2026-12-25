@@ -11,6 +11,8 @@ from contextvars import ContextVar
 from pathlib import Path  # noqa: TC003  used at runtime by ``setup_scan_logging``
 from typing import TYPE_CHECKING
 
+from airaider.utils.secret_files import make_private
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -148,6 +150,7 @@ def setup_scan_logging(run_dir: Path, *, debug: bool | None = None) -> Callable[
     formatter = logging.Formatter(_FORMAT, datefmt=_DATEFMT)
     context_filter = _AiRaiderContextFilter()
 
+    make_private(log_path)
     file_handler = logging.FileHandler(log_path, mode="a", encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(formatter)

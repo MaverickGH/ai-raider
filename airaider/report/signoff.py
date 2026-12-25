@@ -111,7 +111,8 @@ def create_signoff(
 
     ``replaces`` is the earlier record, or ``replaces_damaged`` the SHA-256 of one that
     could not be read. ``reviews`` maps finding ids to a state; every finding it does not
-    name is recorded as not reviewed. Call :func:`seal_reports` after the reports are rendered again.
+    name is recorded as not reviewed. Call :func:`seal_reports` after the reports are
+    rendered again.
     """
     known = {finding["id"] for finding in run.findings}
     if unknown := sorted(set(reviews) - known):

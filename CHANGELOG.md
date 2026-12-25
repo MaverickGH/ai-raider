@@ -75,6 +75,12 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- Two runs that save their settings at the same moment no longer break each other's
+  `cli-config.json`.
+- The benchmark harness records every setting that changes results, including
+  `AIRAIDER_EFFORT_LLMS`.
+- The docs name the real configuration directory, `~/.ai-raider/`, and messages no longer suggest a
+  `--run-name` option that does not exist.
 - One broken character (half of a UTF-16 pair) in a finding stopped every report from being written.
 - Control codes in a finding no longer reach the terminal of a headless scan.
 - `report sign` also covers `retest_findings.json`, and `--replace` works when the earlier
@@ -110,6 +116,10 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
+  JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including
+  the log, databases and patch, are readable only by their owner. `run.json` keeps the real target.
+- GitHub Action: `setup-uv` is pinned to a commit and installs a fixed version of uv.
 - The disposable copy gets a new git configuration built from a short list of harmless settings.
   Tokens in URL rewrites, proxies or included files no longer reach the sandbox, and the scan stops
   if the configuration cannot be rewritten.

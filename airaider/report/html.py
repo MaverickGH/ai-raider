@@ -36,6 +36,7 @@ from airaider.report.i18n import set_report_lang, t
 from airaider.report.lifecycle import without_withdrawn
 from airaider.report.markdown import read_prose
 from airaider.report.retest import load_retest_document
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text, standards_rows, triage_lines
 
 
@@ -371,7 +372,8 @@ def render_html_report(
 
     Without ``audit`` there is no coverage and no sign-off, and the report says so.
     """
-    reports = [r for r in vulnerability_reports if isinstance(r, dict)]
+    reports = mask_data([r for r in vulnerability_reports if isinstance(r, dict)])
+    exec_summary, retest = mask_data(exec_summary), mask_data(retest)
     context = audit or AuditContext(run_record, reports)
     counts = dict.fromkeys(_SEVERITY_NAMES, 0)
     for report in reports:
@@ -382,7 +384,7 @@ def render_html_report(
         key=lambda r: (_SEVERITY_ORDER[_severity(r)], str(r.get("timestamp", ""))),
     )
 
-    summary, details = prose(run_record)
+    summary, details = prose(mask_data(run_record))
     if not summary and not details:
         summary = (exec_summary or "").strip()
     sections = [

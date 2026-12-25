@@ -47,6 +47,7 @@ from airaider.report.triage import (
     resolve_triage_path,
     utc_today,
 )
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text, md_inline, write_vulnerabilities
 
 
@@ -299,7 +300,8 @@ def _refresh_sarif(path: Path, findings: list[dict[str, Any]]) -> None:
                 "fingerprint"
             ]
             result["suppressions"] = build_suppressions(finding)
-    atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+    text = json.dumps(mask_data(document), ensure_ascii=False, indent=2)
+    atomic_write_text(path, text + "\n")
 
 
 # --- compare ------------------------------------------------------------------------
@@ -331,6 +333,8 @@ def run_compare(argv: list[str]) -> int:
     except _ERRORS as exc:
         return _fail(exc)
 
+    # A run from before URLs were masked still holds them as they were.
+    comparison = mask_data(comparison)
     if args.format == "json":
         text = json.dumps(comparison, ensure_ascii=False, indent=2)
     elif args.format == "markdown":

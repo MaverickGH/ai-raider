@@ -181,7 +181,7 @@ def test_limitations_name_what_was_not_done() -> None:
 
 def test_targets_do_not_show_credentials() -> None:
     record = {"targets_info": [{"original": "https://bob:pw@app.example.test/x"}, None, 3]}
-    assert target_names(record) == ["https://app.example.test/x", "3"]
+    assert target_names(record) == ["https://[REDACTED]@app.example.test/x", "3"]
 
 
 @pytest.mark.parametrize("lang", ["en", "ru"])
