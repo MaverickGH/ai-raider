@@ -244,3 +244,22 @@ async def test_wrong_selector_costs_no_attempt(tmp_path: Path, app: AuthApp) -> 
             await sandbox.browser_login("user_a", {**SELECTORS, "password": "#missing"})
     assert sandbox.manager.state("user_a").failed_attempts == 0
     assert (await sandbox.browser_login("user_a", SELECTORS))["name"] == "user_a"
+
+
+async def test_failed_repeated_login_does_not_hide_the_end_of_the_session(
+    tmp_path: Path, app: AuthApp
+) -> None:
+    sandbox, browser = _sandbox(app, tmp_path)
+    await sandbox.browser_login("user_a", SELECTORS)
+    browser.time_out = "click"
+    for _ in range(4):
+        with pytest.raises(IdentityUnavailableError):
+            await sandbox.browser_login("user_a", SELECTORS)
+    state = sandbox.manager.state("user_a")
+    assert state.status == "locked"
+    # The first session still works, and its end is still noticed.
+    assert sandbox.manager.refresh("user_a").status == "ok"
+    app.expire_sessions()
+    assert sandbox.manager.refresh("user_a").status == "lost"
+    assert state.session is None
+    assert [gap["to"] for gap in sandbox.manager.record()["gaps"]] == [None]

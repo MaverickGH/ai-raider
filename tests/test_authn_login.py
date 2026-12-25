@@ -359,8 +359,10 @@ def test_lost_identity_stays_in_the_record(
     auth_manager.refresh_issued()
     assert state.status == "ok"
     record = auth_manager.record()
-    assert record["complete"] is False
-    assert record["problems"][0]["problem"] == "outage"
+    assert record["problems"] == []
+    gap = record["gaps"][0]
+    assert (gap["identity"], gap["kind"]) == ("user_a", "expired")
+    assert gap["from"] < gap["to"]
 
 
 # --- the session inside the sandbox ---------------------------------------

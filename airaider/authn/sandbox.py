@@ -18,11 +18,14 @@ from urllib.parse import urljoin
 from airaider.authn import scope
 from airaider.authn.login import LoginError, one_time_code
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
+from airaider.authn.profile import ANONYMOUS
 from airaider.authn.redaction import redact
 from airaider.runtime.session_manager import stage_extra_files
 
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from agents.sandbox.session import BaseSandboxSession
 
 
@@ -79,11 +82,38 @@ class SandboxAuth:
             except Exception:
                 logger.exception("Session health check failed; trying again later")
 
-    async def check_health(self) -> None:
-        """Verify every session in use, renew expired ones and replace their files."""
-        for name in await asyncio.to_thread(self.manager.refresh_issued):
+    async def check_health(self, names: Collection[str] | None = None) -> None:
+        """Verify the sessions in use, renew expired ones and replace their files."""
+        for name in await asyncio.to_thread(self.manager.refresh_issued, names):
             if self.manager.state(name).session is not None:
                 await self.deliver(name)
+
+    async def confirm_before_recording(self, agent: str, names: list[str]) -> str:
+        """Check the sessions a result may rest on; a text if the agent has to repeat work.
+
+        Without ``names`` every session in use counts. Each gap is reported to an agent
+        once: after that it is responsible for what it records.
+        """
+        if names and all(name == ANONYMOUS for name in names):
+            return ""
+        try:
+            await self.check_health(names or None)
+        except Exception:
+            logger.exception("The session check before recording a result failed")
+        gaps = self.manager.untold_gaps(agent, names)
+        if not gaps:
+            return ""
+        periods = "; ".join(
+            f"{gap['identity']} from {gap['from']} to {gap['to'] or 'now'}" for gap in gaps
+        )
+        return (
+            f"Not recorded. These sessions were not confirmed to work: {periods}. A request "
+            "without its session is refused, which looks like working access control. Repeat "
+            "everything you tested as these identities in that time, then record the result "
+            "again. If a session still does not work, record needs_follow_up. If you sent "
+            "nothing as these identities in that time, call this tool again unchanged; "
+            "identities=['anonymous'] says that a coverage result used no login."
+        )
 
     async def remove_files(self) -> None:
         """Delete the sessions from the sandbox, which can outlive the scan."""

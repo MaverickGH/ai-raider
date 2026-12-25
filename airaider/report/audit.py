@@ -18,7 +18,12 @@ from datetime import UTC, datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from airaider.report.authentication import is_incomplete, problem_lines
+from airaider.report.authentication import (
+    gap_lines,
+    identity_failed,
+    is_incomplete,
+    problem_lines,
+)
 from airaider.report.branding import Branding, load_branding
 from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matrix
 from airaider.report.engagement import EngagementView, read_engagement
@@ -76,7 +81,7 @@ class AuditContext:
             self.coverage,
             self.findings,
             run_completed=self.completed,
-            login_incomplete=is_incomplete(self.record),
+            login_incomplete=identity_failed(self.record),
         )
 
     @property
@@ -238,6 +243,8 @@ def authentication_blocks(context: AuditContext) -> list[Block]:
             blocks.append(_list(lines))
     if unused := problem_lines(context.record, unused=True):
         blocks += [Block("text", f"{t('auth_unused_title')}:"), _list(unused)]
+    if gaps := gap_lines(context.record):
+        blocks += [Block("text", f"{t('auth_gaps_title')}:"), _list(gaps)]
     return blocks
 
 

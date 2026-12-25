@@ -63,6 +63,23 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "no agent used this identity",
         "ru": "ни один агент не использовал эту запись",
     },
+    "auth_gaps_title": {
+        "en": "Periods without a confirmed session",
+        "ru": "Периоды без подтверждённой сессии",
+    },
+    "auth_gap_expired": {"en": "the session did not work", "ru": "сессия не работала"},
+    "auth_gap_unverified": {
+        "en": "the session could not be verified",
+        "ru": "сессию не удалось проверить",
+    },
+    "auth_gap_open_fmt": {
+        "en": "results from this period that were not repeated: {n}",
+        "ru": "результатов этого периода, которые не проверены повторно: {n}",
+    },
+    "auth_gap_settled": {
+        "en": "no recorded result rests on it",
+        "ru": "ни один записанный результат на нём не основан",
+    },
     # --- vulnerability card: header ---
     "untitled": {"en": "Untitled vulnerability", "ru": "Уязвимость без названия"},
     "severity": {"en": "Severity", "ru": "Критичность"},
@@ -163,6 +180,10 @@ LABELS: dict[str, dict[str, str]] = {
     "retest_why_login_failed": {
         "en": "The login needed for this test failed.",
         "ru": "Не удался вход, необходимый для проверки.",
+    },
+    "retest_why_session_gap": {
+        "en": "The session of a test identity was not confirmed when this was tested.",
+        "ru": "Во время этой проверки сессия тестовой учётной записи не была подтверждена.",
     },
     "retest_why_no_proof": {
         "en": "The evidence is not sufficient for a verdict.",

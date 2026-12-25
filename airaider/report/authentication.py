@@ -5,9 +5,14 @@ Input is the ``authentication`` block of run.json, so this also works on finishe
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from airaider.report.i18n import t
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 _PROBLEM_TEXT = {
@@ -30,6 +35,118 @@ def _problems(run_record: dict[str, Any], *keys: str) -> list[dict[str, Any]]:
         for item in (block.get(key) if isinstance(block.get(key), list) else None) or []
         if isinstance(item, dict)
     ]
+
+
+def timestamp_of(value: Any) -> float | None:
+    """Seconds since the epoch of an ISO time in a run record."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return moment.replace(tzinfo=moment.tzinfo or UTC).timestamp()
+
+
+def _recorded_at(entry: dict[str, Any]) -> float | None:
+    if isinstance(at := entry.get("at"), int | float):
+        return float(at)
+    for key in ("updated_at", "created_at", "date"):
+        if text := entry.get(key):
+            return timestamp_of(str(text).removesuffix(" UTC").strip())
+    return None
+
+
+def session_gaps(run_record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Periods in which the session of an identity was not confirmed to work."""
+    return _problems(run_record, "gaps")
+
+
+def in_gap(entry: dict[str, Any], gaps: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The gap a recorded result falls into, if any.
+
+    A result that names no identity counts for all of them, and one without a readable
+    time counts for every gap: being repeated is what has to be shown.
+    """
+    used = entry.get("identities") or []
+    at = _recorded_at(entry)
+    for gap in gaps:
+        if used and gap.get("identity") not in used:
+            continue
+        start, end = timestamp_of(gap.get("from")), timestamp_of(gap.get("to"))
+        if at is None or ((start is None or at > start) and (end is None or at <= end)):
+            return gap
+    return None
+
+
+def settle_gaps(block: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    """Note in every gap how many results still rest on it; any makes the run incomplete."""
+    for gap in block.get("gaps") or []:
+        gap["unrepeated"] = sum(
+            entry.get("outcome") != "needs_follow_up" and in_gap(entry, [gap]) is not None
+            for entry in entries
+        )
+        if gap["unrepeated"]:
+            block["complete"] = False
+
+
+def without_gap_results(
+    run_record: dict[str, Any], entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Coverage as it may be published: a result from a gap is open until it is repeated."""
+    gaps = session_gaps(run_record)
+    published = []
+    for entry in entries:
+        outcome = entry.get("outcome")
+        gap = in_gap(entry, gaps) if outcome != "needs_follow_up" else None
+        if gap is not None:
+            evidence = (
+                f"Recorded as '{outcome}' while the session of '{gap.get('identity')}' was not "
+                f"confirmed ({_period(gap)}), so it must be repeated. {entry.get('evidence', '')}"
+            ).strip()
+            entry = {  # noqa: PLW2901 - the ledger itself stays as it was recorded
+                **entry,
+                "outcome": "needs_follow_up",
+                "recorded_outcome": outcome,
+                "evidence": evidence,
+            }
+        published.append(entry)
+    return published
+
+
+def _time(value: Any) -> str:
+    at = timestamp_of(value)
+    return datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d %H:%M:%S UTC") if at else ""
+
+
+def _period(gap: dict[str, Any]) -> str:
+    return f"{_time(gap.get('from'))} - {_time(gap.get('to')) or '...'}"
+
+
+def gap_caveats(run_record: dict[str, Any]) -> list[str]:
+    caveats = []
+    for gap in session_gaps(run_record):
+        what = "could not be verified" if gap.get("kind") == "unverified" else "did not work"
+        count = gap.get("unrepeated")
+        rest = (
+            f"{count} result(s) recorded in this period were not repeated and count as open."
+            if count
+            else "No recorded result rests on this period."
+        )
+        caveats.append(
+            f"The session of identity '{gap.get('identity')}' {what} for a part of the scan "
+            f"({_period(gap)}). {rest}"
+        )
+    return caveats
+
+
+def gap_lines(run_record: dict[str, Any]) -> list[str]:
+    """One line per gap for the reports."""
+    lines = []
+    for gap in session_gaps(run_record):
+        kind = "unverified" if gap.get("kind") == "unverified" else "expired"
+        count = gap.get("unrepeated")
+        rest = t("auth_gap_open_fmt").format(n=count) if count else t("auth_gap_settled")
+        lines.append(f"{gap.get('identity')}: {_period(gap)}, {t(f'auth_gap_{kind}')}; {rest}")
+    return lines
 
 
 def authentication_caveats(run_record: dict[str, Any]) -> list[str]:
@@ -82,6 +199,17 @@ def is_incomplete(run_record: dict[str, Any]) -> bool:
     return isinstance(block, dict) and block.get("complete") is not True
 
 
+def identity_failed(run_record: dict[str, Any]) -> bool:
+    """Whether an identity did not work, as opposed to a gap that can be repeated."""
+    if not is_incomplete(run_record):
+        return False
+    failed = any(
+        item.get("problem") != "unused"
+        for item in _problems(run_record, "problems", "earlier_problems")
+    )
+    return failed or not any(gap.get("unrepeated") for gap in session_gaps(run_record))
+
+
 def problem_lines(run_record: dict[str, Any], *, unused: bool = False) -> list[str]:
     """One line per identity that did not work, or per identity that no agent used."""
     lines: list[str] = []
@@ -97,7 +225,12 @@ def problem_lines(run_record: dict[str, Any], *, unused: bool = False) -> list[s
 
 def authentication_notice(run_record: dict[str, Any]) -> str:
     """Markdown for the plain report, which has no audit sections; empty if nothing failed."""
-    if not is_incomplete(run_record):
-        return ""
-    lines = "\n".join(f"- {line}" for line in problem_lines(run_record))
-    return f"# {t('auth_incomplete')}\n\n{t('auth_incomplete_text')}\n\n{lines}".rstrip()
+    parts = []
+    if is_incomplete(run_record):
+        lines = "\n".join(f"- {line}" for line in problem_lines(run_record))
+        text = f"# {t('auth_incomplete')}\n\n{t('auth_incomplete_text')}\n\n{lines}"
+        parts.append(text.rstrip())
+    for title, items in (("auth_gaps_title", gap_lines(run_record)),):
+        if items:
+            parts.append(f"{t(title)}:\n\n" + "\n".join(f"- {item}" for item in items))
+    return "\n\n".join(parts)

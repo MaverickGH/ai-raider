@@ -20,6 +20,7 @@ import json
 import logging
 import tempfile
 import threading
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,8 +28,9 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
-from airaider.authn import active_auth
+from airaider.authn import active_auth, sandbox_auth
 from airaider.authn.redaction import redact, redact_file_text
+from airaider.report.authentication import in_gap
 
 
 logger = logging.getLogger(__name__)
@@ -203,8 +205,31 @@ def _identity_errors(identities: list[str]) -> list[str]:
     return [f"Unknown identities: {unknown}. Must be from: {sorted(known)}"]
 
 
+async def session_problem(ctx: RunContextWrapper, identities: list[str]) -> str:
+    """Why a result cannot be recorded yet: a session it may rest on was not working.
+
+    Checking right before every record keeps the gaps short, and the agent that tested
+    during one can still repeat the work.
+    """
+    sandbox = sandbox_auth()
+    if sandbox is None:
+        return ""
+    agent_id, _ = _caller_identity(ctx)
+    return await sandbox.confirm_before_recording(agent_id or "", identities)
+
+
 def _clean_identities(identities: list[str] | None) -> list[str]:
     return list(dict.fromkeys(name.strip() for name in identities or [] if name.strip()))
+
+
+async def _open_session_problem(
+    ctx: RunContextWrapper, outcome: str, identities: list[str] | None
+) -> str | None:
+    """The answer that sends the agent back to repeat its work, or ``None`` to record."""
+    if outcome.strip().lower().replace("-", "_").replace(" ", "_") == "needs_follow_up":
+        return None
+    problem = await session_problem(ctx, _clean_identities(identities))
+    return json.dumps({"success": False, "error": problem}, ensure_ascii=False) if problem else None
 
 
 def _record_impl(
@@ -216,6 +241,7 @@ def _record_impl(
     agent_id: str | None,
     agent_name: str | None,
     identities: list[str] | None = None,
+    at: float | None = None,
 ) -> dict[str, Any]:
     normalized, errors = _validate(
         surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
@@ -230,6 +256,8 @@ def _record_impl(
         "risk_area": risk_area.strip(),
         "outcome": normalized,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        # Up to when the work was done; decides whether it falls into a session gap.
+        "at": at or time.time(),
     }
     if evidence.strip():
         entry["evidence"] = evidence.strip()
@@ -288,6 +316,7 @@ def _update_impl(
     agent_id: str | None,
     agent_name: str | None,
     identities: list[str] | None = None,
+    at: float | None = None,
 ) -> dict[str, Any]:
     key = (entry_id or "").strip()
     used = _clean_identities(identities)
@@ -323,6 +352,7 @@ def _update_impl(
         existing["history"] = [*history, superseded] if isinstance(history, list) else [superseded]
 
         existing["outcome"] = normalized
+        existing["at"] = at or time.time()
         existing["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         if evidence.strip():
             existing["evidence"] = evidence.strip()
@@ -364,6 +394,8 @@ def _list_impl(
                 "error": f"Invalid outcome: {outcome!r}. Must be one of: {list(VALID_OUTCOMES)}",
             }
 
+    manager = active_auth()
+    gaps = manager.record()["gaps"] if manager is not None else []
     entries: list[dict[str, Any]] = []
     for entry in get_coverage_entries():
         if normalized_outcome and entry.get("outcome") != normalized_outcome:
@@ -379,6 +411,8 @@ def _list_impl(
         }
         if entry.get("identities"):
             listing["identities"] = entry["identities"]
+        if in_gap(entry, gaps) and entry.get("outcome") != "needs_follow_up":
+            listing["needs_repeat"] = "a session it used was not confirmed at that time"
         # Masked before it is cut, or a part of a secret would remain.
         evidence = redact(str(entry.get("evidence", "")))
         if evidence:
@@ -406,7 +440,7 @@ def _list_impl(
     }
 
 
-@function_tool(timeout=30)
+@function_tool(timeout=180)
 async def record_coverage(
     ctx: RunContextWrapper,
     surface: str,
@@ -475,8 +509,12 @@ async def record_coverage(
             the others.
     """
     agent_id, agent_name = _caller_identity(ctx)
+    at = time.time()
+    if (problem := await _open_session_problem(ctx, outcome, identities)) is not None:
+        return problem
     result = await asyncio.to_thread(
         _record_impl,
+        at=at,
         surface=surface,
         risk_area=risk_area,
         outcome=outcome,
@@ -488,7 +526,7 @@ async def record_coverage(
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
-@function_tool(timeout=30)
+@function_tool(timeout=180)
 async def update_coverage(
     ctx: RunContextWrapper,
     entry_id: str,
@@ -534,8 +572,12 @@ async def update_coverage(
             They are added to the ones already recorded.
     """
     agent_id, agent_name = _caller_identity(ctx)
+    at = time.time()
+    if (problem := await _open_session_problem(ctx, outcome, identities)) is not None:
+        return problem
     result = await asyncio.to_thread(
         _update_impl,
+        at=at,
         entry_id=entry_id,
         outcome=outcome,
         evidence=evidence,

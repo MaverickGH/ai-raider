@@ -18,7 +18,12 @@ from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.report.audit import AuditContext, load_context
-from airaider.report.authentication import authentication_notice, is_incomplete
+from airaider.report.authentication import (
+    authentication_notice,
+    identity_failed,
+    session_gaps,
+    settle_gaps,
+)
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
 from airaider.report.i18n import get_report_lang
@@ -926,7 +931,8 @@ class ReportState:
         session = active_retest(self.run_name)
         if session is None:
             return None
-        session.login_incomplete = is_incomplete(self.run_record)
+        session.login_incomplete = identity_failed(self.run_record)
+        session.gaps = session_gaps(self.run_record)
         document = session.document(completed=self.run_record.get("status") == "completed")
         write_retest(run_dir, document)
         return document
@@ -980,7 +986,11 @@ class ReportState:
         run_dir = self.get_run_dir()
         run_dir.mkdir(parents=True, exist_ok=True)
         if (auth := active_auth()) is not None:
-            self.run_record["authentication"] = auth.record()
+            from airaider.tools.coverage.tools import get_coverage_entries
+
+            block = auth.record()
+            settle_gaps(block, get_coverage_entries())
+            self.run_record["authentication"] = block
         # Masked before rendering, so no renderer has to know about secrets.
         run_record = redact_data(self.run_record)
         reports = redact_data(self._annotated_reports())

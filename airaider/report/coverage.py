@@ -32,7 +32,13 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from airaider.report.authentication import authentication_caveats, authentication_gaps
+from airaider.report.authentication import (
+    authentication_caveats,
+    authentication_gaps,
+    gap_caveats,
+    session_gaps,
+    without_gap_results,
+)
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
 
@@ -358,8 +364,12 @@ def _completeness(
         )
     caveats.extend(authentication_caveats(run_record))
 
+    complete = not caveats and not any(gap.get("unrepeated") for gap in session_gaps(run_record))
+    # A gap on which no result rests is worth reading, but nothing is missing because of it.
+    caveats.extend(gap_caveats(run_record))
+
     return {
-        "complete": not caveats,
+        "complete": complete,
         "scan_status": status,
         "exit_reason": exit_reason,
         "caveats": caveats,
@@ -383,6 +393,7 @@ def build_coverage_document(
     exit_reason: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the ``coverage.json`` document."""
+    entries = without_gap_results(run_record, entries)
     agents = agents_from_graph(agent_graph)
     skills_exercised = sorted(
         {_skill_leaf(skill) for agent in agents for skill in agent["skills"] if skill}
@@ -405,6 +416,11 @@ def build_coverage_document(
             ],
             "source": "agent_reported",
             **({"identities": entry["identities"]} if entry.get("identities") else {}),
+            **(
+                {"recorded_outcome": entry["recorded_outcome"]}
+                if entry.get("recorded_outcome")
+                else {}
+            ),
         }
         for entry in entries
     ]

@@ -108,7 +108,7 @@ def activate_auth(args: argparse.Namespace) -> None:
     except (ProfileError, scope.ScopeError) as exc:
         _stop(str(exc))
         return
-    manager.earlier_problems = _earlier_problems(earlier)
+    manager.restore(earlier)
 
     # An operator may also have pasted a password into the instruction.
     for name in ("instruction", "user_instruction", "user_explicit_instruction"):
@@ -149,19 +149,6 @@ def activate_auth(args: argparse.Namespace) -> None:
     register_agent_tools(list_identities, get_session)
     if any(state.identity.method == "browser" for state in states):
         register_agent_tools(browser_login)
-
-
-def _earlier_problems(earlier: dict[str, Any]) -> list[dict[str, str]]:
-    """Problems of the run so far: a resume that works now does not undo them."""
-    found: dict[tuple[str, str], dict[str, str]] = {}
-    for key in ("earlier_problems", "problems"):
-        for item in earlier.get(key) or []:
-            if isinstance(item, dict) and item.get("problem") not in ("unused", "not_checked"):
-                entry = {
-                    name: str(item.get(name, "")) for name in ("identity", "problem", "reason")
-                }
-                found[entry["identity"], entry["problem"]] = entry
-    return list(found.values())
 
 
 def attach_sandbox(
