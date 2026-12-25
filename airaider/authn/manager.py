@@ -302,7 +302,7 @@ class AuthManager:
 
     def _store(self, state: IdentityState, session: Session) -> None:
         register_session(state.identity, session)
-        state.credentials |= credentials_in(session)
+        state.credentials |= credentials_in(state.identity, session)
         state.session = session
         state.version += 1
         state.confirmed()
