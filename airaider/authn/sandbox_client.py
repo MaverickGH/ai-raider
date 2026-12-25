@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -43,7 +44,27 @@ def load_headers(name: str, url: str, directory: Path) -> dict[str, str]:
     session = json.loads(path.read_text(encoding="utf-8"))
     if _origin(url) != _origin(session["origin"]):
         raise SystemExit(f"error: {name} belongs to {session['origin']}; nothing was sent")
-    return dict(session["headers"])
+    headers = dict(session["headers"])
+    if "cookies" in session:
+        headers.pop("Cookie", None)
+        if cookie := cookie_header(session["cookies"], url):
+            headers["Cookie"] = cookie
+    return headers
+
+
+def cookie_header(cookies: list[dict[str, Any]], url: str) -> str:
+    """The cookies a browser would send to ``url``, which is on their host already."""
+    parts = urlsplit(url)
+    path = parts.path or "/"
+    chosen = [
+        cookie
+        for cookie in cookies
+        if (path == cookie["path"] or path.startswith(cookie["path"].rstrip("/") + "/"))
+        and (parts.scheme == "https" or not cookie["secure"])
+        and not 0 < cookie["expires"] < time.time()
+    ]
+    chosen.sort(key=lambda cookie: -len(cookie["path"]))
+    return "; ".join(f"{cookie['name']}={cookie['value']}" for cookie in chosen)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

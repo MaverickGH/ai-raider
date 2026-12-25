@@ -38,9 +38,23 @@ def _description(name: str, data: dict[str, Any]) -> dict[str, Any]:
         "headers": f"{SANDBOX_DIR}/{name}.headers",
         "browser_state": f"{SANDBOX_DIR}/{name}.state.json",
     }
+    in_header = data["headers"].get("Cookie", "").split("; ")
+    other_paths = sorted(
+        f"{c['name']} (path {c['path']})"
+        for c in data["storage_state"]["cookies"]
+        if f"{c['name']}={c['value']}" not in in_header
+    )
+    note = {
+        "cookies_not_in_headers_file": other_paths,
+        "note": (
+            "The site limits these cookies to a path. Use authn.py or the browser there; with "
+            "the headers file such a request looks logged out."
+        ),
+    }
     return {
         "success": True,
         "identity": name,
+        **(note if other_paths else {}),
         "origin": data["origin"],
         "carries": sorted(data["headers"]),
         "cookie_names": sorted({c["name"] for c in data["storage_state"]["cookies"]}),
