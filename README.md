@@ -8,7 +8,7 @@ AI-Raider is a team of autonomous AI agents that pentest like real researchers: 
 
 **Authorized testing only.** Run AI-Raider strictly against your own systems or targets you have written permission to test.
 
-**Self-host in a couple of minutes** (your own key, any LLM, nothing leaves your machine) — see **[SELF-HOST.md](SELF-HOST.md)**:
+**Self-host in a couple of minutes** (your own key, any LLM; only your LLM provider and your targets see scan data, see [What leaves your machine](docs/advanced/network.mdx)) — see **[SELF-HOST.md](SELF-HOST.md)**:
 
 ```bash
 git clone https://github.com/MaverickGH/ai-raider && cd ai-raider

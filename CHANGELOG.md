@@ -45,6 +45,14 @@ All notable changes to this project are documented here. The format follows
 - `benchmarks/README.md` attributes the inherited XBEN results to Strix; AI-Raider has no
   published results of its own yet.
 - Telemetry off by default; the upstream managed-cloud client and its UI were removed.
+- The run viewer contacts no server by default and shows past runs without an email address.
+  Email verification, report sending and feedback appear only with your own relay in
+  `AIRAIDER_APP_URL`; the default used to be upstream's server.
+- Telemetry has no built-in destination: upstream's PostHog key and the Scarf address are gone.
+  `AIRAIDER_TELEMETRY=1` sends events only to the PostHog or Scarf you configure.
+- The update check asks only this project's GitHub releases, and the upgrade commands install from
+  this repository instead of a PyPI name the project does not publish.
+- New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
 - A finding is suppressed as a duplicate only when the judge's answer is well-formed and
@@ -70,6 +78,8 @@ All notable changes to this project are documented here. The format follows
 - Docs, skills and `scripts/install.sh` point at this repository instead of upstream Strix, and
   name the command `ai-raider`. The installer puts the binary there under that name and no longer
   deletes an `ai-raider` that another package manager installed.
+- `scripts/install.sh` points to the source install when a release has no binary for the platform,
+  and leaves an existing installation alone. The v1.0.1 release has none under the expected name.
 - Shell completion registers for `ai-raider`; it was registered for a command that does not exist.
 - The test suite no longer writes run directories into the repository's `ai-raider_runs/`.
 - TUI: loading or resuming a long history no longer stalls the interface on text clean-up; each
@@ -78,5 +88,8 @@ All notable changes to this project are documented here. The format follows
 ### Security
 - LiteLLM no longer loads a `.env` file from the scanned directory at import.
 - Other web pages can no longer frame the local run viewer.
+- The viewer loads nothing from other servers: an image URL in scan output is shown as a link, and
+  a content security policy blocks the rest.
+- Semgrep and Trivy in the sandbox no longer report usage to their vendors.
 - GitHub Action: inputs reach the scripts through `env:` instead of being pasted into shell code.
 - Reports keep provider keys out of the tool (entered via env/Keychain, never printed).

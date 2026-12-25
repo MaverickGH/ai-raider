@@ -4,8 +4,9 @@
 
 AI-Raider is a fully self-hosted tool: it runs on your machine, in its own Docker
 sandbox, with **your** model and **your** key. No sign-up and no server of ours is
-needed. Data never leaves your machine (and with a local model it never leaves your
-computer at all).
+needed. Scan data goes only to your LLM provider and your targets; with a local model
+the provider drops out too. [What leaves your machine](docs/advanced/network.mdx) lists
+every connection and how to turn it off.
 
 > **Authorized testing only.** Only scan your own systems or targets you have written
 > permission to test.
