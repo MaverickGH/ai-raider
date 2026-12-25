@@ -194,7 +194,7 @@ async def _scan(state: ReportState, **kwargs: Any) -> AgentCoordinator:
             exit_when_paused=True,
             **kwargs,
         ),
-        30,
+        120,  # the engine imports its dependencies on first use
     )
     return coordinator
 

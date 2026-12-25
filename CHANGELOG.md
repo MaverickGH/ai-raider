@@ -27,12 +27,20 @@ All notable changes to this project are documented here. The format follows
 - `AIRAIDER_EFFORT_LLMS` lists cheaper and stronger models for sub-agents; agents pick an
   effort level per task, and `run.json` splits the scan cost by model price.
   (upstream #1899, #1902)
+- Agents can withdraw a report they disproved (`delete_vulnerability_report`). `run.json`
+  records who withdrew it and why, and the write-up moves to `.state/withdrawn/`.
+  (upstream #1354)
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
   `~/.ai-raider`, env `AIRAIDER_*`.
 - Documentation is English-first with Russian kept as `*.ru.md` and a language switcher.
 - Telemetry off by default; the upstream managed-cloud client and its UI were removed.
+
+### Fixed
+- A finding is suppressed as a duplicate only when the judge's answer is well-formed and
+  names a report that exists; reports filed at the same time are checked against each other.
+  (upstream #1634, #1912)
 
 ### Security
 - Reports keep provider keys out of the tool (entered via env/Keychain, never printed).
