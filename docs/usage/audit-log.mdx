@@ -24,6 +24,8 @@ Every entry carries the SHA-256 of the engagement policy, or `null` without one.
 
 An `action` is on disk before it runs. Its `decision` is `allowed`, `approved`, `blocked`, `denied`, `timed_out` or `refused`, and `decided_by` names the policy, the rules, the model or the person. `not checked` means that [action approvals](/usage/action-approvals) were off, or that they do not cover this tool.
 
+After a crash in the middle of a write, `--resume` removes the incomplete last line and notes that in a `log_repaired` entry.
+
 The gateway's events are added when it stops, so they are at the end of the file. `audit export` puts everything in order of time and joins each action with its result. It never overwrites a file.
 
 ## When the log cannot be written
@@ -39,8 +41,8 @@ Each entry contains the hash of the one before it, and `run.json` keeps the numb
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Intact |
-| 1 | Changed, or not readable |
-| 3 | Nothing contradicts the log, but it is incomplete: the run did not close it, recording stopped, or the run has no log |
+| 1 | Changed, or not readable. A log whose record is missing from the `run.json` of a finished run counts as changed |
+| 3 | Nothing contradicts the log, but it is incomplete: the run did not close it, recording stopped, a crash cut off the last line, or the run has no log |
 
 Send the final hash to your client separately, for example by e-mail right after the test. They can then check the files they receive against it:
 

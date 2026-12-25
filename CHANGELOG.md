@@ -91,6 +91,9 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- Audit log: a last line cut off by a crash no longer counts as a change. `audit verify` calls the
+  log incomplete, and `--resume` removes the line and notes it. A log whose record was removed from
+  the `run.json` of a finished run counts as changed (exit code 1).
 - A sandbox command that timed out could kill every process in the sandbox. Only that command
   ends now. The sandbox also runs an init process, so orphaned processes no longer pile up.
 - When Caido fails to start, a pass-through proxy keeps the sandbox's traffic working, and the

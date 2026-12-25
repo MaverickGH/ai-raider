@@ -33,6 +33,7 @@ AUDIT_LOG_NAME = "audit.jsonl"
 AUDIT_LOG_VERSION = 1
 RUN_RECORD_KEY = "audit_log"
 GENESIS_HASH = "0" * 64
+_UNFINISHED = "has no end"
 
 
 class AuditLogError(RuntimeError):
@@ -57,6 +58,8 @@ class Verification:
     problems: list[str] = field(default_factory=list)
     #: Why the end of the log, or part of the run, cannot be vouched for.
     gaps: list[str] = field(default_factory=list)
+    #: Length of the part before a last line that was never finished, or ``None``.
+    whole_size: int | None = None
 
     @property
     def status(self) -> str:
@@ -75,6 +78,8 @@ def _read_chain(path: Path) -> Iterator[tuple[int, dict[str, Any] | None, str, s
 
 
 def _check_line(raw: bytes, number: int, previous: str) -> tuple[dict[str, Any] | None, str, str]:
+    if not raw.endswith(b"\n"):
+        return None, "", _UNFINISHED
     try:
         text = raw.decode("utf-8")
         entry = json.loads(text)
@@ -94,14 +99,23 @@ def _check_line(raw: bytes, number: int, previous: str) -> tuple[dict[str, Any] 
     return entry, stated, ""
 
 
-def verify_audit_log(path: Path, recorded: Any) -> Verification:
-    """Check the chain, and its end against what ``run.json`` recorded."""
+def verify_audit_log(path: Path, recorded: Any, *, running: bool = False) -> Verification:
+    """Check the chain, and its end against what ``run.json`` recorded.
+
+    Every run writes that record right after it opens the log, so only a run that is still
+    ``running``, or died in between, can have a log without one.
+    """
     result = Verification()
     recorded = recorded if isinstance(recorded, dict) else {}
     count = recorded.get("entries")
     at_recorded_end: str | None = GENESIS_HASH if count == 0 else None
     try:
+        torn = _torn_bytes(path)
         for number, _, stated, problem in _read_chain(path):
+            if torn and problem == _UNFINISHED:
+                # Only the last line can lack its end. What came before it still stands.
+                result.whole_size = path.stat().st_size - torn
+                break
             if problem:
                 result.problems.append(f"line {number} {problem}")
             result.entries, result.final_hash = number, stated
@@ -116,14 +130,37 @@ def verify_audit_log(path: Path, recorded: Any) -> Verification:
     except OSError as exc:
         result.problems.append(f"{path.name} cannot be read: {exc}")
         return result
-    _check_end(result, recorded, at_recorded_end)
+    _check_end(result, recorded, at_recorded_end, running=running)
     return result
 
 
-def _check_end(result: Verification, recorded: dict[str, Any], at_recorded_end: str | None) -> None:
+def _torn_bytes(path: Path) -> int:
+    """How many bytes follow the last line end: a write that a crash cut short."""
+    size = path.stat().st_size
+    with path.open("rb") as handle:
+        position = size
+        while position > 0:
+            start = max(0, position - 65536)
+            handle.seek(start)
+            found = handle.read(position - start).rfind(b"\n")
+            if found >= 0:
+                return size - (start + found + 1)
+            position = start
+    return size
+
+
+def _check_end(
+    result: Verification, recorded: dict[str, Any], at_recorded_end: str | None, *, running: bool
+) -> None:
     count, final = recorded.get("entries"), recorded.get("final_hash")
     if count is None or final is None:
-        result.gaps.append("run.json does not record where the log ends")
+        if running:
+            result.gaps.append("run.json does not record where the log ends yet")
+        else:
+            result.problems.append(
+                "run.json has no record of this log, although the run wrote one: the record was "
+                "removed, and the log may have been rewritten"
+            )
     elif at_recorded_end is None:
         result.problems.append(
             f"entries are missing at the end: run.json records {count}, the log has "
@@ -138,6 +175,12 @@ def _check_end(result: Verification, recorded: dict[str, Any], at_recorded_end: 
             f"the run did not close its log; run.json vouches for the first {count} of "
             f"{result.entries} entries"
         )
+    if result.whole_size is not None:
+        if recorded.get("ended"):
+            result.problems.append("something was added after the run ended")
+        else:
+            note = "the last line is incomplete, as after a crash during a write"
+            result.gaps.insert(0, note)
     if recorded.get("failure"):
         result.gaps.append(f"recording stopped during the run: {recorded['failure']}")
 
@@ -186,6 +229,7 @@ class AuditLog:
                 self._fail(str(exc))
 
     def _open(self, recorded: Any) -> None:
+        cut = None
         if self.path.exists() or recorded:
             found = verify_audit_log(self.path, recorded)
             if found.problems:
@@ -193,12 +237,21 @@ class AuditLog:
                     f"the audit log of this run was changed: {'; '.join(found.problems[:3])}"
                 )
             self.entries, self.final_hash = found.entries, found.final_hash
+            cut = found.whole_size
             # A resumed run can record again, but the hole in the log stays.
             self._earlier_failure = recorded.get("failure") if recorded else None
         # Never through a link: the run directory may lie where an agent can write.
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
         self._fd = os.open(self.path, flags, 0o600)
         self._size = os.fstat(self._fd).st_size
+        if cut is not None:
+            removed = self._size - cut
+            self._size = cut
+            os.ftruncate(self._fd, cut)
+            self.append(
+                "log_repaired",
+                {"reason": f"removed an incomplete last line of {removed} bytes left by a crash"},
+            )
 
     def _fail(self, reason: str) -> None:
         if self.failure is None:

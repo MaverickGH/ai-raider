@@ -223,6 +223,8 @@ def _open_audit_log(
         audit.close()
         raise
     set_active_audit_log(audit)
+    if report_state is not None:
+        report_state.save_run_data()  # From here on, run.json says that there is a log.
     return audit
 
 

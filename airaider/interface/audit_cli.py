@@ -78,8 +78,12 @@ def run_audit(argv: list[str]) -> int:
         run_dir = resolve_run(args.run)
         if not run_dir.is_dir():
             raise RunFilesError(f"No run found at {run_dir}")  # noqa: TRY301
-        recorded = read_run_record(run_dir).get(RUN_RECORD_KEY)
-        found = verify_audit_log(run_dir / AUDIT_LOG_NAME, recorded)
+        record = read_run_record(run_dir)
+        found = verify_audit_log(
+            run_dir / AUDIT_LOG_NAME,
+            record.get(RUN_RECORD_KEY),
+            running=record.get("status") == "running",
+        )
         return _verify(args, found) if args.command == "verify" else _export(args, run_dir, found)
     except (RunFilesError, RuntimeError, TypeError, OSError) as exc:
         sys.stderr.write(f"Error: {sanitize_terminal_text(exc)}\n")

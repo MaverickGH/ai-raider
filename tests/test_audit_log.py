@@ -159,7 +159,7 @@ def _repeat_a_key(lines: list[str]) -> list[str]:
         (lambda lines: [lines[1], lines[0], *lines[2:]], "line 1 does not follow"),
         (lambda lines: lines[:-1], "missing at the end"),
         (lambda lines: [*lines, "{}\n"], "line 5 is not an audit entry"),
-        (lambda lines: [*lines, "[" * 5000], "line 5 is not valid JSON"),
+        (lambda lines: [*lines, "[" * 5000], "something was added after the run ended"),
         (lambda _lines: [], "missing at the end"),
     ],
 )
@@ -210,7 +210,62 @@ def test_a_log_that_was_not_closed_is_incomplete_not_intact(log: AuditLog) -> No
     log.append("action", {})
 
     assert verify_audit_log(log.path, recorded).status == "incomplete"
-    assert verify_audit_log(log.path, None).status == "incomplete"
+    # Between opening the log and the first save of a run that is still going.
+    assert verify_audit_log(log.path, None, running=True).status == "incomplete"
+
+
+@pytest.mark.parametrize("recorded", [None, {}, "x", {"entries": None}])
+def test_a_log_without_its_record_counts_as_changed(
+    log: AuditLog, recorded: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log.append("action", {})
+    log.end("completed")
+    found = verify_audit_log(log.path, recorded)
+    assert found.status == "broken"
+    assert "no record of this log" in found.problems[0]
+
+    for status, code in (("completed", 1), ("stopped", 1), ("running", 3)):
+        (tmp_path / "run.json").write_text(json.dumps({"status": status, "audit_log": recorded}))
+        assert run_audit(["verify", str(tmp_path)]) == code
+    assert "CHANGED" in capsys.readouterr().out
+    with pytest.raises(AuditLogError, match="no record of this log"):
+        AuditLog(log.run_dir, policy_sha256=None, required=True).open(recorded)
+
+
+@pytest.mark.parametrize("cut", [1, 15])
+def test_a_last_line_cut_by_a_crash_is_incomplete_and_can_be_continued(
+    log: AuditLog, cut: int
+) -> None:
+    log.append("action", {"n": 1})
+    recorded = log.head()
+    whole = log.path.read_bytes()
+    log.append("action", {"n": 2})
+    log.close()
+    log.path.write_bytes(log.path.read_bytes()[:-cut])
+
+    found = verify_audit_log(log.path, recorded)
+    assert (found.status, found.entries) == ("incomplete", 1)
+    assert "last line is incomplete" in found.gaps[0]
+
+    again = AuditLog(log.run_dir, policy_sha256=None, required=True)
+    again.open(recorded)
+    again.end("completed")
+    assert log.path.read_bytes().startswith(whole)
+    assert [entry["type"] for entry in entries(again)] == ["action", "log_repaired", "run_ended"]
+    assert "incomplete last line" in entries(again)[1]["reason"]
+    assert verify_audit_log(log.path, again.head()).status == "intact"
+
+
+def test_a_cut_line_that_run_json_vouches_for_is_a_change(log: AuditLog) -> None:
+    log.append("action", {"n": 1})
+    log.append("action", {"n": 2})
+    recorded = log.head()
+    log.close()
+    log.path.write_bytes(log.path.read_bytes()[:-1])
+    assert verify_audit_log(log.path, recorded).status == "broken"
+    # Nor may anything follow a log that was closed.
+    log.path.write_bytes(log.path.read_bytes() + b"\nx")
+    assert verify_audit_log(log.path, {**recorded, "ended": True}).status == "broken"
 
 
 # ------------------------------------------------------------------ writing and failing
