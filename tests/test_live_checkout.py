@@ -118,10 +118,17 @@ def test_files_the_next_scan_would_trust_are_named(work: Path, tmp_path: Path) -
     assert "--live-checkout" in message
 
 
-def test_a_copy_needs_none_of_this(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _servers(work / "mcp.json", monkeypatch, files={"command": "npx"})
-    args = _args(work)
+def test_a_copy_only_warns_of_servers_that_start_in_the_target(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = _args(work, instruction_file=str(work))
     args.local_sources[0]["original_path"] = str(work)
+    assert guard_live_checkout(args) == []
+    _servers(work / "mcp.json", monkeypatch, files={"command": "npx"})
+    [message] = guard_live_checkout(args)
+    assert "MCP server(s) files start on this machine" in message
+    assert "agents cannot write there" in message
+    monkeypatch.chdir(tmp_path)
     assert guard_live_checkout(args) == []
 
 
@@ -502,6 +509,18 @@ def test_live_mode_needs_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
         ("corepack", ["pnpm", "dlx", "x"], True),
         ("poetry", ["run", "x"], True),
         ("npx", ["x"], True),
+        ("bash", ["-lc", "source ~/.nvm/nvm.sh && npx -y x"], True),
+        ("bash", ["-c", "cd /srv;uvx x"], True),
+        ("sh", ["-c", "cd /srv\nexec npx x"], True),
+        ("cmd", ["/c", "cd C:\\srv && npx x"], True),
+        ("nice", ["npx", "x"], True),
+        ("nice", ["-n", "5", "uvx", "x"], True),
+        ("mise", ["exec", "node@22", "--", "npx", "x"], True),
+        ("mise", ["x", "--", "npx", "x"], True),
+        ("python3", ["-m", "uv", "tool", "run", "x"], True),
+        ("python3.12", ["-I", "-m", "pipx", "run", "x"], True),
+        ("sh", ["-c", "echo 'a && npx b'"], False),
+        ("mise", ["run", "npx"], False),
         ("env", ["python", "npx"], False),
         ("sh", ["npx"], False),
         ("sh", ["-c", "'"], False),
