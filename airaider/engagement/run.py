@@ -1,0 +1,160 @@
+"""Tie the engagement policy to one run: load, record, resume, stop on time."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from airaider.engagement import get_active_policy, set_active_policy
+from airaider.engagement.policy import (
+    EngagementError,
+    TestingWindowClosedError,
+    load_policy,
+    parse_policy,
+)
+from airaider.engagement.targets import check_targets, is_repository_in_scope
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
+
+    from airaider.engagement.policy import EngagementPolicy
+
+
+RUN_RECORD_KEY = "engagement"
+# The wall clock is checked at least this often: a sleeping laptop pauses timers.
+_WINDOW_POLL_S = 15.0
+_URL_RE = re.compile(r"\b(?:https?|wss?)://[^\s\"'`<>|;)\]}]+", re.IGNORECASE)
+
+
+def activate_policy(path: str | None) -> None:
+    """Load ``--engagement`` and make it the active policy, or clear any earlier one."""
+    set_active_policy(load_policy(path) if path else None)
+
+
+def resume_policy(record: Any, path: str | None) -> None:
+    """Activate the policy a run was started with.
+
+    The recorded text is what counts. A different ``--engagement`` file, or a recorded
+    file that has since been edited, stops the resume: neither the old rules nor the new
+    ones can be assumed to be what the tester means.
+    """
+    if not record:
+        if path:
+            raise EngagementError(
+                "this run was started without an engagement policy, so part of it was not "
+                "confined; start a new run to use --engagement"
+            )
+        set_active_policy(None)
+        return
+    if not isinstance(record, dict) or not isinstance(record.get("document"), str):
+        raise EngagementError("the engagement policy recorded in run.json is unreadable")
+    source = record.get("source")
+    policy = parse_policy(record["document"], source=str(source) if source else None)
+    if policy.sha256 != record.get("sha256"):
+        raise EngagementError(
+            "the engagement policy recorded in run.json does not match its SHA-256; "
+            "the run record was modified"
+        )
+    if path:
+        if load_policy(path).sha256 != policy.sha256:
+            raise EngagementError(
+                f"{path} differs from the engagement policy this run was started with; "
+                "start a new run to use it"
+            )
+    elif source and _file_changed(Path(str(source)), policy.sha256):
+        raise EngagementError(
+            f"{source} has changed since this run was started. Start a new run to use "
+            "the new policy, or restore the file to resume under the original one"
+        )
+    set_active_policy(policy)
+
+
+def _file_changed(path: Path, sha256: str) -> bool:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() != sha256
+    except FileNotFoundError:
+        return False  # moved or on another machine: the recorded copy still holds
+    except OSError as exc:
+        raise EngagementError(f"cannot check whether {path} has changed: {exc}") from None
+
+
+def require_in_policy(targets_info: list[dict[str, Any]]) -> None:
+    """Refuse to go on when testing is not allowed now, or a target is out of scope."""
+    policy = get_active_policy()
+    if policy is not None:
+        policy.window_closes_at()
+        check_targets(policy, targets_info)
+
+
+def repository_probe() -> Callable[[str], bool] | None:
+    """Return how to tell a Git URL from a web page under the active policy.
+
+    Normally that takes a request to the URL. Under a policy the listed repositories
+    decide instead, so nothing is contacted before it is known to be in scope.
+    """
+    policy = get_active_policy()
+    return None if policy is None else lambda url: is_repository_in_scope(policy, url)
+
+
+def add_run_record(run_record: dict[str, Any]) -> None:
+    policy = get_active_policy()
+    if policy is not None:
+        run_record[RUN_RECORD_KEY] = policy.run_record()
+
+
+def refuse_url(url: str) -> str | None:
+    """Return why a request to ``url`` must not be sent, or ``None``."""
+    policy = get_active_policy()
+    if policy is None or policy.is_url_allowed(url):
+        return None
+    return f"Refused by the engagement policy: {url} is out of scope or excluded."
+
+
+def refuse_text(text: str) -> str | None:
+    """Return why a command must not run, or ``None``.
+
+    Only URLs that an exclusion names count. A command may well mention other foreign
+    URLs, as payloads do, and the network already stops those. This catches mistakes; it
+    does not stop a command that builds the URL some other way.
+    """
+    policy = get_active_policy()
+    if policy is None:
+        return None
+    for url in _URL_RE.findall(text):
+        if policy.is_url_excluded(url):
+            return (
+                f"Refused by the engagement policy: {url} is excluded from testing. "
+                "Do not request it by any other means."
+            )
+    return None
+
+
+async def run_in_window[T](policy: EngagementPolicy | None, work: Coroutine[Any, Any, T]) -> T:
+    """Await ``work``, cancelling it when the testing window closes."""
+    if policy is None or policy.document.testing_window is None:
+        return await work
+    try:
+        closes = policy.window_closes_at()
+    except TestingWindowClosedError:
+        work.close()
+        raise
+    if closes is None:
+        return await work
+    task = asyncio.ensure_future(work)
+    try:
+        while (remaining := (closes - datetime.now(UTC)).total_seconds()) > 0:
+            done, _ = await asyncio.wait({task}, timeout=min(remaining, _WINDOW_POLL_S))
+            if done:
+                return task.result()
+        raise TestingWindowClosedError("the testing window has closed")
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
