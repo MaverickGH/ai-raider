@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Audit-ready reports (en, ru; Markdown, HTML, PDF): a summary for management, engagement and
+  methodology, a WSTG coverage matrix, mapping to OWASP Top 10, API Top 10, WSTG, ASVS and PCI DSS
+  from fixed tables, and client and tester branding. `ai-raider report sign` and `verify` record a
+  tester's review; unsigned reports say "Not reviewed by a human tester".
 - Finding lifecycle: stable fingerprints, a triage file (`.ai-raider/triage.yaml`), and the
   `findings`, `compare` and `retest` commands. Triaged-out findings stay in every report and no
   longer cause exit code 2; retest verdicts get their own report section (en, ru).

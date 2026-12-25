@@ -27,7 +27,8 @@
               "usage/scan-modes",
               "usage/instructions",
               "usage/viewer",
-              "usage/findings-lifecycle"
+              "usage/findings-lifecycle",
+              "usage/audit-reports"
             ]
           },
           {
