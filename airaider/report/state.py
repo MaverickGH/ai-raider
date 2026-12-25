@@ -13,6 +13,7 @@ from uuid import uuid4
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.report.audit import AuditContext, load_context
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
 from airaider.report.i18n import get_report_lang
@@ -22,9 +23,11 @@ from airaider.report.lifecycle import (
     active_triage_source,
     annotate,
 )
+from airaider.report.markdown import write_markdown_report
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
+from airaider.report.signoff import CHANGED, SIGNED
 from airaider.report.writer import (
     is_safe_id,
     read_run_record,
@@ -677,6 +680,7 @@ class ReportState:
             self.run_record["status"] = status
 
         self._sync_llm_usage_record()
+        self._record_tool_version()
         self._save_artifacts()
 
     def cleanup(self, status: str = "stopped") -> None:
@@ -745,6 +749,27 @@ class ReportState:
         write_retest(run_dir, document)
         return document
 
+    def _record_tool_version(self) -> None:
+        """Note every version that worked on the run; a resume may use a newer one."""
+        recorded = self.run_record.get("tool_versions")
+        versions = list(recorded) if isinstance(recorded, list) else []
+        current = _airaider_version()
+        if current and current not in versions:
+            self.run_record["tool_versions"] = [*versions, current]
+
+    def _audit_context(
+        self, run_dir: Path, reports: list[dict[str, Any]], coverage: dict[str, Any] | None
+    ) -> AuditContext:
+        try:
+            context = load_context(run_dir, self.run_record, reports, coverage)
+        except Exception:
+            logger.exception("audit context failed; the report counts as not reviewed")
+            return AuditContext(self.run_record, reports, coverage)
+        if context.signoff_state == SIGNED:
+            # The run is being written again, so what the tester reviewed is not final.
+            context.signoff_state = CHANGED
+        return context
+
     def _save_artifacts(self) -> None:
         """Write scan artifacts under ``run_dir``."""
         run_dir = self.get_run_dir()
@@ -760,8 +785,13 @@ class ReportState:
                 except OSError:
                     logger.exception("coverage.json write failed (non-fatal)")
 
+            audit = self._audit_context(run_dir, reports, coverage)
             if self.final_scan_result or retest is not None:
-                write_executive_report(run_dir, self.final_scan_result or "", retest)
+                try:
+                    write_markdown_report(run_dir, audit, self.final_scan_result or "", retest)
+                except Exception:
+                    logger.exception("audit sections failed; writing the plain report")
+                    write_executive_report(run_dir, self.final_scan_result or "", retest)
 
             if reports:
                 write_vulnerabilities(run_dir, reports, self._saved_vuln_ids)
@@ -795,6 +825,7 @@ class ReportState:
                     reports,
                     self.final_scan_result,
                     retest,
+                    audit,
                 )
             except Exception:
                 logger.exception("HTML report write failed (non-fatal)")

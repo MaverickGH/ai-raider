@@ -19,6 +19,7 @@ from pygments.util import ClassNotFound
 
 from airaider.core.paths import run_record_path
 from airaider.report.i18n import t
+from airaider.report.standards import map_finding
 
 
 if TYPE_CHECKING:
@@ -236,6 +237,17 @@ def triage_lines(report: dict[str, Any]) -> list[tuple[str, str]]:
             state = t(f"triage_{match.get('state')}")
             rows.append((t("triage_possible"), f"{state}: {match.get('reason', '')}"))
     return rows
+
+
+def standards_rows(report: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(standard, references)`` of one finding, with "not mapped" spelled out."""
+    return [
+        (
+            f"{mapping.name} {mapping.version}",
+            "; ".join(f"{ref.id} {ref.title}" for ref in mapping.references) or t("not_mapped"),
+        )
+        for mapping in map_finding(report)
+    ]
 
 
 def write_vulnerabilities(
@@ -464,6 +476,10 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
         lines.append(f"## {t('assumptions')}\n")
         lines.append(str(report["assumptions"]))
         lines.append("")
+
+    lines.append(f"## {t('part_standards')}\n")
+    lines.extend(f"- **{name}:** {md_inline(value)}" for name, value in standards_rows(report))
+    lines.append("")
 
     lines.extend(render_update_history(report.get("update_history")))
 

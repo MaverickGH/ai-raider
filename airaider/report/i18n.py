@@ -172,6 +172,257 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "no coverage data, so it is unknown whether the area was tested again",
         "ru": "нет данных о покрытии, неизвестно, проверялась ли область снова",
     },
+    # --- audit sections ---
+    "not_recorded": {"en": "not recorded", "ru": "не записано"},
+    "not_mapped": {"en": "not mapped", "ru": "не сопоставлено"},
+    "finding": {"en": "Finding", "ru": "Находка"},
+    "file": {"en": "File", "ru": "Файл"},
+    "version": {"en": "version", "ru": "версия"},
+    "sev_critical": {"en": "Critical", "ru": "Критическая"},
+    "sev_high": {"en": "High", "ru": "Высокая"},
+    "sev_medium": {"en": "Medium", "ru": "Средняя"},
+    "sev_low": {"en": "Low", "ru": "Низкая"},
+    "sev_info": {"en": "Info", "ru": "Справочная"},
+    "client": {"en": "Client", "ru": "Заказчик"},
+    "tester_company": {"en": "Tested by", "ru": "Исполнитель"},
+    "ai_written": {
+        "en": "The text below was written by the AI agent.",
+        "ru": "Текст ниже написан ИИ-агентом.",
+    },
+    "part_management": {"en": "Summary for management", "ru": "Главное для руководства"},
+    "part_technical": {"en": "Technical part", "ru": "Техническая часть"},
+    "part_engagement": {"en": "Engagement and methodology", "ru": "Условия и методология"},
+    "part_coverage": {"en": "Test coverage", "ru": "Покрытие проверками"},
+    "part_standards": {"en": "Standards mapping", "ru": "Сопоставление со стандартами"},
+    "part_signoff": {"en": "Tester sign-off", "ru": "Заключение тестировщика"},
+    "mgmt_active": {"en": "Active findings", "ru": "Активные находки"},
+    "mgmt_by_severity": {"en": "By severity", "ru": "По критичности"},
+    "mgmt_triaged": {"en": "Triaged out", "ru": "Исключено по решению"},
+    "mgmt_coverage": {"en": "Test coverage", "ru": "Покрытие проверками"},
+    "mgmt_coverage_fmt": {
+        "en": "{n} test categories ({summary})",
+        "ru": "категорий проверок: {n} ({summary})",
+    },
+    "mgmt_key_findings": {"en": "Most severe findings", "ru": "Самые серьёзные находки"},
+    "mgmt_more_fmt": {
+        "en": "{n} more finding(s) are in the technical part.",
+        "ru": "Ещё находок в технической части: {n}.",
+    },
+    # --- tester review ---
+    "tester_review": {"en": "Tester review", "ru": "Проверка тестировщиком"},
+    "review_confirmed": {"en": "Confirmed", "ru": "Подтверждена"},
+    "review_rejected": {"en": "Rejected", "ru": "Отклонена"},
+    "review_not_reviewed": {"en": "Not reviewed", "ru": "Не проверена"},
+    "review_none": {
+        "en": "Not reviewed by a human tester",
+        "ru": "Не проверено тестировщиком-человеком",
+    },
+    "review_none_detail": {
+        "en": "An AI-assisted tool produced this report, and no person has confirmed its findings.",
+        "ru": "Отчёт создан инструментом с ИИ, человек его находки не подтверждал.",
+    },
+    "review_changed": {
+        "en": "A sign-off exists, but files of the run changed after it, so it no longer applies.",
+        "ru": "Заключение есть, но файлы прогона изменились после него, поэтому оно не действует.",
+    },
+    "review_by_fmt": {
+        "en": "Reviewed by {tester} on {date}.",
+        "ru": "Проверено: {tester}, {date}.",
+    },
+    "review_findings_fmt": {"en": "Findings: {summary}.", "ru": "Находки: {summary}."},
+    "reviewer": {"en": "Reviewer", "ru": "Проверяющий"},
+    "credentials": {"en": "Credentials", "ru": "Квалификация"},
+    "organization": {"en": "Organization", "ru": "Организация"},
+    "signed_at": {"en": "Signed", "ru": "Подписано"},
+    "statement": {"en": "Statement", "ru": "Заявление"},
+    "signoff_hashes": {"en": "Files reviewed", "ru": "Проверенные файлы"},
+    "signoff_how": {
+        "en": "A qualified tester records their review with: ai-raider report sign",
+        "ru": "Квалифицированный тестировщик фиксирует проверку командой: ai-raider report sign",
+    },
+    "signoff_integrity_note": {
+        "en": "These hashes show whether the files changed after the review. They are not a "
+        "cryptographic signature and do not prove the identity of the reviewer.",
+        "ru": "Эти хеши показывают, менялись ли файлы после проверки. Это не криптографическая "
+        "подпись, личность проверяющего они не доказывают.",
+    },
+    # --- engagement and methodology ---
+    "scope_heading": {"en": "Scope", "ru": "Область проверки"},
+    "engagement_name": {"en": "Engagement", "ru": "Проект"},
+    "engagement_ref": {"en": "Reference", "ru": "Номер документа"},
+    "authorization": {"en": "Authorization", "ru": "Разрешение на проверку"},
+    "targets": {"en": "Targets", "ru": "Цели"},
+    "policy_scope": {"en": "Scope set by the policy", "ru": "Область по политике"},
+    "exclusions": {"en": "Exclusions", "ru": "Исключения"},
+    "exclusions_none": {"en": "none recorded", "ru": "не записаны"},
+    "forbidden_actions": {"en": "Forbidden actions", "ru": "Запрещённые действия"},
+    "rate_limit": {"en": "Requests per second, at most", "ru": "Запросов в секунду, не более"},
+    "testing_window": {"en": "Testing window", "ru": "Окно тестирования"},
+    "policy_hash": {"en": "Policy SHA-256", "ru": "SHA-256 политики"},
+    "execution_heading": {"en": "Execution", "ru": "Проведение"},
+    "started": {"en": "Started", "ru": "Начало"},
+    "completed": {"en": "Completed", "ru": "Окончание"},
+    "scan_status": {"en": "Status", "ru": "Статус"},
+    "scan_mode": {"en": "Scan mode", "ru": "Режим"},
+    "tool_version": {"en": "Tool", "ru": "Инструмент"},
+    "models": {"en": "AI models", "ru": "Модели ИИ"},
+    "triage_decisions": {"en": "Triage decisions", "ru": "Решения по находкам"},
+    "triage_from_base_fmt": {
+        "en": "{n}, read from the base revision {ref} ({commit}).",
+        "ru": "{n}, прочитаны из базовой ревизии {ref} ({commit}).",
+    },
+    "triage_from_file_fmt": {
+        "en": "{n}, read from {path}.",
+        "ru": "{n}, прочитаны из {path}.",
+    },
+    "triage_not_applied": {
+        "en": "None applied: the base revision could not be read.",
+        "ru": "Не применялись: не удалось прочитать базовую ревизию.",
+    },
+    "triage_ignored_fmt": {
+        "en": "Ignored because they exist only in the change under test: {n}.",
+        "ru": "Не учтены, так как есть только в проверяемом изменении: {n}.",
+    },
+    "ai_statement": {
+        "en": "This test was AI-assisted: autonomous AI agents planned the tests, ran them and "
+        "wrote the findings. A finding counts as confirmed by a person only where the tester "
+        "sign-off says so.",
+        "ru": "Проверка проведена с помощью ИИ: автономные ИИ-агенты планировали тесты, выполняли "
+        "их и описывали находки. Находка считается подтверждённой человеком, только если это "
+        "указано в заключении тестировщика.",
+    },
+    "method_text": {
+        "en": "The approach follows the usual phases of a penetration test: scoping, "
+        "reconnaissance, mapping of the attack surface, vulnerability analysis, exploitation as "
+        "proof, and reporting. Test categories come from OWASP WSTG {wstg}. The documents below "
+        "are references for the approach, not a claim that every step in them was carried out.",
+        "ru": "Подход следует обычным этапам теста на проникновение: определение границ, разведка, "
+        "построение карты поверхности атаки, анализ уязвимостей, эксплуатация как доказательство "
+        "и отчёт. Категории проверок взяты из OWASP WSTG {wstg}. Документы ниже служат ориентиром "
+        "и не означают, что выполнен каждый описанный в них шаг.",
+    },
+    "method_ref_nist": {
+        "en": "NIST SP 800-115, Technical Guide to Information Security Testing and Assessment",
+        "ru": "NIST SP 800-115, Technical Guide to Information Security Testing and Assessment",
+    },
+    "method_ref_ptes": {
+        "en": "PTES, Penetration Testing Execution Standard",
+        "ru": "PTES, Penetration Testing Execution Standard",
+    },
+    "method_ref_wstg": {
+        "en": "OWASP WSTG, Web Security Testing Guide",
+        "ru": "OWASP WSTG, Web Security Testing Guide",
+    },
+    "approach": {"en": "Approach", "ru": "Подход"},
+    "limitations": {"en": "Limitations", "ru": "Ограничения"},
+    "lim_point_in_time": {
+        "en": "The results describe the targets at the time of the test.",
+        "ru": "Результаты описывают цели на момент проверки.",
+    },
+    "lim_ai": {
+        "en": "AI agents can miss vulnerabilities and can report false ones. Findings need review "
+        "by a qualified tester.",
+        "ru": "ИИ-агенты могут пропускать уязвимости и сообщать о ложных. Находки должен проверить "
+        "квалифицированный тестировщик.",
+    },
+    "lim_absence": {
+        "en": "The absence of a finding does not prove the absence of a vulnerability.",
+        "ru": "Отсутствие находки не доказывает отсутствие уязвимости.",
+    },
+    "lim_incomplete_fmt": {
+        "en": "The scan did not complete (status: {status}), so part of the scope may not have "
+        "been reached.",
+        "ru": "Скан не завершён (статус: {status}), часть области могла остаться непроверенной.",
+    },
+    "lim_diff_scope": {
+        "en": "Changed files were in focus, not the whole code base.",
+        "ru": "Проверялись прежде всего изменённые файлы, а не весь код.",
+    },
+    "lim_quick": {
+        "en": "The scan ran in quick mode, which favors speed over depth.",
+        "ru": "Скан выполнен в режиме quick: скорость важнее глубины.",
+    },
+    "lim_no_coverage": {
+        "en": "The run has no coverage records, so every category is shown as not tested.",
+        "ru": "В прогоне нет записей о покрытии, поэтому все категории отмечены как непроверенные.",
+    },
+    "lim_coverage_incomplete": {
+        "en": "The coverage record is incomplete, so no category is shown as fully tested.",
+        "ru": "Запись о покрытии неполная, поэтому ни одна категория не отмечена как проверенная.",
+    },
+    "lim_gaps_fmt": {
+        "en": "Known coverage gaps: {n}. They are listed in coverage.json.",
+        "ru": "Известные пробелы в покрытии: {n}. Они перечислены в coverage.json.",
+    },
+    "lim_pci": {
+        "en": "PCI DSS penetration testing (requirement 11.4) needs the entity's own defined "
+        "methodology and a qualified, organizationally independent tester. This report alone does "
+        "not meet that requirement.",
+        "ru": "Тест на проникновение по PCI DSS (требование 11.4) требует собственной утверждённой "
+        "методологии и квалифицированного организационно независимого тестировщика. Один этот "
+        "отчёт требование не выполняет.",
+    },
+    "lim_no_certification": {
+        "en": "This report does not certify or claim compliance with any standard.",
+        "ru": "Отчёт не является сертификатом и не заявляет о соответствии какому-либо стандарту.",
+    },
+    # --- coverage matrix ---
+    "cov_intro": {
+        "en": "Categories of OWASP WSTG {wstg}, filled from the coverage records of the agents. "
+        "The matrix shows what was looked at. It does not say that a category passed.",
+        "ru": "Категории OWASP WSTG {wstg}, заполнены по записям агентов о покрытии. Таблица "
+        "показывает, что проверялось, но не означает, что проверка пройдена.",
+    },
+    "cov_no_data": {
+        "en": "There are no coverage records for this run.",
+        "ru": "Для этого прогона нет записей о покрытии.",
+    },
+    "cov_category": {"en": "Category", "ru": "Категория"},
+    "cov_status": {"en": "Status", "ru": "Статус"},
+    "cov_tests": {"en": "Tests with a record", "ru": "Тесты с записью"},
+    "cov_tests_fmt": {"en": "{done} of {total}", "ru": "{done} из {total}"},
+    "cov_records": {"en": "Records", "ru": "Записи"},
+    "cov_tested": {"en": "Tested", "ru": "Проверено"},
+    "cov_partly_tested": {"en": "Partly tested", "ru": "Проверено частично"},
+    "cov_not_tested": {"en": "Not tested", "ru": "Не проверено"},
+    "cov_not_applicable": {"en": "Not applicable", "ru": "Неприменимо"},
+    "cov_tested_means": {
+        "en": "every test of the category has a closed record and the run completed.",
+        "ru": "у каждого теста категории есть закрытая запись, прогон завершён.",
+    },
+    "cov_partly_tested_means": {
+        "en": "there are records, but not for every test, or some are still open.",
+        "ru": "записи есть, но не для каждого теста, либо часть из них не закрыта.",
+    },
+    "cov_not_tested_means": {
+        "en": "there is no record. Treat the category as unexamined.",
+        "ru": "записей нет. Считайте категорию непроверенной.",
+    },
+    "cov_not_applicable_means": {
+        "en": "every record says that the category does not apply to the targets.",
+        "ru": "по всем записям категория к целям не относится.",
+    },
+    "cov_named_tests": {"en": "Tests with a record", "ru": "Тесты, для которых есть запись"},
+    "cov_unmatched": {
+        "en": "Records outside of the WSTG categories",
+        "ru": "Записи вне категорий WSTG",
+    },
+    "cov_unmatched_note": {
+        "en": "These risk areas were recorded but could not be assigned to a category.",
+        "ru": "Эти области риска записаны, но не отнесены ни к одной категории.",
+    },
+    # --- standards mapping ---
+    "std_intro": {
+        "en": "References are looked up from the CWE of each finding in fixed tables; a vulnerable "
+        "dependency is mapped as such, not by the CWE of its own bug. They show which part of a "
+        "standard a finding relates to, not whether the standard is met. PCI DSS references matter "
+        "only for systems in its scope.",
+        "ru": "Ссылки находятся по CWE каждой находки в фиксированных таблицах; уязвимая "
+        "зависимость сопоставляется именно как зависимость. Они показывают, к "
+        "какой части стандарта относится находка, а не выполнен ли стандарт. Ссылки на PCI DSS "
+        "важны только для систем в его области действия.",
+    },
+    "std_editions": {"en": "Editions used", "ru": "Использованные редакции"},
     # --- PDF export (viewer) ---
     "brand": {"en": "AI-Raider", "ru": "AI-Рейдер"},
     "pdf_doc_title": {
