@@ -35,6 +35,8 @@ from airaider.report.triage import (
     parse_triage,
     resolve_triage_path,
 )
+from airaider.skills import env_skill_dirs
+from airaider.utils.git_command import GIT
 
 
 if TYPE_CHECKING:
@@ -84,15 +86,46 @@ def pin_triage(args: argparse.Namespace, env: dict[str, str] | None = None) -> l
     pull_request = is_pull_request(env)
     if not (pull_request or _tests_a_diff(args)):
         return _describe_file()
+    roots = _change_roots(args, include_cwd=pull_request)
+    messages = _warn_options(args, roots, env)
     path, named = resolve_triage_path(getattr(args, "triage_file", None))
     path = Path(os.path.abspath(path))  # noqa: PTH100 - symlinks are compared separately
-    roots = _change_roots(args, include_cwd=pull_request)
     inside = any(_contains(root, path) for root in roots)
     if named:
-        return _describe_file() + (_warn_named(args, path, env) if inside else [])
+        return messages + _describe_file() + (_warn_named(args, path, env) if inside else [])
     if not inside and not pull_request:
-        return _describe_file()
-    return _use_base_revision(args, path, env, pull_request=pull_request)
+        return messages + _describe_file()
+    return messages + _use_base_revision(args, path, env, pull_request=pull_request)
+
+
+def _warn_options(args: argparse.Namespace, roots: list[Path], env: dict[str, str]) -> list[str]:
+    """Warn about files the operator named that the author of the change can edit."""
+    named = [
+        (
+            "MCP configuration",
+            getattr(args, "mcp_config", None) or env.get("AIRAIDER_MCP_CONFIG"),
+            "it can start programs on this machine",
+        ),
+        ("configuration", getattr(args, "config", None), "it sets the model and the sandbox image"),
+        (
+            "instruction file",
+            getattr(args, "instruction_file", None),
+            "it tells the agents what to do",
+        ),
+        *(("skills directory", str(path), "it guides the agents") for path in env_skill_dirs()),
+    ]
+    return [
+        sanitize_terminal_text(
+            f"WARNING: the {what} {value} lies inside the change under test, whose author can "
+            f"edit it, and {effect}. Keep it outside the checkout."
+        )
+        for what, value, effect in named
+        if value and any(_contains(root, _absolute(value)) for root in roots)
+    ]
+
+
+def _absolute(value: Any) -> Path:
+    return Path(os.path.abspath(Path(str(value)).expanduser()))  # noqa: PTH100
 
 
 def is_pull_request(env: dict[str, str]) -> bool:
@@ -148,7 +181,7 @@ def _describe_file() -> list[str]:
 def _git(repo: Path, *args: str) -> bytes:
     try:
         result = subprocess.run(  # noqa: S603
-            ["git", "-C", str(repo), "--literal-pathspecs", *args],  # noqa: S607
+            [*GIT, "-C", str(repo), "--literal-pathspecs", *args],
             capture_output=True,
             check=False,
             timeout=60,

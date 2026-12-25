@@ -57,7 +57,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install AiRaider
-        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e .
 
       - name: Run Security Scan
         env:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import shutil
@@ -384,3 +385,45 @@ def test_run_record_names_the_source(tmp_path: Path, monkeypatch: pytest.MonkeyP
     record = json.loads((state.get_run_dir() / "run.json").read_text(encoding="utf-8"))
     assert record["triage_source"]["kind"] == "base_revision"
     assert len(load_triage(work / ".ai-raider" / "triage.yaml").entries) == 2
+
+
+def test_fail_on_counts_what_is_left_after_base_triage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The threshold applies to findings that the base revision did not triage out."""
+    old, new = route(severity="critical"), code(severity="high")
+    work = pull_request(tmp_path, (old,), (old, new))
+    monkeypatch.chdir(work)
+    args = scan_args(work)
+    load_configured_triage(args)
+    pin_triage(args, GITHUB_PR)
+    state = ReportState("run")
+    exit_code = importlib.import_module("airaider.interface.main")._scan_exit_code
+
+    state.vulnerability_reports = [old]
+    assert exit_code(state, "low") == 0
+    # The pull request triaged its own finding; that does not count.
+    state.vulnerability_reports = [old, new]
+    assert exit_code(state, "high") == 2
+    assert exit_code(state, "critical") == 0
+    assert exit_code(state) == 2
+
+
+def test_named_files_inside_the_change_are_pointed_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = pull_request(tmp_path, (OLD,), (OLD, NEW))
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("AIRAIDER_SKILLS_DIR", "skills")
+    monkeypatch.delenv("AIRAIDER_MCP_CONFIG", raising=False)
+    args = scan_args(
+        work, mcp_config="mcp.json", config=str(tmp_path / "own.json"), instruction_file="how.md"
+    )
+    text = "\n".join(pin_triage(args, GITHUB_PR))
+    assert "MCP configuration mcp.json lies inside the change" in text
+    assert "skills directory skills lies inside" in text
+    assert "instruction file how.md lies inside" in text
+    assert "own.json" not in text
+    # Outside of a change under test the operator owns the directory.
+    args.diff_scope = {"active": False}
+    assert "lies inside" not in "\n".join(pin_triage(args, {}))

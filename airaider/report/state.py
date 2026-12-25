@@ -38,6 +38,7 @@ from airaider.report.writer import (
     write_vulnerabilities,
 )
 from airaider.telemetry import posthog, scarf
+from airaider.utils.git_command import GIT
 
 
 if TYPE_CHECKING:
@@ -183,7 +184,7 @@ def _git_head(repo_path: str) -> tuple[str | None, str | None]:
     def _run(args: list[str]) -> str | None:
         try:
             result = subprocess.run(  # noqa: S603
-                ["git", "-C", str(path), *args],  # noqa: S607
+                [*GIT, "-C", str(path), *args],
                 capture_output=True,
                 text=True,
                 check=False,

@@ -78,6 +78,22 @@ For a gate you can rely on:
   directory or name your own file, because the default path is relative to the current directory.
 </Warning>
 
+### What else a pull request can influence
+
+A scan reads no project configuration from the checkout by itself. MCP servers, skills and settings
+come from your home directory, from environment variables or from options. These cases need care:
+
+- `--mcp-config`, `--config`, `--skills-dir` and `--instruction-file` are used as you give them. A
+  file inside the checkout belongs to the author of the change, and an MCP configuration can start
+  programs on the machine that runs the scan. A pull request scan warns about such paths.
+- `uv` follows a `uv.toml` or `pyproject.toml` in the current or a parent directory. Install
+  AI-Raider with `uv pip install --no-config`, or the pull request can choose the package index. Do
+  not run `uv run ai-raider` inside the checkout.
+- The sandbox mounts the scanned directory **writable**, except for `.git`. Use a separate job for
+  later steps that build or deploy the same checkout, and give the scan job no other secrets.
+- Text and code in the change reach the AI agents, and scanners in the sandbox follow files such as
+  `.semgrepignore` or `nosemgrep` comments. A clean result is evidence, not proof.
+
 ## Fingerprints
 
 A fingerprint identifies a finding by what and where it is, not by its title:

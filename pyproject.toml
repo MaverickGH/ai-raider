@@ -259,6 +259,7 @@ ignore = [
 "tests/test_unknown_tool_recovery.py" = ["N802"]
 "tests/test_report_pdf.py" = ["S105", "S106"]
 "tests/test_report_audit.py" = ["SLF001"]
+"tests/test_checkout_trust.py" = ["FBT003"]
 # Fake MCP server matches the SDK's MCPServer signature; its args are unused.
 "tests/test_mcp_client.py" = ["S105", "S106", "ARG002"]
 # MCP connection request in a test carries a dummy bearer token.

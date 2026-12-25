@@ -21,6 +21,7 @@ from rich.text import Text
 from airaider.config import load_settings
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
+from airaider.utils.git_command import GIT
 
 
 logger = logging.getLogger(__name__)
@@ -583,7 +584,7 @@ def _run_git_command(
     repo_path: Path, args: list[str], check: bool = True
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
-        ["git", "-C", str(repo_path), *args],  # noqa: S607
+        [*GIT, "-C", str(repo_path), *args],
         capture_output=True,
         text=True,
         check=check,
@@ -594,7 +595,7 @@ def _run_git_command_raw(
     repo_path: Path, args: list[str], check: bool = True
 ) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(  # noqa: S603
-        ["git", "-C", str(repo_path), *args],  # noqa: S607
+        [*GIT, "-C", str(repo_path), *args],
         capture_output=True,
         check=check,
     )
@@ -872,6 +873,11 @@ def _truncate_file_list(
     return files[:max_files], True
 
 
+def _file_name(path: str) -> str:
+    """A path as one line: its author must not be able to add lines to the instruction."""
+    return path if path.isprintable() else json.dumps(path)
+
+
 def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
     lines = [
         "The user is requesting a review of a Pull Request.",
@@ -893,7 +899,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["analyzable_files"] = focus_truncated
         if focus_files:
             lines.append("Primary Focus (changed files to analyze):")
-            lines.extend(f"- {path}" for path in focus_files)
+            lines.extend(f"- {_file_name(path)}" for path in focus_files)
             if focus_truncated:
                 lines.append(f"- ... ({len(scope.analyzable_files) - len(focus_files)} more files)")
         else:
@@ -903,7 +909,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["added_files"] = added_truncated
         if added_files:
             lines.append("Added files (review entire file):")
-            lines.extend(f"- {path}" for path in added_files)
+            lines.extend(f"- {_file_name(path)}" for path in added_files)
             if added_truncated:
                 lines.append(f"- ... ({len(scope.added_files) - len(added_files)} more files)")
 
@@ -911,7 +917,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["modified_files"] = modified_truncated
         if modified_files:
             lines.append("Modified files (focus on changes):")
-            lines.extend(f"- {path}" for path in modified_files)
+            lines.extend(f"- {_file_name(path)}" for path in modified_files)
             if modified_truncated:
                 lines.append(
                     f"- ... ({len(scope.modified_files) - len(modified_files)} more files)"
@@ -920,8 +926,8 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         if scope.renamed_files:
             rename_lines = []
             for rename in scope.renamed_files:
-                old_path = rename.get("old_path") or "unknown"
-                new_path = rename.get("new_path") or "unknown"
+                old_path = _file_name(rename.get("old_path") or "unknown")
+                new_path = _file_name(rename.get("new_path") or "unknown")
                 similarity = rename.get("similarity")
                 if isinstance(similarity, int):
                     rename_lines.append(f"- {old_path} -> {new_path} (similarity {similarity}%)")
@@ -934,7 +940,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["deleted_files"] = deleted_truncated
         if deleted_files:
             lines.append("Note: These files were deleted (context only, not analyzable):")
-            lines.extend(f"- {path}" for path in deleted_files)
+            lines.extend(f"- {_file_name(path)}" for path in deleted_files)
             if deleted_truncated:
                 lines.append(f"- ... ({len(scope.deleted_files) - len(deleted_files)} more files)")
 
