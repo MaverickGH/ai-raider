@@ -27,6 +27,10 @@ All notable changes to this project are documented here. The format follows
   starts, and stops or pauses when calls keep coming back without a cost. `--model-price`,
   `AIRAIDER_MODEL_PRICES` or `--allow-unpriced` (action: `model-price`, `allow-unpriced`) let it
   run; local endpoints count as free. `run.json` counts priced and unpriced requests.
+- One sandbox image everywhere: `setup.sh`, `scripts/install.sh` and the GitHub Action build
+  `ai-raider-sandbox:0.1.0` locally, which the program uses by default. The action could not run
+  on a clean runner before. A missing image stops the scan with the build command instead of
+  asking Docker Hub for it. `containers/build-images.sh` builds every image of the project.
 - `--budget-policy pause` parks every agent at `--max-budget` instead of ending the scan, and
   a scan whose LLM account runs out of quota or credits pauses instead of failing. Headless
   runs end with status `paused`, exit code `1` and a resume command.

@@ -249,7 +249,7 @@ class GoTuiRuntime:
             self.scan_task = asyncio.create_task(self._run_scan())
 
     async def _run_scan(self) -> None:
-        image = str(load_settings().runtime.image or "airaider-sandbox:latest")
+        image = load_settings().runtime.image
         try:
             await run_airaider_scan(
                 scan_config=self.scan_config,

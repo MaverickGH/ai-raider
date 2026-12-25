@@ -4,7 +4,9 @@ set -euo pipefail
 
 APP=airaider
 REPO="MaverickGH/ai-raider"
-AIRAIDER_IMAGE="ghcr.io/usestrix/strix-sandbox:1.3.0"
+# Built locally: no image is published. The default of the program itself.
+DEFAULT_IMAGE="ai-raider-sandbox:0.1.0"
+SANDBOX_IMAGE="${AIRAIDER_IMAGE:-$DEFAULT_IMAGE}"
 
 MUTED='\033[0;2m'
 RED='\033[0;31m'
@@ -187,33 +189,48 @@ download_and_install() {
 }
 
 check_docker() {
+    # Docker reads the build files of this release straight from GitHub.
+    local build=(docker build -f Dockerfile.airaider -t "$DEFAULT_IMAGE"
+        "https://github.com/$REPO.git#v${specific_version}:containers")
+    local get_image="${build[*]}"
+    if [ "$SANDBOX_IMAGE" != "$DEFAULT_IMAGE" ]; then
+        get_image="docker pull $SANDBOX_IMAGE"
+    fi
+
     echo ""
     if ! command -v docker >/dev/null 2>&1; then
         echo -e "${YELLOW}⚠ Docker not found${NC}"
         echo -e "${MUTED}AiRaider requires Docker to run the security sandbox.${NC}"
         echo -e "${MUTED}Please install Docker: ${NC}https://docs.docker.com/get-docker/"
+        echo -e "${MUTED}Then get the sandbox image: ${NC}$get_image"
         echo ""
-        return 1
+        return 0
     fi
 
     if ! docker info >/dev/null 2>&1; then
         echo -e "${YELLOW}⚠ Docker daemon not running${NC}"
-        echo -e "${MUTED}Please start Docker and run: ${NC}docker pull $AIRAIDER_IMAGE"
+        echo -e "${MUTED}Please start Docker and run: ${NC}$get_image"
         echo ""
-        return 1
+        return 0
     fi
 
     echo -e "${MUTED}Checking for sandbox image...${NC}"
-    if docker image inspect "$AIRAIDER_IMAGE" >/dev/null 2>&1; then
+    if docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then
         echo -e "${GREEN}✓ Sandbox image already available${NC}"
+        return 0
+    fi
+    if [ "$SANDBOX_IMAGE" = "$DEFAULT_IMAGE" ]; then
+        echo -e "${MUTED}Building sandbox image (this may take a few minutes)...${NC}"
+        set -- "${build[@]}"
     else
         echo -e "${MUTED}Pulling sandbox image (this may take a few minutes)...${NC}"
-        if docker pull "$AIRAIDER_IMAGE"; then
-            echo -e "${GREEN}✓ Sandbox image pulled successfully${NC}"
-        else
-            echo -e "${YELLOW}⚠ Failed to pull sandbox image${NC}"
-            echo -e "${MUTED}You can pull it manually later: ${NC}docker pull $AIRAIDER_IMAGE"
-        fi
+        set -- docker pull "$SANDBOX_IMAGE"
+    fi
+    if "$@"; then
+        echo -e "${GREEN}✓ Sandbox image is ready${NC}"
+    else
+        echo -e "${YELLOW}⚠ Failed to get the sandbox image${NC}"
+        echo -e "${MUTED}Try again later: ${NC}$get_image"
     fi
     return 0
 }

@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 0   # required for diff-scope resolution
 
       - name: Install AiRaider
-        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e . && ./containers/build-sandbox.sh
 
       - name: Run Security Scan
         env:
@@ -77,7 +77,7 @@ AiRaider writes SARIF 2.1.0 to `ai-raider_runs/<run>/findings.sarif`:
 Any pipeline works the same way — install, set the two env vars, run headless:
 
 ```bash
-git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e . && ./containers/build-sandbox.sh
 # Resolve the PR's base branch robustly (use your CI's base-branch variable if it
 # has one, for example GitHub Actions: origin/${{ github.base_ref }}). Avoid piping the
 # git lookup into another command — a failed lookup would otherwise be masked.

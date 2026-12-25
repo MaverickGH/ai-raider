@@ -14,6 +14,7 @@ from airaider.interface.utils import (
     image_exists,
     process_pull_line,
 )
+from airaider.runtime.images import ImageNotBuiltError, is_built_locally
 from airaider.telemetry import report_error
 
 
@@ -199,6 +200,24 @@ def pull_docker_image() -> None:
     if image_exists(client, image):
         logger.debug("Docker image already present locally: %s", image)
         return
+
+    if is_built_locally(image):
+        error_text = Text()
+        error_text.append("SANDBOX IMAGE NOT BUILT", style="bold red")
+        error_text.append(f"\n\n{ImageNotBuiltError(image)}", style="white")
+        console.print(
+            "\n",
+            Panel(
+                error_text,
+                title="[bold white]AI-Рейдер",
+                title_align="left",
+                border_style="red",
+                padding=(1, 2),
+            ),
+            "\n",
+        )
+        report_error("sandbox_image_not_built")
+        sys.exit(1)
 
     logger.info("Pulling docker image: %s", image)
     console.print()

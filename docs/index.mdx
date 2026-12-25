@@ -75,7 +75,7 @@ AiRaider uses a graph of specialized agents for comprehensive security testing:
 
 ```bash
 # Install
-git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e . && ./containers/build-sandbox.sh
 
 # Configure
 export AIRAIDER_LLM="openrouter/z-ai/glm-5.3"

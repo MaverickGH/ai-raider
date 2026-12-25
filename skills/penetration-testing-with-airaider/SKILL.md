@@ -15,10 +15,10 @@ AiRaider runs autonomous AI pentesting agents that dynamically exploit a target 
 
 ## Prerequisites
 
-1. **Docker running** — check with `docker info`. The first scan pulls the sandbox image automatically.
+1. **Docker running** — check with `docker info`. The sandbox image is built once, by `./containers/build-sandbox.sh` in the checkout; without it the scan stops and names that command.
 2. **AiRaider installed** — check with `ai-raider --version`. Install if missing:
    ```bash
-   git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+   git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e . && ./containers/build-sandbox.sh
    ```
 3. **LLM configured** — two environment variables:
    ```bash

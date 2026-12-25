@@ -56,7 +56,7 @@ ai-raider -n -t ./путь-к-приложению --scan-mode quick
 - Ребрендинг в «AI-Рейдер», CLI-команда `ai-raider`, каталог конфигурации `~/.ai-raider`.
 - Телеметрия выключена по умолчанию; апселл облака убран из подсказок.
 - **Двуязычные отчёты**: подписи/заголовки отчёта — английский по умолчанию или русский через `--report-lang ru` (либо `AIRAIDER_REPORT_LANG`); содержимое от модели — как есть.
-- **Свой sandbox-образ** `ai-raider-sandbox:0.1.0` (см. `containers/build-sandbox.sh`), не зависит от тега upstream при запуске.
+- **Свой sandbox-образ** `ai-raider-sandbox:0.1.0` (см. `containers/build-sandbox.sh`), собирается на вашей машине через `./setup.sh`. Готовый образ не публикуется.
 - **Локальные модели**: пресет `run-scan-local.sh` для Ollama/LM Studio без облачного ключа.
 
 ## Быстрые команды
@@ -66,7 +66,7 @@ ai-raider -n -t ./путь-к-приложению --scan-mode quick
 ./run-scan-local.sh https://staging.твой-домен      # локальная модель (Ollama), без облака
 
 # свой sandbox-образ:
-./containers/build-sandbox.sh          # быстрый брендированный (на базе upstream)
+./containers/build-sandbox.sh          # быстрая сборка на базе upstream-образа, закреплённого по дайджесту
 ./containers/build-sandbox.sh --full   # полностью независимый из Kali-Dockerfile (долго)
 ```
 

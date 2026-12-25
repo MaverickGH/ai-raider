@@ -25,14 +25,15 @@ git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
 ./setup.sh
 ```
 
-`setup.sh` проверит Docker и Python, поставит инструмент в `.venv` и создаст `.env`
-из шаблона. Дальше остаётся вписать модель и ключ.
+`setup.sh` проверит Docker и Python, поставит инструмент в `.venv`, соберёт образ
+песочницы (в первый раз несколько ГБ) и создаст `.env` из шаблона. Дальше остаётся вписать модель и ключ.
 
 <details>
 <summary>Вручную, без setup.sh</summary>
 
 ```bash
 uv venv && uv pip install -e .      # или: python3 -m venv .venv && ./.venv/bin/pip install -e .
+./containers/build-images.sh        # образ песочницы; готовый не публикуется
 cp env.example .env
 ```
 </details>

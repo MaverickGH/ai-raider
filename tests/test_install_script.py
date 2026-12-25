@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from airaider.config.settings import RuntimeSettings
+
 
 RELEASE_VERSION = "9.9.9"
 RELEASE_TARGET = "linux-arm64"
@@ -202,3 +204,44 @@ def test_installer_rejects_unsupported_architecture(tmp_path: Path) -> None:
     assert "Unsupported OS/Arch: linux/riscv64" in result.stdout
     assert not curl_log_path.exists()
     assert not (home_path / ".airaider").exists()
+
+
+@pytest.mark.parametrize("own_image", [None, "registry.example.com/team/sandbox:7"])
+def test_installer_gets_the_image_the_program_uses(tmp_path: Path, own_image: str | None) -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    archive_path = _create_release_archive(tmp_path)
+    mock_bin = _create_mock_commands(tmp_path, machine="aarch64")
+    docker_log = tmp_path / "docker.log"
+    _write_executable(
+        mock_bin / "docker",
+        f'#!/bin/sh\necho "$*" >> "{docker_log}"\n[ "$1 $2" != "image inspect" ]\n',
+    )
+    environment, _, _ = _create_installer_environment(tmp_path, archive_path, mock_bin)
+    if own_image:
+        environment["AIRAIDER_IMAGE"] = own_image
+
+    result = _run_installer(repository_root, environment)
+
+    assert result.returncode == 0, result.stderr
+    default = RuntimeSettings.model_fields["image"].default
+    commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert commands[-1] == (
+        f"pull {own_image}"
+        if own_image
+        else f"build -f Dockerfile.airaider -t {default} "
+        f"https://github.com/MaverickGH/ai-raider.git#v{RELEASE_VERSION}:containers"
+    )
+
+
+def test_installer_finishes_without_docker_running(tmp_path: Path) -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    archive_path = _create_release_archive(tmp_path)
+    mock_bin = _create_mock_commands(tmp_path, machine="aarch64")
+    _write_executable(mock_bin / "docker", "#!/bin/sh\nexit 1\n")
+    environment, _, _ = _create_installer_environment(tmp_path, archive_path, mock_bin)
+
+    result = _run_installer(repository_root, environment)
+
+    assert result.returncode == 0, result.stderr
+    assert "docker build -f Dockerfile.airaider" in result.stdout
+    assert "To get started" in result.stdout

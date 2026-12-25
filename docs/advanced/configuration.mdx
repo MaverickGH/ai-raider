@@ -168,7 +168,7 @@ affecting the agents that do the actual testing.
 ## Docker Configuration
 
 <ParamField path="AIRAIDER_IMAGE" default="ai-raider-sandbox:0.1.0" type="string">
-  Docker image to use for the sandbox container. Build the default image with `./containers/build-sandbox.sh`.
+  Docker image to use for the sandbox container. No image is published: build the default one with `./containers/build-sandbox.sh`. If it is missing, the scan stops and names that command. An image from a registry is pulled.
 </ParamField>
 
 <ParamField path="DOCKER_HOST" type="string">
