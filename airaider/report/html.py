@@ -22,6 +22,7 @@ from airaider.report.audit import (
     AuditContext,
     Block,
     branding_fields,
+    cost_field,
     coverage_blocks,
     engagement_blocks,
     load_context,
@@ -179,8 +180,6 @@ def _logos(context: AuditContext) -> str:
 def _header(context: AuditContext, counts: dict[str, int]) -> str:
     run_record = context.record
     targets = target_names(run_record)
-    usage = run_record.get("llm_usage") or {}
-    cost = usage.get("cost") if isinstance(usage, dict) else None
 
     rows = [
         _meta_row(t("m_run"), run_record.get("run_name") or run_record.get("run_id") or "—"),
@@ -194,8 +193,8 @@ def _header(context: AuditContext, counts: dict[str, int]) -> str:
         rows.append(_meta_row(t("m_started"), run_record["start_time"]))
     if run_record.get("end_time"):
         rows.append(_meta_row(t("m_completed"), run_record["end_time"]))
-    if isinstance(cost, int | float):
-        rows.append(_meta_row(t("llm_cost"), f"${cost:.2f}"))
+    if cost := cost_field(run_record):
+        rows.append(_meta_row(*cost))
     rows += [_meta_row(label, value) for label, value in branding_fields(context)]
 
     pills = []

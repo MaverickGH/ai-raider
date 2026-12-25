@@ -54,6 +54,9 @@ VALID_OUTCOMES: tuple[str, ...] = (
     "needs_follow_up",
 )
 
+# The wording the skills prescribe for a check whose tool the sandbox lacks.
+_TOOL_UNAVAILABLE = "not tested: tool unavailable"
+
 _OUTCOMES_REQUIRING_EVIDENCE = frozenset({"ruled_out", "not_applicable", "needs_follow_up"})
 
 
@@ -162,6 +165,11 @@ def _validate(
         errors.append(
             f"evidence is required for outcome '{normalized}' - name the specific control, "
             "the reason it does not apply, or what is still missing"
+        )
+    elif normalized != "needs_follow_up" and _TOOL_UNAVAILABLE in evidence.lower():
+        errors.append(
+            f"'{_TOOL_UNAVAILABLE}' means the check did not run, so it cannot close as "
+            f"'{normalized}' - use needs_follow_up, or give the evidence of the test that did run"
         )
     return normalized, errors
 
@@ -478,7 +486,9 @@ async def record_coverage(
       confirm it and could not name a control that rules it out. This is
       a legitimate outcome. Use it rather than quietly dropping a
       candidate, and name the gap in ``evidence`` (missing credentials,
-      service you could not start, unconfirmed reachability).
+      service you could not start, unconfirmed reachability). A check
+      whose tool is missing belongs here too, with the evidence
+      ``not tested: tool unavailable (<tool>)``.
 
     Never use ``no_issue_found`` or ``ruled_out`` to close something you
     were simply unsure about — that is ``needs_follow_up``. Missing

@@ -208,7 +208,7 @@ curl http://169.254.169.254/latest/user-data
 
 ## Tooling
 
-Prefer credential-light, install-once CLIs. The sandbox has `awscli`/`python`/`pipx`/`go` and build-time egress.
+Prefer credential-light, install-once CLIs. The default sandbox image has `python`/`pipx`/`go` but not `aws`; the `-tools` image has `aws` and `prowler`. Check first: `for t in aws prowler; do command -v "$t" >/dev/null || echo "missing: $t"; done`. If a tool is missing and neither an installation nor another tool covers the check, record that check with `record_coverage` as `needs_follow_up` and the evidence `not tested: tool unavailable (<tool>)`. A check that did not run is not a clean result.
 
 - **awscli** — the primary enumeration tool (used throughout this skill). Always start with `aws sts get-caller-identity`.
 - **enumerate-iam** (andresriancho) — tiny script that brute-forces which API calls a set of keys can make when you can't read your own policy:

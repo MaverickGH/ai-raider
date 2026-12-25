@@ -248,4 +248,6 @@ Record **source zone/vantage, destination address, transport/port, expected poli
 - **snmpget / rpcinfo / showmount / rsync:** network devices and Unix file/service exposure.
 - **Impacket / BloodHound CE / Certipy:** follow confirmed identity leads with `active_directory`.
 
-Check tools in the actual sandbox and install only what the selected branch needs. Kali packages include `smbclient`, `ldap-utils`, `netexec`, `snmp`, `nfs-common`, `rpcbind`, `rsync`, and `tcpdump`. Use `exec_command` for scans, retain running session IDs, and collect completion through `write_stdin`.
+The default sandbox image has only the first group and `dig`/`ip`/`ncat`; the `-tools` image has all of them (versions in `/opt/tools/versions.txt`). Check first: `for t in smbclient ldapsearch nxc snmpget showmount rpcinfo rsync tcpdump; do command -v "$t" >/dev/null || echo "missing: $t"; done`. Install only what the selected branch needs. If a tool is missing and neither an installation nor another tool covers the check, record that check with `record_coverage` as `needs_follow_up` and the evidence `not tested: tool unavailable (<tool>)`. A check that did not run is not a clean result.
+
+Kali packages include `smbclient`, `ldap-utils`, `netexec`, `snmp`, `nfs-common`, `rpcbind`, `rsync`, and `tcpdump`. Use `exec_command` for scans, retain running session IDs, and collect completion through `write_stdin`.

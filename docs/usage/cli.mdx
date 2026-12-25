@@ -127,9 +127,10 @@ ai-raider (--target <target> | --target-list <path>) [options]
   response.
 
   In non-interactive mode (`-n`), once the running cost reaches the threshold,
-  the scan stops cleanly with a `stopped` status (not a failure) and the sandbox
-  is torn down. Sub-agents are stopped early, at 90% of the budget, reserving
-  the final slice for the root agent to wind down and produce the final report.
+  the scan stops with the status `stopped` and the sandbox is torn down. The scan
+  is then incomplete, so the exit code is `1`, or `2` with findings that count.
+  Sub-agents are stopped early, at 90% of the budget, reserving the final slice for
+  the root agent to wind down and produce the final report.
 
   In interactive mode, reaching the budget pauses the scan instead of ending
   it: every agent parks, and sending any message resumes the scan with the cap
@@ -235,13 +236,14 @@ instruction names only the first ones. The scan prints a warning then.
 
 ## Models without a known price
 
-`--max-budget` only works when the cost of a call is known. AiRaider looks for it in this order: the cost the provider reports, your own `--model-price`, LiteLLM's price list. With a budget set, every model the run can call is checked first: the main model, the ones in `AIRAIDER_EFFORT_LLMS`, and `AIRAIDER_DEDUPE_MODEL`.
+`--max-budget` only works when the cost of a call is known. AiRaider looks for it in this order: the cost the provider reports, your own `--model-price`, LiteLLM's price list, and last a small price list of its own. With a budget set, every model the run can call is checked first: the main model, the ones in `AIRAIDER_EFFORT_LLMS`, and `AIRAIDER_DEDUPE_MODEL`.
 
 - If the cost of a model cannot be found, the scan does not start (exit code `1`). Give the price with `--model-price`, or accept an uncapped cost with `--allow-unpriced`.
+- AiRaider's own list covers the models named in this documentation, for LiteLLM versions that have no price for them. These prices have a date and age, so a note names it at the start, and the console, the reports and the web viewer mark the cost as an estimate. `--model-price` replaces them.
 - Models on a local endpoint (Ollama, LM Studio, or a loopback address) count as free, and a note says so. If a loopback address is a proxy to a paid provider, give the price. An endpoint elsewhere on your network counts as free only for Ollama and LM Studio.
 - If three calls come back without a cost during the run, the spend is unknown. The scan then stops, or pauses under `--budget-policy pause` and in the TUI. A stopped run exits `1` and has `"stop": {"reason": "budget_unknown"}` in `run.json`.
 
-`run.json` counts both kinds of calls in `llm_usage.priced_requests` and `llm_usage.unpriced_requests`. Any unpriced call means the real spend is higher than `llm_usage.cost`.
+`run.json` counts both kinds of calls in `llm_usage.priced_requests` and `llm_usage.unpriced_requests`. Any unpriced call means the real spend is higher than `llm_usage.cost`. `llm_usage.cost_is_estimate` is `true` when some calls were priced from AiRaider's own list; `llm_usage.reference_priced_requests` and `llm_usage.reference_priced_cost` tell how many calls and how much of the cost.
 
 ## Paused scans
 

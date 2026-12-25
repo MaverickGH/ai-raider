@@ -50,6 +50,8 @@ from docker.types import Mount as DockerSDKMount  # type: ignore[import-untyped,
 from docker.utils import parse_repository_tag  # type: ignore[import-untyped, unused-ignore]
 from requests.exceptions import RequestException
 
+from airaider.runtime.images import ImageNotBuiltError, is_built_locally
+
 
 if TYPE_CHECKING:
     from airaider.runtime.egress import EgressStack
@@ -207,7 +209,7 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
     # Set by the docker backend when an engagement policy confines the sandbox.
     airaider_egress: EgressStack | None = None
 
-    async def _create_container(  # noqa: PLR0912
+    async def _create_container(  # noqa: PLR0912 - follows the SDK body
         self,
         image: str,
         *,
@@ -218,6 +220,8 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
         # ----- BEGIN VERBATIM COPY of DockerSandboxClient._create_container -----
         # SDK ref: src/agents/sandbox/sandboxes/docker.py:1434-1477 (v0.14.6).
         if not self.image_exists(image):
+            if is_built_locally(image):
+                raise ImageNotBuiltError(image)
             repo, tag = parse_repository_tag(image)
             self.docker_client.images.pull(repo, tag=tag or None, all_tags=False)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import litellm
@@ -12,6 +13,8 @@ from agents.models import _openai_shared
 from agents.models.chatcmpl_converter import Converter
 from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from agents.models.openai_responses import OpenAIResponsesModel
+from litellm.types.utils import LlmProviders
+from litellm.utils import ProviderConfigManager
 
 from airaider.config.models import (
     RECOMMENDED_MODEL_NAMES,
@@ -259,3 +262,35 @@ def test_api_type_overrides_the_api_base_route(
     while isinstance(model, _NonStreamingModel | _TurnGuardModel):
         model = model._inner
     assert isinstance(model, expected)
+
+
+def test_ollama_stream_keeps_parallel_tool_calls_separate() -> None:
+    """LiteLLM < 1.111.0 gave every streamed Ollama tool call ``index=0``, so
+    parallel calls merged into one call with concatenated, invalid JSON."""
+    config = ProviderConfigManager.get_provider_chat_config(
+        model="llama3", provider=LlmProviders.OLLAMA_CHAT
+    )
+    assert config is not None
+    handler = config.get_model_response_iterator(streaming_response=iter([]), sync_stream=True)
+
+    calls: dict[int, dict[str, str]] = {}
+    for name, args in [("list_files", {"path": "/"}), ("exec_command", {"cmd": "id"})]:
+        chunk = {
+            "model": "llama3",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": name, "arguments": args}}],
+            },
+            "done": False,
+        }
+        for tc in handler.chunk_parser(chunk).choices[0].delta.tool_calls or []:
+            call = calls.setdefault(tc.index, {"name": "", "arguments": ""})
+            call["name"] = tc.function.name or call["name"]
+            call["arguments"] += tc.function.arguments or ""
+
+    assert sorted(calls) == [0, 1]
+    assert calls[0]["name"] == "list_files"
+    assert json.loads(calls[0]["arguments"]) == {"path": "/"}
+    assert calls[1]["name"] == "exec_command"
+    assert json.loads(calls[1]["arguments"]) == {"cmd": "id"}

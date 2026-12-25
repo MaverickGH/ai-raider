@@ -196,7 +196,7 @@ These settings belong to the check described in [Action approvals](/usage/action
 ## Docker Configuration
 
 <ParamField path="AIRAIDER_IMAGE" default="ai-raider-sandbox:0.1.0" type="string">
-  Docker image to use for the sandbox container. Build the default image with `./containers/build-sandbox.sh`.
+  Docker image to use for the sandbox container. No image is published: build the default one with `./containers/build-sandbox.sh`. If it is missing, the scan stops and names that command. If it was built from older files than your checkout has, the scan prints a warning with the command that rebuilds it, and goes on. An image from a registry is pulled. A variant with [internal network and cloud tools](/tools/sandbox) is built with `--tools`.
 </ParamField>
 
 <ParamField path="DOCKER_HOST" type="string">

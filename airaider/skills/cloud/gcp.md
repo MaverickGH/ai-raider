@@ -189,6 +189,10 @@ curl -H "Metadata-Flavor: Google" \
 4. Combine with `kubernetes` skill when target runs on GKE
 5. Firebase-hosted apps often use GCP project underneath — pivot from web to GCP project ID in configs
 
+## Tooling
+
+The default sandbox image has none of these; the `-tools` image has `gcloud`, `gsutil` and `kubectl`. Check first: `for t in gcloud gsutil kubectl; do command -v "$t" >/dev/null || echo "missing: $t"; done`. If a tool is missing and neither an installation nor another tool covers the check, record that check with `record_coverage` as `needs_follow_up` and the evidence `not tested: tool unavailable (<tool>)`. A check that did not run is not a clean result.
+
 ## Summary
 
 GCP security requires least-privilege IAM, no public data paths, tight metadata/scopes on compute, and protected service account keys. Enumerate from any credential or shell — even read-only GCS access often reveals escalation artifacts.

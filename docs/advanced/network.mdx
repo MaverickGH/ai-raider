@@ -12,7 +12,7 @@ nothing from the internet. The connections below are the ones that remain.
 |------------|--------------|-----------------|
 | Your LLM provider | Prompts with everything the agents read: code, requests, responses, findings. OpenRouter also gets the app name `AiRaider` | Use a [local model](/llm-providers/local) |
 | The targets you name | The test traffic. An HTTP target is first asked whether it is a Git repository, and a repository target is cloned | Name only targets you are allowed to test |
-| Docker registry | An image pull, if the sandbox image is not on the machine. `containers/build-sandbox.sh` builds it from `ghcr.io/usestrix/strix-sandbox` | Build or load the image once, or set `AIRAIDER_IMAGE` to a copy in your registry |
+| Docker registry | `containers/build-sandbox.sh` pulls `ghcr.io/usestrix/strix-sandbox` once to build the sandbox image and gets one security update from the Kali archive. `--tools` also downloads its tools from their publishers. A scan pulls nothing, unless `AIRAIDER_IMAGE` names an image from a registry | Build or load the image once, or set `AIRAIDER_IMAGE` to a copy in your registry |
 
 ## On by default
 
@@ -49,7 +49,8 @@ The agents choose and run scanners in the sandbox, and some of them use the inte
   address of a target that calls back.
 - Agents can install packages and open public pages.
 
-Usage reporting of Semgrep and Trivy is turned off in the sandbox. To block the rest, limit the
+Usage reporting of Semgrep and Trivy is turned off in the sandbox, and that of the Azure and Google
+Cloud CLIs in the `--tools` image. To block the rest, limit the
 outbound traffic of the Docker network to your targets and your LLM provider.
 
 ## Fully offline

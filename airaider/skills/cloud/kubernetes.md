@@ -218,6 +218,10 @@ kubectl get pods -o json | jq '.items[].spec.containers[].image' | grep ':latest
 8. DNS from inside a pod reveals service names: `dig +short SRV *.*.svc.cluster.local`
 9. When testing RBAC, try `--as=` impersonation to check what other service accounts can do
 
+## Tooling
+
+The default sandbox image has only `trivy` of these; the `-tools` image adds `kubectl`. `helm`, `kube-bench` and `kubesec` are in neither. Check first: `for t in kubectl helm kube-bench kubesec trivy; do command -v "$t" >/dev/null || echo "missing: $t"; done`. If a tool is missing and neither an installation nor another tool covers the check, record that check with `record_coverage` as `needs_follow_up` and the evidence `not tested: tool unavailable (<tool>)`. A check that did not run is not a clean result.
+
 ## Summary
 
 Kubernetes security failures typically chain: a single misconfigured role binding or missing network policy enables lateral movement, which leads to secret extraction, which leads to cloud credential access. Test the chain, not just individual findings. Start from the auth context you have, enumerate what it can reach, and escalate methodically.

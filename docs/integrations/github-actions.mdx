@@ -7,7 +7,7 @@ Integrate AiRaider into your GitHub workflow to catch vulnerabilities before the
 
 ## Using the Action
 
-The composite action installs AiRaider, runs the scan, and exposes the artifacts:
+The composite action installs AiRaider, builds the sandbox image, runs the scan, and exposes the artifacts:
 
 ```yaml
 - uses: actions/checkout@v4
@@ -28,6 +28,8 @@ The composite action installs AiRaider, runs the scan, and exposes the artifacts
   with:
     sarif_file: ${{ steps.airaider.outputs.sarif }}
 ```
+
+The sandbox image takes a few minutes and several GB of the runner's disk in every job, because no image is published. To skip the build, push the image to your own registry and set `AIRAIDER_IMAGE` in the job's `env`.
 
 | Output | Value |
 |--------|-------|
@@ -59,7 +61,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install AiRaider
-        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e .
+        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh
 
       - name: Run Security Scan
         env:

@@ -24,9 +24,11 @@ else
 fi
 
 # 2. Docker (agent sandbox)
+DOCKER_READY=false
 if command -v docker >/dev/null 2>&1; then
   if docker info >/dev/null 2>&1; then
     ok "Docker is running"
+    DOCKER_READY=true
   else
     warn "Docker is installed but the daemon is not running - start Docker before scanning."
   fi
@@ -47,7 +49,21 @@ else
 fi
 ok "Tool installed into .venv"
 
-# 4. .env from the template
+# 4. Images. None is published, so they are built here (several GB the first time).
+if [ -n "${AIRAIDER_IMAGE:-}" ]; then
+  ok "AIRAIDER_IMAGE is set - not building the default sandbox image"
+elif [ "$DOCKER_READY" = true ]; then
+  say "Building the sandbox image..."
+  if ./containers/build-images.sh --if-missing; then
+    ok "Images are ready"
+  else
+    warn "The image build failed. Fix the cause, then run: ./containers/build-images.sh"
+  fi
+else
+  warn "Images not built. With Docker running, run: ./containers/build-images.sh"
+fi
+
+# 5. .env from the template
 if [ -f .env ]; then
   ok ".env already exists - leaving it as is"
 else

@@ -15,10 +15,10 @@ AiRaider runs autonomous AI pentesting agents that dynamically exploit a target 
 
 ## Prerequisites
 
-1. **Docker running** — check with `docker info`. The first scan pulls the sandbox image automatically.
+1. **Docker running** — check with `docker info`. The sandbox image is built once, by `./containers/build-sandbox.sh` in the checkout; without it the scan stops and names that command.
 2. **AiRaider installed** — check with `ai-raider --version`. Install if missing:
    ```bash
-   git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+   git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e . && ./containers/build-sandbox.sh
    ```
 3. **LLM configured** — two environment variables:
    ```bash
@@ -67,7 +67,7 @@ Key flags:
 | `-m, --scan-mode` | `quick` (minutes) / `standard` (~30 min) / `deep` (hours, default). |
 | `--instruction` / `--instruction-file` | Credentials, focus areas, scope rules. |
 | `--workspace-file PATH[:DEST]` | Copy a file from this machine into `/workspace` before the scan, for a wordlist, a spec, or notes. Repeatable. |
-| `--max-budget USD` | Hard LLM spend cap; scan wraps up cleanly at the limit. |
+| `--max-budget USD` | Hard LLM spend cap. The agents are warned before it; a scan that reaches it stops unfinished and exits `1` (`2` with findings). |
 | `--max-turns N` | Per-agent turn cap (default 500). |
 | `--fail-on SEVERITY` | Headless only: exit `2` only for findings at or above `critical`/`high`/`medium`/`low`/`info`. Default: any finding. |
 | `--resume RUN_NAME` | Resume a prior run from `ai-raider_runs/`, with its agent history and targets. Cannot be combined with `-t`. |

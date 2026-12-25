@@ -10,6 +10,7 @@ on:
     paths:
       - "action.yml"
       - "pyproject.toml"
+      - "containers/**"
       - ".github/workflows/action-selftest.yml"
   push:
     branches: [main]
@@ -44,6 +45,16 @@ jobs:
           uv pip install -e .
           echo "${VIRTUAL_ENV}/bin" >> "$GITHUB_PATH"
 
+      - name: Build the sandbox image the way the action does
+        run: |
+          ./containers/build-images.sh --if-missing sandbox
+          python - <<'PY'
+          import docker
+          from airaider.config.settings import RuntimeSettings
+
+          print(docker.from_env().images.get(RuntimeSettings().image).tags)
+          PY
+
       - name: CLI is usable
         run: |
           ai-raider --version
@@ -53,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           grep -qE "using:\s*\"?composite" action.yml
-          for i in target scan-mode model max-budget fail-on-findings report-lang; do
+          for i in target scan-mode model max-budget model-price allow-unpriced fail-on-findings report-lang; do
             grep -qE "^  ${i}:" action.yml || { echo "missing input: ${i}"; exit 1; }
           done
           for o in sarif run-dir; do

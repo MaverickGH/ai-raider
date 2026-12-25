@@ -251,6 +251,8 @@ def test_git_runs_only_through_the_helper() -> None:
         # Compares two directories outside of any repository, without configuration.
         ("interface/checkout_copy.py", "_diff"),
         ("utils/git_command.py", "run_git"),
+        # Not git: a script of this installation that asks Docker for the labels of an image.
+        ("runtime/images.py", "rebuild_command_if_stale"),
         # Not git: the package manager that installed AI-Raider.
         ("interface/update_check.py", "run_package_upgrade"),
         # Not git: the keychain, and the operator's own command for one-time codes.

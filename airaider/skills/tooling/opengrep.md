@@ -10,8 +10,8 @@ Official docs:
 - https://github.com/opengrep/opengrep-rules
 
 Availability:
-- The default sandbox image ships `semgrep`, not `opengrep`. Check first: `command -v opengrep && ls /opt/opengrep-rules`
-- If the binary is missing, load the `semgrep` skill and run that instead. Do not spend scan time installing Opengrep, and do not report a skipped pass as a clean one.
+- The default sandbox image ships `semgrep`, not `opengrep`; the `-tools` image has both. Check first: `command -v opengrep && ls /opt/opengrep-rules`
+- If the binary is missing, load the `semgrep` skill and run that instead. Do not spend scan time installing Opengrep, and do not report a skipped pass as a clean one: if neither runs, record it with `record_coverage` as `needs_follow_up` and the evidence `not tested: tool unavailable (opengrep)`.
 - If the binary is there but `/opt/opengrep-rules` is not, pass a local rule file or directory with `--config`.
 
 Canonical syntax:

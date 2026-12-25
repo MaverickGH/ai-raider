@@ -414,6 +414,8 @@ def _build_llm_usage_stats(
         stats_text.append("Cost ", style="dim")
         stats_text.append(f"${cost:.4f}", style="#fbbf24")
 
+    if usage.get("cost_is_estimate"):
+        stats_text.append(" (estimate)", style="dim")
     if unpriced := _int_stat(usage, "unpriced_requests"):
         stats_text.append(f" (+ {unpriced} calls of unknown cost)", style="#fbbf24")
 

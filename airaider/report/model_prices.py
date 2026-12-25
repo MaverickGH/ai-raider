@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from airaider.config import codex, load_settings
 from airaider.report.pricing import resolve_litellm_model
+from airaider.report.reference_prices import REFERENCE_PRICES
 
 
 if TYPE_CHECKING:
@@ -29,7 +30,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-PriceSource = Literal["operator", "subscription", "local", "free", "price_map", "reported"]
+PriceSource = Literal[
+    "operator", "subscription", "local", "free", "price_map", "reported", "reference"
+]
 
 _ADAPTER_PREFIXES = ("litellm/", "any-llm/", "openai/")
 _LOCAL_RUNTIME_PREFIXES = ("ollama/", "lm_studio/", "llamafile/")
@@ -46,17 +49,30 @@ class ModelPrice:
     source: PriceSource
     input_per_token: float | None = None
     output_per_token: float | None = None
+    # ``None`` charges these tokens like any other input.
+    cache_read_per_token: float | None = None
+    cache_write_per_token: float | None = None
 
     @property
     def is_free(self) -> bool:
         return self.source in ("subscription", "local", "free")
 
-    def cost(self, input_tokens: int, output_tokens: int) -> float | None:
+    def cost(
+        self, input_tokens: int, output_tokens: int, *, cache_read: int = 0, cache_write: int = 0
+    ) -> float | None:
+        """Cost of one or more calls; the cached tokens are part of ``input_tokens``."""
         if self.is_free:
             return 0.0
         if self.input_per_token is None or self.output_per_token is None:
             return None
-        return input_tokens * self.input_per_token + output_tokens * self.output_per_token
+        cost = input_tokens * self.input_per_token + output_tokens * self.output_per_token
+        for tokens, rate in (
+            (cache_read, self.cache_read_per_token),
+            (cache_write, self.cache_write_per_token),
+        ):
+            if rate is not None:
+                cost += min(tokens, input_tokens) * (rate - self.input_per_token)
+        return max(0.0, cost)
 
 
 def normalized_model(model: str) -> str:
@@ -233,6 +249,28 @@ def _map_price(name: str) -> ModelPrice | None:
     return None
 
 
+def reference_price(model: str) -> ModelPrice | None:
+    """The price in our own table, for a model that nothing else prices."""
+    entry = REFERENCE_PRICES.get(normalized_model(model))
+    if entry is None:
+        return None
+    return ModelPrice(
+        "reference",
+        entry.input / 1_000_000,
+        entry.output / 1_000_000,
+        None if entry.cache_read is None else entry.cache_read / 1_000_000,
+        None if entry.cache_write is None else entry.cache_write / 1_000_000,
+    )
+
+
+def _has_list_price(name: str) -> bool:
+    if _map_price(name) is not None:
+        return True
+    # A name with the route in it cannot be a model the operator runs. The other names
+    # in our table can: people serve open models under the publisher's name.
+    return name.startswith("openrouter/") and reference_price(name) is not None
+
+
 def fixed_price(  # noqa: PLR0911 - one guard per source
     model: str | None, settings: Settings | None = None
 ) -> ModelPrice | None:
@@ -255,7 +293,7 @@ def fixed_price(  # noqa: PLR0911 - one guard per source
     bases = _endpoints(name, settings)
     if all(_is_local_runtime(name, base) for base in bases):
         return ModelPrice("local")
-    if all(_is_local(name, base) for base in bases) and _map_price(name) is None:
+    if all(_is_local(name, base) for base in bases) and not _has_list_price(name):
         return ModelPrice("local")
     return None
 
@@ -265,7 +303,7 @@ def model_price(model: str, settings: Settings | None = None) -> ModelPrice | No
     price = fixed_price(model, settings) or _map_price(normalized_model(model))
     if price is None and run_prices.was_reported(model):
         return ModelPrice("reported")
-    return price
+    return price or reference_price(model)
 
 
 _filled: tuple[int, int] | None = None

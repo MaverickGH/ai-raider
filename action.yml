@@ -86,6 +86,17 @@ runs:
         uv pip install -e "$ACTION_PATH"
         echo "${VIRTUAL_ENV}/bin" >> "$GITHUB_PATH"
 
+    - name: Build the sandbox image
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      # No image is published, so a clean runner has none. Set AIRAIDER_IMAGE in the job
+      # to pull your own instead. Another image the action needs is one more name here.
+      run: |
+        if [ -z "${AIRAIDER_IMAGE:-}" ]; then
+          "$ACTION_PATH/containers/build-images.sh" --if-missing sandbox
+        fi
+
     - name: Run scan
       id: scan
       shell: bash

@@ -25,14 +25,15 @@ git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
 ./setup.sh
 ```
 
-`setup.sh` checks Docker and Python, installs the tool into `.venv`, and creates `.env`
-from the template. All that is left is to fill in your model and key.
+`setup.sh` checks Docker and Python, installs the tool into `.venv`, builds the sandbox
+image (several GB the first time), and creates `.env` from the template. All that is left is to fill in your model and key.
 
 <details>
 <summary>Manual, without setup.sh</summary>
 
 ```bash
 uv venv && uv pip install -e .      # or: python3 -m venv .venv && ./.venv/bin/pip install -e .
+./containers/build-images.sh        # the sandbox image; none is published
 cp env.example .env
 ```
 </details>

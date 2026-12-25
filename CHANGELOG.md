@@ -61,6 +61,21 @@ All notable changes to this project are documented here. The format follows
   starts, and stops or pauses when calls keep coming back without a cost. `--model-price`,
   `AIRAIDER_MODEL_PRICES` or `--allow-unpriced` (action: `model-price`, `allow-unpriced`) let it
   run; local endpoints count as free. `run.json` counts priced and unpriced requests.
+- A small price list of our own for the models named in the documentation, used only when the
+  provider, `--model-price` and LiteLLM give no price. Newer LiteLLM versions have none for
+  `openrouter/z-ai/glm-5.3`. Such a cost is marked as an estimate in `run.json`, the console, the
+  reports and the web viewer. The Markdown and PDF reports now state the LLM cost.
+- One sandbox image everywhere: `setup.sh`, `scripts/install.sh` and the GitHub Action build
+  `ai-raider-sandbox:0.1.0` locally, which the program uses by default. The action could not run
+  on a clean runner before. A missing image stops the scan with the build command instead of
+  asking Docker Hub for it. `containers/build-images.sh` builds every image of the project.
+- Images carry a hash of their build files. The CLI and `build-images.sh --if-missing` warn, with
+  the exact rebuild command, when the local image is older than the checkout. Images built before
+  this change have no hash and count as old. `scripts/install.sh` sets the same hash.
+- Optional sandbox image with tools for internal networks, Active Directory and cloud accounts,
+  and Opengrep: `./containers/build-sandbox.sh --tools`. Versions are pinned and checksums
+  verified. Skills check that a tool exists, and a check whose tool is missing is recorded as
+  "not tested: tool unavailable"; the coverage ledger refuses to close it as clean.
 - `--budget-policy pause` parks every agent at `--max-budget` instead of ending the scan, and
   a scan whose LLM account runs out of quota or credits pauses instead of failing. Headless
   runs end with status `paused`, exit code `1` and a resume command.
@@ -92,6 +107,11 @@ All notable changes to this project are documented here. The format follows
 - **Triage:** only a certain match inherits a decision, and only up to the severity it was made for.
   Part of a snippet, a bare line number, or a broad CWE on the same endpoint is now a possible match
   and stays active. Some existing entries need to be confirmed again.
+- LiteLLM 1.111 or 1.112 is required; 1.111 keeps parallel tool calls of Ollama models apart.
+  (upstream #1931)
+- The sandbox image gets the brotli fix for CVE-2026-111497. The Kali build (`--full`) installs
+  fixed versions with checksums instead of the latest ones, and compiles katana and gitleaks
+  from source. (upstream 48d93cd, 9798ecc, 5943988, 394a652)
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
   `~/.ai-raider`, env `AIRAIDER_*`.
 - Documentation is English-first with Russian kept as `*.ru.md` and a language switcher.

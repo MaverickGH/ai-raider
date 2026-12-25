@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from airaider.config import load_settings
 from airaider.report.model_prices import ModelPrice, model_price, normalized_model
+from airaider.report.reference_prices import REFERENCE_PRICES
 
 
 if TYPE_CHECKING:
@@ -53,13 +54,18 @@ def models_in_use(settings: Settings) -> dict[str, str]:
 async def wait_for_reported_costs(models: Iterable[str]) -> None:
     """Give the provider's own cost of a preflight call time to arrive.
 
-    Only a model that nothing else prices is worth waiting for.
+    Only a model that has no better price is worth waiting for.
     """
-    pending = [name for name in models if model_price(name) is None]
+
+    def unsettled(name: str) -> bool:
+        price = model_price(name)
+        return price is None or price.source == "reference"
+
+    pending = [name for name in models if unsettled(name)]
     deadline = asyncio.get_running_loop().time() + _REPORTED_COST_WAIT_S
     while pending and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.05)
-        pending = [name for name in pending if model_price(name) is None]
+        pending = [name for name in pending if unsettled(name)]
 
 
 def check_budget_prices(args: argparse.Namespace) -> list[str]:
@@ -91,6 +97,13 @@ def check_budget_prices(args: argparse.Namespace) -> list[str]:
         f"{name} ({models[name]}) {_FREE_NOTES[price.source]}"
         for name, price in prices.items()
         if price is not None and price.is_free
+    ]
+    notes += [
+        f"{name} ({models[name]}) has no price in LiteLLM. Its cost is an estimate from "
+        f"AiRaider's own list of {REFERENCE_PRICES[normalized_model(name)].as_of}, unless the "
+        "provider reports it. Give the current price with --model-price."
+        for name, price in prices.items()
+        if price is not None and price.source == "reference"
     ]
     notes += [
         f"WARNING: the cost of {name} ({models[name]}) is unknown. Its calls do not count "

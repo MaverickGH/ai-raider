@@ -1,0 +1,169 @@
+# Optional variant of the sandbox image: client tools for internal networks and cloud
+# accounts, and Opengrep. The default image stays small; build this one with
+#
+#   ./containers/build-sandbox.sh --tools
+#
+# A group can be left out:  ./containers/build-sandbox.sh --tools --build-arg WITH_GCLOUD=0
+#
+# Python tools come from lock files with hashes (containers/tools/*.txt), each in its own
+# environment because their dependencies conflict. Direct downloads are checked against the
+# SHA-256 below. Kali packages are signed by the archive; a rolling archive keeps no old
+# versions, so theirs are recorded in /opt/tools/versions.txt instead of pinned.
+ARG BASE_IMAGE=ai-raider-sandbox:0.1.0
+FROM ${BASE_IMAGE}
+
+USER root
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+# Python for the tool environments, see tools/install-env.sh.
+ARG TOOLS_PYTHON=3.13.14
+COPY tools/install-env.sh /opt/tools/
+
+# --- internal networks and Active Directory --------------------------------------------
+ARG WITH_AD=1
+RUN [ "$WITH_AD" = 1 ] || exit 0; \
+    apt-get update -q; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
+        ldap-utils smbclient samba-common-bin krb5-user \
+        snmp nfs-common rsync tcpdump faketime lsof; \
+    rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
+
+# One dependency (aardwolf) has no arm64 wheel and is compiled with Rust.
+RUN --mount=type=bind,source=tools,target=/req \
+    [ "$WITH_AD" = 1 ] || exit 0; \
+    apt-get update -q; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends cargo; \
+    export POETRY_DYNAMIC_VERSIONING_BYPASS=1.6.0 CARGO_HOME=/tmp/cargo; \
+    /opt/tools/install-env.sh netexec /req/netexec.txt netexec nxc; \
+    apt-get purge -yq --auto-remove cargo; \
+    rm -rf /tmp/cargo /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
+
+ARG ENUM4LINUX_NG_REF=f34e7bb3bc2bcd10267a7257fb3658154434ccf4
+ARG ENUM4LINUX_NG_SHA256=a948a9d105594931b083ce864c4019ffe137f3b30cba6ddf0bec331da748147d
+RUN --mount=type=bind,source=tools,target=/req \
+    [ "$WITH_AD" = 1 ] || exit 0; \
+    /opt/tools/install-env.sh certipy /req/certipy.txt certipy; \
+    ln -s certipy /usr/local/bin/certipy-ad; \
+    /opt/tools/install-env.sh bloodhound /req/bloodhound.txt bloodhound-ce-python; \
+    /opt/tools/install-env.sh impacket /req/impacket.txt ldapdomaindump; \
+    # Both names in use: secretsdump.py as upstream ships it, impacket-secretsdump as Kali does.
+    /opt/tools/impacket/bin/python -c 'import importlib.metadata as m; print("\n".join(f.name for f in m.files("impacket") if f.parent.name == "bin"))' \
+        | while read -r script; do \
+            ln -s "/opt/tools/impacket/bin/$script" "/usr/local/bin/$script"; \
+            ln -s "/opt/tools/impacket/bin/$script" "/usr/local/bin/impacket-${script%.py}"; \
+        done; \
+    curl -fsSL "https://raw.githubusercontent.com/cddmp/enum4linux-ng/${ENUM4LINUX_NG_REF}/enum4linux-ng.py" -o /tmp/enum4linux-ng; \
+    echo "${ENUM4LINUX_NG_SHA256}  /tmp/enum4linux-ng" | sha256sum -c -; \
+    sed -i '1s|.*|#!/opt/tools/impacket/bin/python|' /tmp/enum4linux-ng; \
+    install -m 0755 /tmp/enum4linux-ng /usr/local/bin/enum4linux-ng; \
+    rm /tmp/enum4linux-ng
+
+# --- cloud accounts and Kubernetes ------------------------------------------------------
+ARG WITH_CLOUD=1
+# Checked by the maintainer against the AWS CLI team's signature, key
+# FB5DB77FD5C118B80511ADA8A6310ACC4672475C.
+ARG AWSCLI_VERSION=2.44.8
+ARG AWSCLI_SHA256_X86=26bcf80dd4a42ea441b4d0e6a993bc517814e4aa2af56d9b943996148cbeae32
+ARG AWSCLI_SHA256_AARCH64=6310548fa94e90bfa2a789495d841076a5997ae484ede67dca89c7e649a8e348
+ARG KUBECTL_VERSION=1.38.0
+ARG KUBECTL_SHA256_X86=1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd
+ARG KUBECTL_SHA256_AARCH64=221b7e17e75568a6b65f8c73e8c2db5392784c0083328b83e9c80e603817eee0
+RUN [ "$WITH_CLOUD" = 1 ] || exit 0; \
+    case "$(uname -m)" in \
+        x86_64) aws_sum="$AWSCLI_SHA256_X86"; kube_arch=amd64; kube_sum="$KUBECTL_SHA256_X86" ;; \
+        aarch64) aws_sum="$AWSCLI_SHA256_AARCH64"; kube_arch=arm64; kube_sum="$KUBECTL_SHA256_AARCH64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    mkdir /tmp/aws; cd /tmp/aws; \
+    curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m)-${AWSCLI_VERSION}.zip" -o aws.zip; \
+    echo "$aws_sum  aws.zip" | sha256sum -c -; \
+    unzip -q aws.zip; \
+    ./aws/install --install-dir /opt/tools/aws; \
+    curl -fsSL "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${kube_arch}/kubectl" -o kubectl; \
+    echo "$kube_sum  kubectl" | sha256sum -c -; \
+    install -m 0755 kubectl /usr/local/bin/kubectl; \
+    cd /; rm -rf /tmp/aws
+
+RUN --mount=type=bind,source=tools,target=/req \
+    [ "$WITH_CLOUD" = 1 ] || exit 0; \
+    /opt/tools/install-env.sh azure /req/azure.txt az
+
+# The largest tool, as it brings the SDKs of every provider it can check. Compiled bytecode
+# would add 850 MB and save about four seconds per start.
+ARG WITH_PROWLER=1
+RUN --mount=type=bind,source=tools,target=/req \
+    [ "$WITH_PROWLER" = 1 ] || exit 0; \
+    COMPILE=0 /opt/tools/install-env.sh prowler /req/prowler.txt prowler
+
+# Google publishes no signature for this archive; the sums are of the files as first
+# downloaded over TLS, so they catch a later change but not a bad original.
+ARG WITH_GCLOUD=1
+ARG GCLOUD_VERSION=596.0.2
+ARG GCLOUD_SHA256_X86=afa23b16c3c9fafd20eaab4b538d945584d8d5696adcd4a4183f0cc878ca974b
+ARG GCLOUD_SHA256_AARCH64=30a6304684631dde78e612c28a341bb96428b88a119f988f026e5ed8c4212868
+RUN [ "$WITH_GCLOUD" = 1 ] || exit 0; \
+    case "$(uname -m)" in \
+        x86_64) arch=x86_64; sum="$GCLOUD_SHA256_X86" ;; \
+        aarch64) arch=arm; sum="$GCLOUD_SHA256_AARCH64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-${arch}.tar.gz" -o /tmp/gcloud.tgz; \
+    echo "$sum  /tmp/gcloud.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/gcloud.tgz -C /opt/tools --no-same-owner; \
+    rm /tmp/gcloud.tgz; \
+    for tool in gcloud gsutil bq; do \
+        ln -s "/opt/tools/google-cloud-sdk/bin/$tool" "/usr/local/bin/$tool"; \
+    done; \
+    gcloud config set --installation core/disable_usage_reporting true; \
+    gcloud config set --installation component_manager/disable_update_check true; \
+    gcloud config set --installation core/custom_ca_certs_file /etc/ssl/certs/ca-certificates.crt; \
+    rm -rf /root/.config/gcloud
+
+# --- Opengrep and the community rules ---------------------------------------------------
+# From upstream usestrix/strix (Apache-2.0). Only rule files and the license are kept;
+# tests, tooling and rules marked proprietary are dropped.
+ARG WITH_OPENGREP=1
+ARG OPENGREP_VERSION=1.31.0
+ARG OPENGREP_SHA256_X86=dbbe3c2058dbe600c449a8ba22ea79a1643a6660658400090d0323a8d0d31147
+ARG OPENGREP_SHA256_AARCH64=2b713a29a00237f85408b83002fc111db5b94c7fa8d263f0a93184a960655d9d
+ARG OPENGREP_RULES_REF=f1d2b562b414783763fd02a6ed2736eaed622efa
+ARG OPENGREP_RULES_SHA256=9a5f1cd5c625418cc1c776120123e2d4371df9bb66e099426b17c3488e13619d
+RUN [ "$WITH_OPENGREP" = 1 ] || exit 0; \
+    case "$(uname -m)" in \
+        x86_64) arch=x86; sum="$OPENGREP_SHA256_X86" ;; \
+        aarch64) arch=aarch64; sum="$OPENGREP_SHA256_AARCH64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_${arch}" -o /tmp/opengrep; \
+    echo "$sum  /tmp/opengrep" | sha256sum -c -; \
+    install -m 0755 /tmp/opengrep /usr/local/bin/opengrep; \
+    curl -fsSL "https://codeload.github.com/opengrep/opengrep-rules/tar.gz/${OPENGREP_RULES_REF}" -o /tmp/rules.tgz; \
+    echo "${OPENGREP_RULES_SHA256}  /tmp/rules.tgz" | sha256sum -c -; \
+    mkdir -p /opt/opengrep-rules; \
+    tar -xzf /tmp/rules.tgz --strip-components=1 --no-same-owner -C /opt/opengrep-rules; \
+    rm /tmp/opengrep /tmp/rules.tgz; \
+    cd /opt/opengrep-rules; \
+    rm -rf .github scripts stats; \
+    find . -maxdepth 1 -type f ! -name LICENSE -delete; \
+    find . -mindepth 2 -type f \( ! \( -name '*.yaml' -o -name '*.yml' \) -o -name '*.test.yaml' -o -name '*.test.yml' -o -name '.*' \) -delete; \
+    { grep -rlZ 'license: proprietary' . || true; } | xargs -0 -r rm -f; \
+    find . -type d -empty -delete; \
+    chmod -R a+rX /opt/opengrep-rules
+
+# No usage reports, no pager waiting for a key, and the sandbox proxy's CA for the AWS CLI,
+# which does not read SSL_CERT_FILE.
+ENV AZURE_CORE_COLLECT_TELEMETRY=false \
+    CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true \
+    AWS_PAGER="" \
+    AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+
+COPY tools/check-tools.sh /opt/tools/
+USER pentester
+SHELL ["/bin/sh", "-c"]
+# Runs every tool once as the user the agents have; a tool that does not start fails the build.
+RUN /opt/tools/check-tools.sh > /tmp/versions.txt && \
+    cat /tmp/versions.txt && \
+    sudo install -m 0644 /tmp/versions.txt /opt/tools/versions.txt && \
+    rm -rf /tmp/versions.txt "$HOME/.azure" "$HOME/.config/gcloud" "$HOME/.nxc" \
+        "$HOME/.opengrep" "$HOME/.cache/opengrep"
+
+LABEL org.opencontainers.image.version="0.1.0-tools"
