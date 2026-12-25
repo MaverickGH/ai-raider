@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
 from airaider.report.audit import (
     AuditContext,
     Block,
@@ -119,7 +120,7 @@ def write_markdown_report(
 def read_prose(run_dir: Path) -> str:
     """The agent's prose from an existing report, for runs whose record does not hold it."""
     try:
-        text = (run_dir / REPORT_FILENAME).read_text(encoding="utf-8")
+        text = read_text(run_dir / REPORT_FILENAME)
     except (OSError, UnicodeDecodeError):
         return ""
     if _BODY in text:
@@ -138,11 +139,11 @@ def read_prose(run_dir: Path) -> str:
 
 def write_markdown_report_from_dir(run_dir: Path) -> Path:
     """Render the Markdown report again from the files of a run."""
-    record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    record = json.loads(read_text(run_dir / "run.json"))
     if lang := record.get("report_lang"):
         set_report_lang(lang)
     try:
-        findings = json.loads((run_dir / "vulnerabilities.json").read_text(encoding="utf-8"))
+        findings = json.loads(read_text(run_dir / "vulnerabilities.json"))
     except FileNotFoundError:
         findings = []
     context = load_context(run_dir, record, findings)

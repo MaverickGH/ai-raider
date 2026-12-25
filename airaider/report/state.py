@@ -16,6 +16,7 @@ from uuid import uuid4
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.run_files import make_dir, move, read_text
 from airaider.report.audit import AuditContext, load_context
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
@@ -283,7 +284,7 @@ class ReportState:
         if self._run_dir is None:
             run_dir_name = self.run_name if self.run_name else self.run_id
             self._run_dir = run_dir_for(run_dir_name)
-            self._run_dir.mkdir(parents=True, exist_ok=True)
+            make_dir(self._run_dir)
 
         return self._run_dir
 
@@ -325,7 +326,7 @@ class ReportState:
         json_path = run_dir / "vulnerabilities.json"
         if json_path.exists():
             try:
-                data = json.loads(json_path.read_text(encoding="utf-8"))
+                data = json.loads(read_text(json_path))
             except (OSError, json.JSONDecodeError) as exc:
                 raise RuntimeError(
                     f"vulnerabilities.json at {json_path} is corrupt ({exc}); "
@@ -675,8 +676,7 @@ class ReportState:
         withdrawn_dir = runtime_state_dir(run_dir) / "withdrawn"
         try:
             if md_path.exists():
-                withdrawn_dir.mkdir(parents=True, exist_ok=True)
-                md_path.replace(withdrawn_dir / md_path.name)
+                move(md_path, withdrawn_dir / md_path.name)
         except OSError:
             logger.exception("could not move %s out of the findings", md_path)
 
@@ -1004,7 +1004,7 @@ class ReportState:
 
     def _write_artifacts_now(self) -> None:
         run_dir = self.get_run_dir()
-        run_dir.mkdir(parents=True, exist_ok=True)
+        make_dir(run_dir)
         reports = self._annotated_reports()
         retest = self._retest_document(run_dir)
 

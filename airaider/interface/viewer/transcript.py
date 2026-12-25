@@ -7,6 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import run_record_path
+from airaider.core.run_files import read_text
 from airaider.interface.tui.live_view import TuiLiveView
 
 
@@ -82,14 +83,14 @@ def read_report_markdown(run_dir: Path) -> str:
     """The executive report markdown (empty until a scan writes it)."""
     report_path = run_dir / "penetration_test_report.md"
     try:
-        return report_path.read_text(encoding="utf-8")
+        return read_text(report_path)
     except OSError:
         return ""
 
 
 def _load_json(path: Path, *, default: Any) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(read_text(path))
     except (OSError, json.JSONDecodeError):
         return default
 

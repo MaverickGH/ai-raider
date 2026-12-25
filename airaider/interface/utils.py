@@ -19,6 +19,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from airaider.config import load_settings
+from airaider.core.run_files import in_run_directory, read_bytes
 from airaider.interface.terminal_text import sanitize_terminal_block, sanitize_terminal_text
 from airaider.report.i18n import t
 from airaider.report.severity import count_severities, serious_withdrawals, severity_of
@@ -1877,7 +1878,7 @@ def read_workspace_files(workspace_files: list[dict[str, str]] | None) -> list[d
         entries.append(
             {
                 "workspace_path": workspace_file["workspace_path"],
-                "content": source.read_bytes(),
+                "content": read_bytes(source) if in_run_directory(source) else source.read_bytes(),
             }
         )
     return entries

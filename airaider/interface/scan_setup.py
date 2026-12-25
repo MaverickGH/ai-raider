@@ -19,6 +19,7 @@ from rich.console import Console
 
 from airaider.config import Settings, codex, load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.run_files import pin_runs_dir
 from airaider.interface.budget_check import wait_for_reported_costs
 from airaider.interface.change_trust import (
     pin_target_lists,
@@ -254,6 +255,8 @@ def prepare_run(args: argparse.Namespace) -> None:
     """
     args.run_name = args.resume or generate_run_name(args.targets_info)
 
+    pin_runs_dir()
+
     if args.resume:
         _pin_triage(args)
         _protect_checkout(args)
@@ -294,7 +297,6 @@ def _attach_changed_files(args: argparse.Namespace, names: str) -> None:
     from airaider.report.writer import atomic_write_text
 
     path = runtime_state_dir(run_dir_for(args.run_name)) / "changed-files.txt"
-    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, names)
     present = list(getattr(args, "workspace_files", None) or [])
     if any(item["workspace_path"] == CHANGED_FILES_PATH for item in present):
@@ -375,7 +377,6 @@ def _persist_run_record(args: argparse.Namespace) -> None:
     from airaider.report.writer import write_run_record
 
     run_dir = run_dir_for(args.run_name)
-    run_dir.mkdir(parents=True, exist_ok=True)
     run_record = {
         "run_id": args.run_name,
         "run_name": args.run_name,

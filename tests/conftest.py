@@ -14,7 +14,8 @@ from tests import isolated_home  # isort: split
 
 
 from airaider.config import loader
-from airaider.core import paths
+from airaider.core import paths, run_files
+from airaider.core.run_files import unpin_runs_dir
 from airaider.report.i18n import set_report_lang
 from airaider.report.model_prices import run_prices
 from airaider.report.state import set_global_report_state
@@ -33,6 +34,8 @@ def _fresh_home() -> Iterator[None]:
     yield
     loader._cached = None
     loader._override = None
+    unpin_runs_dir()
+    run_files._roots.clear()
 
 
 @pytest.fixture(autouse=True)

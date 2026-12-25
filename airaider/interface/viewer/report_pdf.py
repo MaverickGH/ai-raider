@@ -47,6 +47,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from airaider.core.run_files import checked
 from airaider.interface.viewer.transcript import (
     read_run_summary,
     read_vulnerabilities,
@@ -989,6 +990,9 @@ def _overview_flowables(
 
 def generate_report_pdf(run_dir: Path) -> bytes:
     """Render a branded, full-detail PDF report for the run at ``run_dir``."""
+    # The viewer reads an unusable file as empty. A report must not say "no findings" then.
+    for name in ("run.json", "vulnerabilities.json"):
+        checked(run_dir / name)
     record = read_run_summary(run_dir)
     vulns = [v for v in read_vulnerabilities(run_dir) if isinstance(v, dict)]
     context = load_context(run_dir, record, vulns)

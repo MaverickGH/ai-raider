@@ -17,6 +17,7 @@ import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
 from airaider.report.audit import (
     AuditContext,
     Block,
@@ -447,13 +448,13 @@ def write_html_report_from_dir(run_dir: Path, lang: str | None = None) -> Path:
     ``lang`` overrides the template language; otherwise the run's own
     ``report_lang`` is used (falling back to the process default).
     """
-    run_record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    run_record = json.loads(read_text(run_dir / "run.json"))
     chosen = lang or run_record.get("report_lang")
     if chosen:
         set_report_lang(chosen)
     try:
-        vulns = json.loads((run_dir / "vulnerabilities.json").read_text(encoding="utf-8"))
-    except OSError:
+        vulns = json.loads(read_text(run_dir / "vulnerabilities.json"))
+    except FileNotFoundError:
         vulns = []
     if not isinstance(vulns, list):
         vulns = []

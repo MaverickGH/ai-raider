@@ -21,7 +21,6 @@ import json
 import logging
 import re
 import subprocess
-import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +30,7 @@ from urllib.parse import urlsplit
 from agents import RunContextWrapper, function_tool
 
 from airaider.core.agents import AgentCoordinator
+from airaider.core.run_files import read_text, write_text
 from airaider.utils.git_command import GIT
 
 
@@ -220,7 +220,7 @@ def hydrate_threat_models_from_disk(state_dir: Path) -> None:
         if not _store_path.is_file():
             return
         try:
-            data = json.loads(_store_path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(_store_path))
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "threat_models.json at %s is unreadable; starting with no models",
@@ -251,18 +251,7 @@ def _persist_locked() -> None:
         return
     try:
         payload = json.dumps(_MODELS, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(payload)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        write_text(path, payload)
     except OSError:
         logger.exception("threat model mirror to %s failed", path)
 

@@ -52,6 +52,7 @@ from airaider.core.inputs import (
 )
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.core.pause import PauseReason, ScanPausedError, run_until_paused
+from airaider.core.run_files import make_dir, pin_runs_dir, read_text
 from airaider.core.sessions import open_agent_session
 from airaider.report.state import get_global_report_state
 from airaider.runtime import session_manager
@@ -299,9 +300,10 @@ async def run_airaider_scan(
         scan_id = f"scan-{uuid.uuid4().hex[:8]}"
 
     run_dir = run_dir_for(scan_id)
-    run_dir.mkdir(parents=True, exist_ok=True)
+    pin_runs_dir()
+    make_dir(run_dir)
     state_dir = runtime_state_dir(run_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
+    make_dir(state_dir)
     teardown_logging = setup_scan_logging(run_dir)
     set_scan_id(scan_id)
 
@@ -357,7 +359,7 @@ async def run_airaider_scan(
     root_id: str | None = None
     if is_resume:
         try:
-            snap = json.loads(agents_path.read_text(encoding="utf-8"))
+            snap = json.loads(read_text(agents_path))
         except (OSError, json.JSONDecodeError) as exc:
             raise RuntimeError(
                 f"Cannot resume scan {scan_id}: agents.json is unreadable: {exc}",

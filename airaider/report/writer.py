@@ -8,9 +8,7 @@ import io
 import json
 import logging
 import re
-import tempfile
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from pygments.lexers import PythonLexer, get_lexer_by_name, guess_lexer
@@ -18,6 +16,7 @@ from pygments.lexers.special import TextLexer
 from pygments.util import ClassNotFound
 
 from airaider.core.paths import run_record_path
+from airaider.core.run_files import make_dir, read_text, write_text
 from airaider.report.i18n import t
 from airaider.report.md_text import md_code, md_prose
 from airaider.report.severity import UNKNOWN, severity_of, severity_rank
@@ -27,6 +26,8 @@ from airaider.utils.surrogates import replace_surrogates
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pygments.lexer import Lexer
 
 logger = logging.getLogger(__name__)
@@ -139,10 +140,10 @@ def guess_language_name(code: str) -> str:
 
 def read_run_record(run_dir: Path) -> dict[str, Any]:
     path = run_record_path(run_dir)
-    if not path.exists():
-        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text(path))
+    except FileNotFoundError:
+        return {}
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"run.json at {path} is unreadable: {exc}") from exc
     if not isinstance(data, dict):
@@ -258,7 +259,7 @@ def write_vulnerabilities(
     saved_vuln_ids: set[str],
 ) -> int:
     vuln_dir = run_dir / "vulnerabilities"
-    vuln_dir.mkdir(exist_ok=True)
+    make_dir(vuln_dir)
     vulnerability_reports = mask_data(vulnerability_reports)
 
     new_reports = [r for r in vulnerability_reports if r["id"] not in saved_vuln_ids]
@@ -322,31 +323,11 @@ def write_vulnerabilities(
 
 
 def atomic_write_text(path: Path, payload: str) -> None:
-    """Write *payload* to *path* via a sibling temp file and an atomic rename.
+    """Replace *path* in one step with *payload*, byte for byte and for its owner only.
 
-    ``newline=""`` disables newline translation so *payload* lands byte-for-byte:
-    the CSV index carries its own ``\\r\\n`` terminators, which text mode would turn
-    into ``\\r\\r\\n`` on Windows. The file is readable by its owner only.
+    A link at *path*, or on the way to it in a run directory, is not followed.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        newline="",
-        dir=str(path.parent),
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        delete=False,
-    ) as tmp:
-        tmp_path = Path(tmp.name)
-        try:
-            tmp.write(replace_surrogates(payload))
-            tmp.close()
-            tmp_path.replace(path)
-        except BaseException:
-            tmp.close()
-            tmp_path.unlink(missing_ok=True)
-            raise
+    write_text(path, replace_surrogates(payload))
 
 
 def _severity_text(report: dict[str, Any]) -> str:

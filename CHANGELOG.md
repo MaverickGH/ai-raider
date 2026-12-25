@@ -119,6 +119,10 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- Files in a run directory are read and written without following links, in any part of their path
+  below the runs directory, and only when they are regular files. A sandbox that can write to a
+  scanned checkout could redirect reports, logs, databases and the patch to other files of the user.
+  `.ai-raider/triage.yaml` behind a link is refused too.
 - Raw HTML and images in agent text no longer work in the Markdown report and the finding cards.
 - Only the agent that filed a report, or the root agent, can withdraw it if it was high or critical at
   any time. The console summary and the report list these withdrawals with the reason.

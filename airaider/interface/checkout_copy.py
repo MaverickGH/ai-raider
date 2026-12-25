@@ -27,8 +27,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from airaider.core.paths import run_dir_for, runs_base_dir
+from airaider.core.run_files import write_bytes
 from airaider.utils.git_command import GIT
-from airaider.utils.secret_files import make_private
 
 
 if TYPE_CHECKING:
@@ -393,8 +393,7 @@ def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
         note.append(f"Left out: {len(omitted)} link(s), large or unreadable file(s):")
         note += [f"  {json.dumps(name)}" for name in omitted[:_MAX_LISTED]]
     path = _free_name(run_dir, copy.label)
-    make_private(path)
-    path.write_bytes("\n".join([*note, "", ""]).encode() + diff)
+    write_bytes(path, "\n".join([*note, "", ""]).encode() + diff)
     return path
 
 
@@ -456,10 +455,10 @@ def _diff(scratch: Path) -> bytes:
 def _free_name(run_dir: Path, label: str) -> Path:
     """A name no earlier part of a resumed run, or other target, has used."""
     path = run_dir / f"{PATCH_NAME}.patch"
-    if path.exists() and label:
+    if os.path.lexists(path) and label:
         path = run_dir / f"{PATCH_NAME}-{label}.patch"
     number = 2
-    while path.exists():
+    while os.path.lexists(path):
         path = run_dir / f"{PATCH_NAME}-{number}.patch"
         number += 1
     return path

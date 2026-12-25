@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 from agents.tool import ToolOutputImage
 
 from airaider.core.paths import runtime_state_dir
+from airaider.core.run_files import read_text
 from airaider.interface.tui.history import load_session_history
 from airaider.tools.mcp import resolve_mcp_call
 
@@ -97,7 +98,7 @@ class TuiLiveView:
         if not agents_path.exists():
             return
         try:
-            agents_data = json.loads(agents_path.read_text(encoding="utf-8"))
+            agents_data = json.loads(read_text(agents_path))
         except (OSError, json.JSONDecodeError):
             return
         statuses = agents_data.get("statuses") or {}
@@ -123,7 +124,7 @@ class TuiLiveView:
     def _load_run_record(self, run_dir: Path) -> None:
         """Take the user's opening message off the record."""
         try:
-            record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+            record = json.loads(read_text(run_dir / "run.json"))
         except (OSError, json.JSONDecodeError):
             return
         if not isinstance(record, dict):

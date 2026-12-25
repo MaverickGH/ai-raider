@@ -6,18 +6,18 @@ import asyncio
 import logging
 import sqlite3
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakKeyDictionary
 
 from agents.items import ItemHelpers
 from agents.memory import SQLiteSession
 
-from airaider.utils.secret_files import make_private
+from airaider.core.run_files import checked, open_append
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
     from agents.items import TResponseInputItem
     from agents.memory import Session
@@ -35,6 +35,7 @@ class _PooledConnectionSession(SQLiteSession):
             if self._is_memory_db:
                 yield self._shared_connection
                 return
+            check_database(self.db_path)
             connection = sqlite3.connect(str(self.db_path), check_same_thread=False)
             try:
                 yield connection
@@ -42,10 +43,16 @@ class _PooledConnectionSession(SQLiteSession):
                 connection.close()
 
 
+def check_database(path: Path | str) -> None:
+    """SQLite opens the files itself, so look at them just before."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        checked(Path(f"{path}{suffix}"))
+
+
 def open_agent_session(agent_id: str, path: Path) -> SQLiteSession:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # SQLite gives its journal files the mode of the database.
-    make_private(path)
+    # SQLite gives its journal files the mode of the database, which this creates.
+    open_append(path).close()
+    check_database(path)
     return _PooledConnectionSession(session_id=agent_id, db_path=path)
 
 

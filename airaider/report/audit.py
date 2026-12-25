@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
 from airaider.report.branding import Branding, load_branding
 from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matrix
 from airaider.report.engagement import EngagementView, read_engagement
@@ -120,7 +121,7 @@ def load_context(
 
 def read_coverage(run_dir: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads((run_dir / "coverage.json").read_text(encoding="utf-8"))
+        data = json.loads(read_text(run_dir / "coverage.json"))
     except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None

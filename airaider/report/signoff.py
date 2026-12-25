@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import RUN_RECORD_FILENAME
+from airaider.core.run_files import read_bytes, read_text
 from airaider.report.fingerprint import identify_all
 from airaider.report.writer import atomic_write_text
 
@@ -62,8 +63,7 @@ class SignoffError(ValueError):
 
 
 def _sha256(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+    return hashlib.sha256(read_bytes(path)).hexdigest()
 
 
 def _hash_files(run_dir: Path, names: list[str]) -> list[dict[str, Any]]:
@@ -178,7 +178,7 @@ def load_signoff(run_dir: Path) -> dict[str, Any] | None:
     try:
         if path.is_symlink() or path.stat().st_size > _MAX_BYTES:
             raise SignoffError(f"{path} is not a plain sign-off record")
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(read_text(path))
     except (OSError, ValueError, RecursionError) as exc:
         if isinstance(exc, SignoffError):
             raise

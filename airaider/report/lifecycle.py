@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import run_record_path
+from airaider.core.run_files import read_text
 from airaider.report.coverage import COVERAGE_FILENAME, _entry_is_about, _skill_phrasings
 from airaider.report.fingerprint import (
     Identity,
@@ -198,7 +199,7 @@ def _read_json(path: Path) -> Any:
     try:
         if path.stat().st_size > _MAX_JSON_BYTES:
             raise RunFilesError(f"{path} is too large")
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(read_text(path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise RunFilesError(f"Cannot read {path}: {exc}") from exc
 
