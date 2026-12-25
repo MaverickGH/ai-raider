@@ -57,5 +57,8 @@ def _guard(event: str, args: tuple[object, ...]) -> None:
 
 for _name in [name for name in os.environ if _FOREIGN.fullmatch(name) and name not in _KEPT]:
     del os.environ[_name]
+if _image := os.environ.get("AIRAIDER_DOCKER_TEST_SANDBOX_IMAGE"):
+    # Otherwise the live tests that start a whole scan would use the default image.
+    os.environ["AIRAIDER_IMAGE"] = _image
 os.environ["HOME"] = os.environ["USERPROFILE"] = str(HOME)
 sys.addaudithook(_guard)
