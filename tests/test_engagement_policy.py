@@ -508,3 +508,39 @@ def test_scope_hosts_do_not_take_exclusion_options() -> None:
     )
     with pytest.raises(EngagementError, match="addresses"):
         parse_policy(text)
+
+
+@pytest.mark.parametrize("ports", ["[20:25]", "[010]", "[0x50]", "[1_000]", "[20:25.0]", "['080']"])
+@pytest.mark.parametrize("where", ["scope", "exclusions"])
+def test_ports_that_yaml_reads_as_another_number_are_refused(ports: str, where: str) -> None:
+    body = {"scope": "", "exclusions": ""} | {where: f", ports: {ports}"}
+    text = (
+        "version: 1\nengagement: {name: t, client: c}\nauthorization: a\n"
+        f"scope: {{hosts: [a.example.com]{body['scope']}}}\n"
+        f"exclusions: {{hosts: [b.example.com]{body['exclusions']}}}\n"
+    )
+    with pytest.raises(EngagementError, match="invalid port"):
+        parse_policy(text)
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        "start: '20270112'",
+        "start: 20270112",
+        "end: '1798183990'",
+        "end: '2027-01-12'",
+        "daily: {start: '0900', end: '18:00'}",
+        "daily: {start: '09:00', end: '18'}",
+        "daily: {start: 09:00, end: 18:00}",
+    ],
+)
+def test_times_that_could_mean_another_moment_are_refused(window: str) -> None:
+    with pytest.raises(EngagementError, match=r"date and time|time as|time in quotes"):
+        parse_policy(
+            "version: 1\nengagement: {name: t, client: c}\nauthorization: a\n"
+            "scope: {hosts: [a.example.com]}\n"
+            f"testing_window: {{timezone: UTC, {window}}}\n"
+        )
+
+

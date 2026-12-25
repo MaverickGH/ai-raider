@@ -104,17 +104,29 @@ def _single_line(value: str) -> str:
     return value
 
 
+class _OddNumber(str):
+    """A number that YAML 1.1 reads as another one than it shows, kept as it is written."""
+
+    __slots__ = ()
+
+
 def _quoted_time(value: Any) -> Any:
     # YAML 1.1 reads an unquoted 22:00 as the base-60 number 1320.
-    if isinstance(value, int | float):
+    if isinstance(value, int | float | _OddNumber):
         raise ValueError('write the time in quotes, for example "22:00"')
+    # Digits alone would count as seconds since midnight.
+    if isinstance(value, str) and not re.match(r"\s*\d\d:\d\d", value):
+        raise ValueError('write the time as "HH:MM", for example "09:00"')
     return value
 
 
 def _date_with_time(value: Any) -> Any:
     if isinstance(value, date) and not isinstance(value, datetime):
         raise ValueError("give a time as well as a date, for example 2026-01-31T18:00")
-    if isinstance(value, int | float):
+    # Digits alone would count as seconds since 1970, so '20270112' would open the window now.
+    if isinstance(value, int | float) or (
+        isinstance(value, str) and not re.match(r"\s*\d{4}-\d\d-\d\d[Tt _]\d\d:\d\d", value)
+    ):
         raise ValueError("must be a date and time, for example 2026-01-31T18:00")
     return value
 
@@ -547,6 +559,23 @@ class _StrictLoader(yaml.SafeLoader):  # type: ignore[misc]
                 seen.add(key)
         mapping: dict[Any, Any] = super().construct_mapping(node, deep=deep)
         return mapping
+
+
+def _construct_number(loader: _StrictLoader, node: yaml.ScalarNode) -> Any:
+    """Read plain decimal numbers. ``20:25`` (base 60), ``010`` (octal) and the like stay text.
+
+    They would otherwise turn into other numbers without a word: 1225 and 8.
+    """
+    text = str(loader.construct_scalar(node))
+    if re.fullmatch(r"[-+]?(?:0|[1-9][0-9]*)", text):
+        return int(text)
+    if node.tag.endswith(":float") and ":" not in text:
+        return loader.construct_yaml_float(node)
+    return _OddNumber(text)
+
+
+for _tag in ("int", "float"):
+    _StrictLoader.add_constructor(f"tag:yaml.org,2002:{_tag}", _construct_number)
 
 
 def load_policy(path: str | Path) -> EngagementPolicy:

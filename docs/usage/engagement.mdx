@@ -76,6 +76,8 @@ network:                             # all false unless you set them
   allow_mcp: false
 ```
 
+Write ports as plain decimal numbers. YAML would read `20:25` as 1225 and `010` as 8, so both are refused; a range is `"20-25"`. Dates and times need the forms shown above.
+
 `version`, `engagement.name`, `engagement.client`, `authorization` and a non-empty `scope` are required. Unknown keys, duplicate keys and values that do not parse are errors. The other action classes are `lateral_movement` and `social_engineering`.
 
 | `network` setting | Effect when `true` |

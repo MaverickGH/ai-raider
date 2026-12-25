@@ -98,7 +98,7 @@ def parse_ports(items: list[int | str]) -> Ports:
     """Parse ``[443, "8000-8100"]``."""
     parsed: list[tuple[int, int]] = []
     for item in items:
-        match = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?", str(item).strip())
+        match = re.fullmatch(r"([1-9][0-9]{0,4})(?:-([1-9][0-9]{0,4}))?", str(item).strip())
         if isinstance(item, bool) or match is None:
             raise MatchError(f"invalid port {item!r}: use a number or a range like '8000-8100'")
         low = int(match[1])
