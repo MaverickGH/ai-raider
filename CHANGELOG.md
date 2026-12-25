@@ -27,6 +27,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - GitHub Action: the `sarif` and `run-dir` outputs are written when the scan exits non-zero,
   `fail-on-findings: "false"` works, and only the run created by the step is reported.
+- The test suite no longer writes run directories into the repository's `ai-raider_runs/`.
 
 ### Security
 - GitHub Action: inputs reach the scripts through `env:` instead of being pasted into shell code.
