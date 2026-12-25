@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from airaider.authn.profile import HostUse, ProfileError, host_uses
+from airaider.authn.profile import ProfileError, host_uses
 from airaider.config.loader import default_config_path
 from airaider.core.paths import RUNS_DIR_NAME, run_dir_for, runs_base_dir
 from airaider.interface.terminal_text import sanitize_terminal_text
@@ -190,23 +190,34 @@ def check_auth_profile(
         roots = _roots(args)
     profile = Path(named)
     trusted = bool(getattr(args, "trust_config_from_change", False))
-    uses = [HostUse("auth profile", profile, "it can start programs on this machine")]
-    if trusted or not _inside(roots, profile):
+    inside = "lies inside the change under test. Its author can edit it, and"
+    found: list[str] = []
+    if _inside(roots, profile):
+        found.append(f"the auth profile {profile} {inside} it can start programs on this machine")
+    if trusted or not found:
         try:
-            uses += host_uses(profile)
+            uses = host_uses(profile)
         except ProfileError as exc:
             raise ChangeTrustError(f"the auth profile could not be checked: {exc}") from exc
-    found = [
-        f"the {use.what} {use.path} lies inside the change under test. Its author can edit it, "
-        f"and {use.effect}"
-        for use in uses
-        if _inside(roots, use.path)
-    ]
+        found += [
+            f"the secret file of identity {name}, {path} {inside} it chooses the account the "
+            "scan logs in with"
+            for name, path in uses.secret_files
+            if _inside(roots, path)
+        ]
+        # What a command reads cannot be seen from outside: it can reach the change through
+        # a variable, its own arguments or another script, so its location proves nothing.
+        found += [
+            f"identity {name} runs a command on this machine (otp_command or "
+            "magic_link_command), which can execute files of the change under test"
+            for name in uses.commands
+        ]
     if found and not trusted:
         raise ChangeTrustError(
             "; ".join(found)
-            + f". Keep it outside the checkout. {OVERRIDE_FLAG} uses it anyway; only pass that "
-            "when you have reviewed every version of the change yourself."
+            + ". Keep the files outside the checkout, and use totp, a password or an imported "
+            f"session instead of a command. {OVERRIDE_FLAG} uses all of it anyway; only pass "
+            "that when you have reviewed every version of the change yourself."
         )
     return [f"WARNING: {problem}. Used because of {OVERRIDE_FLAG}." for problem in found]
 

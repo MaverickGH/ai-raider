@@ -184,11 +184,6 @@ def test_auth_profile_in_the_change_is_refused(
         ("password: 'file:{work}/pw'", "secret file of identity user_a"),
         ("password: 'file:../work/pw'", "secret file of identity user_a"),
         ("password: 'env:PW', totp: {{secret: 'file:{work}/pw'}}", "secret file"),
-        ("otp_command: {{command: ['{work}/build.sh']}}", "command of identity user_a"),
-        ("otp_command: {{command: [code-from-path]}}", "command of identity user_a"),
-        ("otp_command: {{command: [python3, ../work/app.py]}}", "command of identity user_a"),
-        ("otp_command: {{command: [tool, '--script={work}/app.py']}}", "command of identity"),
-        ("magic_link_command: {{command: [sh, -c, 'cd {work}; ./build.sh']}}", "command of"),
     ],
 )
 def test_what_an_auth_profile_uses_must_not_come_from_the_change(
@@ -199,8 +194,6 @@ def test_what_an_auth_profile_uses_must_not_come_from_the_change(
     auth: str,
     what: str,
 ) -> None:
-    write(work / "bin/code-from-path", "#!/bin/sh\n").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{work}/bin{os.pathsep}{os.environ['PATH']}")
     path = profile(tmp_path / "own/auth.yaml", auth.format(work=work))
     with pytest.raises(SystemExit) as stopped:
         parse(monkeypatch, "--auth-profile", str(path))
@@ -212,13 +205,49 @@ def test_what_an_auth_profile_uses_must_not_come_from_the_change(
     assert "WARNING" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "['{work}/build.sh']",
+        "[sh, -c, '$GITHUB_WORKSPACE/code.sh']",
+        "[sh, -c, 'cd \"$GITHUB_WORKSPACE\" && ./code.sh']",
+        "[make, -C{work}, code]",
+        "[node, 'file://{work}/code.mjs']",
+        # The script lies outside; what it calls cannot be seen.
+        "[python3, code.py]",
+    ],
+)
+@pytest.mark.parametrize("hook", ["otp_command", "magic_link_command"])
+def test_auth_profile_commands_are_refused_in_a_pull_request(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    hook: str,
+) -> None:
+    write(tmp_path / "own/code.py", "print(1)\n")
+    auth = f"{hook}: {{command: {command.format(work=work)}}}"
+    path = str(profile(tmp_path / "own/auth.yaml", auth))
+    with pytest.raises(SystemExit) as stopped:
+        parse(monkeypatch, "--auth-profile", path)
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert "identity user_a runs a command on this machine" in error
+    assert OVERRIDE_FLAG in error
+    parse(monkeypatch, "--auth-profile", path, OVERRIDE_FLAG)
+    assert "WARNING: identity user_a runs a command" in capsys.readouterr().err
+
+    local_run(monkeypatch)
+    parse(monkeypatch, "--auth-profile", path)
+    assert capsys.readouterr().err == ""
+
+
 def test_auth_profile_with_its_own_files_is_accepted_in_a_pull_request(
     work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert Path.cwd() == work
-    write(tmp_path / "own/code.py", "print(1)\n")
-    auth = "password: 'file:pw', otp_command: {command: [python3, code.py, user_a, -x]}"
-    path = profile(tmp_path / "own/auth.yaml", auth)
+    path = profile(tmp_path / "own/auth.yaml", "password: 'file:pw'")
     parse(monkeypatch, "--auth-profile", str(path))
     assert capsys.readouterr().err == ""
     path.write_text("identities: [", encoding="utf-8")

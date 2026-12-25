@@ -41,7 +41,7 @@ def run_auth_check(argv: list[str]) -> int:
         OVERRIDE_FLAG,
         dest="trust_config_from_change",
         action="store_true",
-        help="Use a profile, secret file or command that lies inside the pull request under test",
+        help="Use a profile or secret file from the pull request under test, and OTP commands",
     )
     parser.add_argument("--json", action="store_true", help="Machine-readable result")
     args = parser.parse_args(argv)

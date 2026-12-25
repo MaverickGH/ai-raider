@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -411,34 +410,18 @@ def _build_identity(
 
 
 @dataclass(frozen=True)
-class HostUse:
-    """A file of this machine that a profile reads or runs."""
+class HostUses:
+    """What a profile takes from this machine: files it reads and commands it runs."""
 
-    what: str
-    path: Path
-    effect: str
-
-
-_PATH_TOKEN = re.compile(r"[^\s'\"`;|&()<>=,]+")
+    secret_files: list[tuple[str, Path]]
+    #: Identities with an ``otp_command`` or a ``magic_link_command``.
+    commands: list[str]
 
 
-def _command_uses(name: str, hook: Hook, base_dir: Path) -> list[HostUse]:
-    program, *arguments = hook.command
-    paths = [base_dir / program]
-    if "/" not in program and (found := shutil.which(program)):
-        # A relative entry of PATH counts from the directory the command starts in.
-        paths = [base_dir / found, Path.cwd() / found]
-    for argument in arguments:
-        # Also finds the script in: sh -c "cd /checkout && ./code.sh"
-        paths += [base_dir / part for part in (argument, *_PATH_TOKEN.findall(argument))]
-    effect = "it runs on this machine"
-    return [HostUse(f"command of identity {name},", path, effect) for path in dict.fromkeys(paths)]
-
-
-def host_uses(path: str | Path) -> list[HostUse]:
-    """Every file the profile would read or run, without reading or running any of them."""
+def host_uses(path: str | Path) -> HostUses:
+    """What the profile would read or run, without reading or running any of it."""
     _, document, _, base_dir = _read(path)
-    uses: list[HostUse] = []
+    uses = HostUses([], [])
     for name, entry in document.identities.items():
         auth = entry.auth
         totp = getattr(auth, "totp", None)
@@ -448,17 +431,9 @@ def host_uses(path: str | Path) -> list[HostUse]:
         files = [text[5:] for text in references if text and text.startswith("file:")]
         if isinstance(auth, StorageStateAuth):
             files.append(auth.file)
-        uses += [
-            HostUse(
-                f"secret file of identity {name},",
-                base_dir / Path(text).expanduser(),
-                "it chooses the account the scan logs in with",
-            )
-            for text in files
-        ]
-        for field in ("otp_command", "magic_link_command"):
-            if hook := getattr(auth, field, None):
-                uses += _command_uses(name, hook, base_dir)
+        uses.secret_files.extend((name, base_dir / Path(text).expanduser()) for text in files)
+        if any(getattr(auth, hook, None) for hook in ("otp_command", "magic_link_command")):
+            uses.commands.append(name)
     return uses
 
 
