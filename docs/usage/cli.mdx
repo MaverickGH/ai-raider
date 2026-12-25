@@ -48,6 +48,11 @@ airaider (--target <target> | --target-list <path>) [options]
   Scan depth: `quick`, `standard`, or `deep`.
 </ParamField>
 
+<ParamField path="--triage-file" type="string">
+  Triage decisions to apply. Defaults to `.ai-raider/triage.yaml` when it exists, or
+  `AIRAIDER_TRIAGE_FILE`. See [Findings Lifecycle](/usage/findings-lifecycle).
+</ParamField>
+
 <ParamField path="--scope-mode" type="string" default="auto">
   Code scope mode: `auto` (enable PR diff-scope in CI/headless runs), `diff` (force changed-files scope), or `full` (disable diff-scope).
 </ParamField>
@@ -161,4 +166,5 @@ airaider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.
 |------|---------|
 | 0 | Scan completed successfully (interactive mode always exits `0`; in headless mode, `0` means no vulnerabilities were found) |
 | 1 | A fatal error occurred before or during the scan (e.g. missing environment variables, Docker unavailable, invalid config file, diff-scope resolution failure, or an unhandled error) |
-| 2 | Vulnerabilities found (headless mode only) |
+| 2 | Vulnerabilities found (headless mode only). Findings triaged as `false_positive` or unexpired `accepted_risk` do not count |
+| 3 | `ai-raider retest` only: nothing was reproduced, but at least one verdict is inconclusive |
