@@ -152,6 +152,10 @@ All notable changes to this project are documented here. The format follows
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including
   the log, databases and patch, are readable only by their owner. `run.json` keeps the real target.
 - GitHub Action: `setup-uv` is pinned to a commit and installs a fixed version of uv.
+- The disposable copy holds only the parts of `.git` that git needs, without hooks, backups and logs.
+- A damaged git configuration in a project's test data no longer stops a pull request scan; it is
+  left out of the copy with a warning.
+- Resuming in a pull request scan says clearly when the runs directory is outside of the checkout.
 - The disposable copy gets a new git configuration built from a short list of harmless settings.
   Tokens in URL rewrites, proxies or included files no longer reach the sandbox, and the scan stops
   if the configuration cannot be rewritten.

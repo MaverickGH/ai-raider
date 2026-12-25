@@ -67,6 +67,11 @@ _ALLOWED = {
     "branch": frozenset({"remote", "merge"}),
     "submodule": frozenset({"url", "active"}),
 }
+# What git needs to read a repository. Hooks, backups, logs and files of other tools can
+# hold credentials, and the agents do not need them.
+_GIT_DIRECTORIES = frozenset({"objects", "refs", "reftable", "info", "modules", "worktrees"})
+_GIT_FILES = _CONFIGS | {"HEAD", "index", "packed-refs", "shallow", "commondir", "gitdir"}
+_GIT_INFO = frozenset({"exclude", "attributes", "sparse-checkout", "grafts"})
 _NAMED_SECTIONS = frozenset({"remote", "branch", "submodule"})
 _PLAIN_VALUE = re.compile(r"[\w./-]{0,100}")
 
@@ -81,6 +86,8 @@ class CheckoutCopy:
     run_name: str
     # Path in the copy -> what changes when the file is written, and whether it is a file.
     before: dict[str, tuple[int, int, int, bool]] = field(default_factory=dict)
+    # Git configurations that could not be rebuilt and were left out.
+    left_out: list[str] = field(default_factory=list)
 
     @property
     def tree(self) -> Path:
@@ -110,6 +117,13 @@ def protect_checkout(args: argparse.Namespace) -> list[str]:
             f"The agents work in a disposable copy of {original}; your files stay unchanged. "
             f"Edits they make are saved as {PATCH_NAME}.patch in the run directory."
         )
+        if copy.left_out:
+            more = len(copy.left_out) - _MAX_LISTED
+            messages.append(
+                "WARNING: the copy lacks these git configurations, because they are damaged or "
+                f"links: {', '.join(json.dumps(name) for name in copy.left_out[:_MAX_LISTED])}"
+                + (f" and {more} more" if more > 0 else "")
+            )
     args.local_sources = sources
     return messages
 
@@ -125,7 +139,7 @@ def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
                 "directory outside of it"
             )
         shutil.copytree(original, copy.tree, symlinks=True, ignore=_skipped)
-        _clean_repositories(copy.tree)
+        copy.left_out += _clean_repositories(copy.tree)
         copy.before = dict(_inventory(copy.tree))
     except OSError as exc:
         _discard(copy)
@@ -162,26 +176,44 @@ def _runs_dir_entries() -> Iterator[os.stat_result]:
         yield runs.stat()
 
 
-def _clean_repositories(tree: Path) -> None:
-    """Rewrite the configuration of every repository in the copy; raises ``ValueError``.
+def _clean_repositories(tree: Path) -> list[str]:
+    """Rewrite the configuration of every repository in the copy; returns those left out.
 
     CI checkouts keep access tokens in many places of it: headers, remote URLs, URL
     rewrites, proxies, included files. So nothing is removed from the configuration,
     but a new one is built from the few settings that git needs to read the repository.
+    Raises ``ValueError`` when that fails for the scanned repository itself. In others,
+    such as the test data of a project that works with git, it is left out instead.
     """
+    left_out: list[str] = []
     for directory, names, files in os.walk(tree):
         here = Path(directory)
         # The second and third form are a bare or submodule repository, and a worktree.
         # Below them, "config" can also be the name of a branch.
         repository = "HEAD" in files and ({"objects", "refs"} <= set(names) or "commondir" in files)
+        inside = ".git" in here.relative_to(tree).parts
         if here.name != ".git" and not repository:
+            if inside:
+                # Between .git/modules and a submodule such as "libs/a".
+                _remove(here, files)
             continue
         for name in _CONFIGS.intersection((*files, *names)):
             path = here / name
-            if path.is_symlink():
-                raise ValueError(f"{path.relative_to(tree)} is a symbolic link")
-            if path.is_file():
-                _rebuild_config(path)
+            try:
+                if path.is_symlink():
+                    raise ValueError(f"{path.relative_to(tree)} is a symbolic link")  # noqa: TRY301
+                if path.is_file():
+                    _rebuild_config(path)
+            except ValueError as exc:
+                if here in (tree, tree / ".git"):
+                    raise
+                path.unlink()
+                files[:] = [file for file in files if file != name]
+                left_out.append(path.relative_to(tree).as_posix())
+                logger.warning("%s is not in the copy the agents see: %s", left_out[-1], exc)
+        if inside:
+            _keep_what_git_reads(here, names, files)
+            continue
         # Git writes the URL it fetched from into these. The agents do not need them.
         for name in files:
             if name == "FETCH_HEAD" or "credential" in name.lower():
@@ -189,18 +221,48 @@ def _clean_repositories(tree: Path) -> None:
         if "logs" in names and not (here / "logs").is_symlink():
             names.remove("logs")
             shutil.rmtree(here / "logs")
+    return left_out
+
+
+def _keep_what_git_reads(here: Path, names: list[str], files: list[str]) -> None:
+    """Reduce a git directory to :data:`_GIT_FILES`; *names* keeps what is walked next."""
+    _remove(
+        here,
+        [name for name in files if name not in _GIT_FILES and not name.startswith("sharedindex.")],
+    )
+    for name in set(names) - _GIT_DIRECTORIES:
+        _remove(here, [name])
+    info = here / "info"
+    if info.is_dir() and not info.is_symlink():
+        _remove(info, [entry.name for entry in info.iterdir() if entry.name not in _GIT_INFO])
+    names[:] = [name for name in names if name in ("modules", "worktrees")]
+
+
+def _remove(directory: Path, names: list[str]) -> None:
+    for name in names:
+        path = directory / name
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
 
 
 def _rebuild_config(path: Path) -> None:
     lines = [
         "# Written by AI-Raider: only what git needs, so that no credentials are left.",
     ]
+    settings = []
     for key, value in _config_entries(path):
         section, _, rest = key.partition(".")
         subsection, _, name = rest.rpartition(".")
         section, name = section.lower(), name.lower()
         kept = _allowed_value(section, subsection, name, value)
-        if kept is None:
+        if kept is not None:
+            settings.append((section, subsection, name, kept))
+    # "git push -u <url>" makes the whole URL the remote of a branch. "." is this repository.
+    remotes = {".", *(subsection for section, subsection, *_ in settings if section == "remote")}
+    for section, subsection, name, kept in settings:
+        if (section, name) == ("branch", "remote") and kept not in remotes:
             continue
         title = f"{section} {_quoted(subsection)}" if subsection else section
         lines += [f"[{title}]", f"\t{name} = {_quoted(kept)}"]
