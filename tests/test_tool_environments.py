@@ -92,8 +92,9 @@ class Tools:
         )
         shim.chmod(0o755)
         script = (ROOT / "containers/tools/install-env.sh").read_text(encoding="utf-8")
-        for path, target in (("/opt/tools", "opt"), ("/usr/local/bin", "bin"), ("/tmp/", "tmp/")):  # noqa: S108
-            script = script.replace(path, str(tmp_path / target) + ("/" if path[-1] == "/" else ""))
+        places = {"/opt/tools": "opt", "/usr/local/bin": "bin", "/tmp/": "tmp/"}  # noqa: S108
+        # In one pass: on Linux tmp_path itself starts with /tmp/.
+        script = re.sub("|".join(places), lambda m: f"{tmp_path}/{places[m[0]]}", script)
         self.script = tmp_path / "install-env.sh"
         self.script.write_text(script, encoding="utf-8")
 

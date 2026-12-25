@@ -750,6 +750,7 @@ def test_only_stacks_of_dead_local_processes_are_reaped(monkeypatch: pytest.Monk
             egress.STACK_LABEL: stack,
             egress.OWNER_HOST_LABEL: host,
             egress.OWNER_PID_LABEL: pid,
+            egress.OWNER_SPACE_LABEL: egress._pid_space(),
         }
         return SimpleNamespace(attrs={"Config": {"Labels": labels}})
 
