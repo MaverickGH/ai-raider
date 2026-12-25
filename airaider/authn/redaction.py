@@ -3,8 +3,8 @@
 The registry holds the values themselves (passwords, one-time codes, session cookies,
 tokens), so it can find them in any text no matter who put them there. It knows the usual
 encodings of a value: URL-encoding, base64 (also as a part of a longer base64 string),
-hex, JSON and HTML escapes. It cannot find a value that was transformed in another way,
-for example reversed, hashed or split over two lines.
+hex, JSON, HTML and shell escapes, also applied several times. It cannot find a value that
+was transformed in another way, for example reversed, hashed or split over two lines.
 
 This module uses only the standard library: logging and the report writers import it.
 """
@@ -23,6 +23,10 @@ from typing import Any
 MIN_SECRET_LENGTH = 4
 
 _MIN_BASE64_CORE = 5
+#: Shorter numbers are usually counts or line numbers, which a report must keep.
+_MIN_NUMBER = 6
+#: From this length on, a mixed value is specific enough to look for it in lower case too.
+_MIN_SPECIFIC = 12
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}")
 _HTML_NAMES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"}
 _JSON_ESCAPES = {"\n": "n", "\r": "r", "\t": "t", "\b": "b", "\f": "f"}
@@ -50,6 +54,10 @@ def _percent(char: str) -> str:
     return "".join(f"%{byte:02X}" for byte in char.encode("utf-8", "surrogatepass"))
 
 
+def _specific(value: str) -> bool:
+    return len(value) >= _MIN_SPECIFIC and any(not char.isalpha() for char in value)
+
+
 def _char_pattern(char: str) -> str:
     """Every way one special character is commonly written inside encoded text."""
     if char.isascii() and char.isalnum():
@@ -59,15 +67,19 @@ def _char_pattern(char: str) -> str:
     options = [
         # JSON escapes quotes, slashes and backslashes, once per level of nesting.
         rf"\\*{re.escape(char)}",
-        f"(?i:{_percent(char)})",
+        # %26, and %2526 or &amp;amp; when text that was already encoded is encoded again.
+        f"(?i:{_percent(char).replace('%', '%(?:25)*')})",
         f"(?i:{escaped})",
-        f"&#0*{ord(char)};",
-        f"(?i:&#x0*{ord(char):x};)",
+        f"&(?:amp;)*#0*{ord(char)};",
+        f"(?i:&(?:amp;)*#x0*{ord(char):x};)",
     ]
     if char == " ":
         options.append(r"\+")
     if char in _HTML_NAMES:
-        options.append(_HTML_NAMES[char])
+        options.append(_HTML_NAMES[char].replace("&", "&(?:amp;)*", 1))
+    if char == "'":
+        # How a shell writes a quote inside a quoted string.
+        options[:0] = [r"'\\''", "'\"'\"'"]
     if char in _JSON_ESCAPES:
         options.append(rf"\\+{_JSON_ESCAPES[char]}")
     return f"(?:{'|'.join(options)})"
@@ -96,6 +108,8 @@ def _build_entry(value: str, label: str, *, code: bool) -> _Entry:
     literals |= {raw.hex(), raw.hex().upper()}
     fully_encoded = "".join(_percent(char) for char in value)
     literals |= {fully_encoded, fully_encoded.lower()}
+    if _specific(value):
+        literals |= {value.lower(), value.upper()}
     marker = f"[REDACTED:{label}]" if label and value not in label else "[REDACTED]"
     return _Entry(
         value=value,
@@ -144,11 +158,16 @@ class Redactor:
             return value
         if isinstance(value, str):
             return self.redact(value)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return self._redact_number(value)
         if isinstance(value, dict):
             return {self._redact_key(key): self.redact_data(item) for key, item in value.items()}
         if type(value) in (list, tuple):
             return type(value)(self.redact_data(item) for item in value)
-        # Structured tool output of the agents SDK.
+        return self._redact_output(value)
+
+    def _redact_output(self, value: Any) -> Any:
+        """Structured tool output of the agents SDK; anything else is returned as it is."""
         text = getattr(value, "text", None)
         copy = getattr(value, "model_copy", None)
         if isinstance(text, str) and callable(copy):
@@ -172,10 +191,21 @@ class Redactor:
         return content if masked == text and self.redact(plain) == plain else None
 
     def _redact_key(self, key: Any) -> Any:
-        # A password such as "status" must not rename the fields of a report.
-        if not isinstance(key, str) or _FIELD_NAME.fullmatch(key):
+        if not isinstance(key, str):
+            return key
+        if _FIELD_NAME.fullmatch(key) and not (self._is_secret(key) and _specific(key)):
+            # A password such as "status" must not rename the fields of a report.
             return key
         return self.redact(key)
+
+    def _is_secret(self, text: str) -> bool:
+        return any(entry.value == text for entry in self._entries)
+
+    def _redact_number(self, number: float) -> Any:
+        """A secret of digits only, which JSON may hold as a number."""
+        text = str(number)
+        long_enough = len(text) >= _MIN_NUMBER
+        return self.redact(text) if long_enough and self._is_secret(text) else number
 
     def redact_json(self, text: str) -> str:
         """Mask a serialized JSON document without damaging its structure."""

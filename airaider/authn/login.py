@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import IO, TYPE_CHECKING, Any
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, unquote, urljoin
 
 from airaider.authn import scope
 from airaider.authn.client import (
@@ -64,6 +64,11 @@ _USER_HINT = re.compile(r"user|e-?mail|login|account|identifier", re.IGNORECASE)
 _OTP_HINT = re.compile(r"otp|2fa|mfa|two.?factor|passcode|verif|one.?time|^code$", re.IGNORECASE)
 _ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 _JWT = re.compile(r"[\w-]{8,}\.[\w-]{8,}\.[\w-]*")
+_TOKEN = re.compile(r"[\w.~+/=:|!*%-]{16,}")
+_DATE = re.compile(r"\d{4}-\d\d-\d\d(T|$)")
+_SIGNED_COOKIE = re.compile(r"s:([^.]+)\..+")
+#: JSON inside a JSON string, as state libraries store it.
+_MAX_NESTING = 5
 
 #: What data chosen by the target can raise: a number too large for a float and very deep
 #: nesting are not a ``ValueError``.
@@ -483,14 +488,65 @@ def parse_storage_state(identity: Identity, text: str) -> Session:
     return Session(cookies=cookies, storage=storage)
 
 
+def _looks_like_token(text: str) -> bool:
+    """Long, without spaces, letters mixed with digits, and neither a URL nor a date."""
+    return (
+        _TOKEN.fullmatch(text) is not None
+        and "://" not in text
+        and any(char.isdigit() for char in text)
+        and any(char.isalpha() for char in text)
+        and not _DATE.match(text)
+    )
+
+
+def _stored_tokens(text: str, depth: int = 0) -> list[str]:
+    """Everything in a ``localStorage`` value that may be a token, at any depth of JSON."""
+    try:
+        data = json.loads(text) if text[:1] in ("{", "[", '"') else None
+    except _BAD_JSON:
+        data = None
+    found = _JWT.findall(text)
+    if data is None:
+        return [*found, text] if _looks_like_token(text) else found
+    waiting = [data]
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, dict):
+            waiting.extend(item.values())
+        elif isinstance(item, list):
+            waiting.extend(item)
+        elif isinstance(item, str) and depth < _MAX_NESTING:
+            found += _stored_tokens(item, depth + 1)
+    return found
+
+
+def _storage_values(session: Session) -> list[str]:
+    return [str(item["value"]) for entry in session.storage for item in entry["localStorage"]]
+
+
+def credentials_in(session: Session) -> set[str]:
+    """The values that decide whose session this is, to compare two identities."""
+    cookies = [str(cookie["value"]) for cookie in session.cookies]
+    return {
+        *session.headers.values(),
+        *(value for value in cookies if _looks_like_token(value)),
+        *(token for value in _storage_values(session) for token in _stored_tokens(value)),
+    }
+
+
 def register_session(identity: Identity, session: Session) -> None:
     """Mask everything in a session that could be used to act as the identity."""
     label = f"{identity.name} session"
-    values = [str(cookie["value"]) for cookie in session.cookies]
-    for entry in session.storage:
-        for item in entry["localStorage"]:
-            values.append(item["value"])
-            values.extend(_JWT.findall(item["value"]))
+    values: list[str] = []
+    for cookie in session.cookies:
+        value = str(cookie["value"])
+        decoded = unquote(value)
+        values += [value, decoded, unquote(decoded)]
+        if signed := _SIGNED_COOKIE.fullmatch(decoded):
+            # Express: s:<id>.<signature>. Servers log and store the id alone.
+            values.append(signed.group(1))
+    for value in _storage_values(session):
+        values += [value, *_stored_tokens(value)]
     for value in values:
         if len(value) >= _MIN_SESSION_VALUE:
             add_secret(value, label)

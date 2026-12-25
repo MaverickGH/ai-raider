@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import html
 import json
+import shlex
 import subprocess
 import sys
 import types
@@ -14,6 +15,8 @@ from urllib.parse import quote, quote_plus
 import pytest
 
 from airaider.authn import scope, secret_refs, totp
+from airaider.authn.client import Session
+from airaider.authn.login import register_session
 from airaider.authn.profile import ProfileError, load_profile
 from airaider.authn.redaction import (
     Redactor,
@@ -21,6 +24,7 @@ from airaider.authn.redaction import (
     clear_secrets,
     redact,
     redact_bytes,
+    redact_file_text,
 )
 from airaider.authn.secret_refs import SecretError, resolve
 from airaider.authn.totp import TotpGenerator, decode_seed, hotp
@@ -331,6 +335,73 @@ def test_file_content_is_masked_or_refused() -> None:
 # --- forms found by the review ----------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda text: quote(quote(text, safe=""), safe=""),
+        lambda text: quote(quote(quote(text, safe=""), safe=""), safe=""),
+        lambda text: html.escape(html.escape(text)),
+        shlex.quote,
+        lambda text: "'" + text.replace("'", "'\\''") + "'",
+        str.lower,
+        str.upper,
+    ],
+)
+def test_redaction_finds_repeated_and_shell_escapes(write: Any) -> None:
+    secret = "It's <Tr0ub4dor>&3 zebra"
+    add_secret(secret, "user_a password")
+    shown = redact(f"before {write(secret)} after")
+    assert "zebra" not in shown.lower()
+    assert "3" not in shown
+    assert shown.startswith("before ")
+    assert shown.endswith(" after")
+
+
+def test_plain_words_are_not_looked_for_in_other_cases() -> None:
+    add_secret("Zebra", "user_a password")
+    add_secret("Administrator", "admin password")
+    assert redact("a zebra and an administrator") == "a zebra and an administrator"
+
+
+def test_redaction_of_numbers_and_keys_in_json() -> None:
+    add_secret("8812345", "user_a password")
+    add_secret("4711", "user_b password")
+    add_secret("status", "admin password")
+    add_secret("k3y_as_a_Secret_value", "user_a session")
+    text = json.dumps(
+        {"pin": 8812345, "line": 4711, "status": True, "k3y_as_a_Secret_value": 1, "n": 88123450}
+    )
+    data = json.loads(redact_file_text("run.json", text))
+    assert data == {
+        "pin": "[REDACTED:user_a password]",
+        "line": 4711,
+        "status": True,
+        "[REDACTED:user_a session]": 1,
+        "n": 88123450,
+    }
+
+
+def test_every_form_of_a_stored_session_is_masked(tmp_path: Path) -> None:
+    signed = "s%3AaBcD1234efGH5678.s1gnatur3%2Bvalue"
+    nested = json.dumps({"auth": {"access": "opaque-t0ken-9f8e7d6c5b"}, "at": "2026-01-01T10:00Z"})
+    stored = json.dumps(
+        {"persist": nested, "api": "https://app.example.com/v1/items", "n": ["r3fresh-aaaabbbbcc"]}
+    )
+    session = Session(
+        cookies=[{"name": "sid", "value": signed}],
+        storage=[{"origin": "x", "localStorage": [{"name": "app", "value": stored}]}],
+    )
+    identity: Any = types.SimpleNamespace(name="user_a")
+    register_session(identity, session)
+    for secret in (
+        signed, "s:aBcD1234efGH5678.s1gnatur3+value", "aBcD1234efGH5678",
+        "opaque-t0ken-9f8e7d6c5b", "r3fresh-aaaabbbbcc",
+    ):  # fmt: skip
+        assert secret not in redact(f"value {secret} end"), secret
+    harmless = "https://app.example.com/v1/items at 2026-01-01T10:00Z"
+    assert redact(harmless) == harmless
+
+
 # --- TOTP and time ----------------------------------------------------------
 
 
@@ -382,3 +453,22 @@ def test_identities_with_one_seed_do_not_send_the_same_code(
     assert one.totp is not None
     assert two.totp is not None
     assert one.totp.next_code() != two.totp.next_code()
+
+
+def test_user_name_from_a_reference_is_masked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PW", "password-1")
+    monkeypatch.setenv("MAIL", "ann.secret@corp.example")
+    monkeypatch.setenv("WORD", "admin")
+    file = tmp_path / "names.yaml"
+    file.write_text(
+        "version: 1\norigin: https://app.example.com\ncheck: {url: /me}\nidentities:\n"
+        "  one: {role: r, auth: {method: basic, username: 'env:MAIL', password: 'env:PW'}}\n"
+        "  two: {role: r, auth: {method: basic, username: 'env:WORD', password: 'env:PW'}}\n",
+        encoding="utf-8",
+    )
+    load_profile(file)
+    assert redact("ann.secret@corp.example opened /admin") == (
+        "[REDACTED:one user name] opened /admin"
+    )

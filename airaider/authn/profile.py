@@ -37,6 +37,8 @@ ANONYMOUS = "anonymous"
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
 _HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}")
 _MAX_FILE_BYTES = 1_000_000
+#: "admin" or "alice" are ordinary words: masking them would damage paths and reports.
+_PLAIN_WORD = re.compile(r"[A-Za-z]+")
 
 
 class ProfileError(ValueError):
@@ -477,6 +479,15 @@ def load_profile(path: str | Path, *, default_origin: str = "") -> AuthProfile:
             identities[name] = identity
         except (ProfileError, SecretError) as exc:
             raise ProfileError(f"{file}: identity {name}: {exc}") from None
+    for name, identity in identities.items():
+        user = identity.username
+        referenced = is_reference(getattr(identity.auth, "username", None) or "")
+        if (
+            referenced
+            and not _PLAIN_WORD.fullmatch(user)
+            and not any(user in n for n in identities)
+        ):
+            add_secret(user, f"{name} user name")
     for owner in identities.values():
         for field, value in owner.secrets.items():
             if field != "file" and any(value in name for name in identities):
