@@ -50,8 +50,9 @@ fixed, still_vulnerable or inconclusive. The scan is limited to the original tar
   --reuse-instruction   Also pass the original run's --instruction text, for example
                         when it holds the test credentials
 
-Other scan options (--instruction, --max-budget, --max-turns, --report-lang, ...) work
-as usual; the default scan mode is quick. Targets, scope and --resume cannot be set here.
+Other scan options (--auth-profile, --instruction, --max-budget, --report-lang, ...)
+work as usual; the default scan mode is quick. Targets, scope and --resume cannot be set here.
+If an identity of the --auth-profile cannot log in, no finding can be called fixed.
 To continue an interrupted retest, use: ai-raider --resume <retest-run>
 
 Exit codes: 0 all fixed, 1 error, 2 still vulnerable or new findings, 3 inconclusive.
@@ -241,6 +242,11 @@ def build_retest_arguments(argv: list[str]) -> argparse.Namespace:
         parts.append(f"Instructions the user gave to the original run:\n{original}")
     if args.instruction:
         parts.append(f"Additional instructions from the user:\n{args.instruction}")
+    if run.record.get("authentication") and not args.auth_profile:
+        raise RunFilesError(
+            f"Run {run.name} used an auth profile. Pass --auth-profile again: without a login, a "
+            "refused request looks like a fix"
+        )
     args.instruction = "\n\n".join(parts)
     args.retest_session = session
     return args
@@ -280,6 +286,25 @@ def activate_retest(args: argparse.Namespace) -> None:
         register_agent_tools(record_retest_verdict)
 
 
+def record_untested(args: argparse.Namespace) -> None:
+    """Save a retest that could not log in: every verdict is inconclusive, nothing was tested."""
+    from airaider.interface.scan_setup import prepare_run
+    from airaider.report.state import ReportState
+
+    try:
+        prepare_run(args)
+        begin_retest(args)
+    except ValueError as exc:
+        sys.stderr.write(f"The retest was not saved: {sanitize_terminal_text(exc)}\n")
+        raise SystemExit(1) from None
+    state = ReportState(args.run_name)
+    state.hydrate_from_run_dir()
+    state.save_run_data(status="stopped")
+    sys.stderr.write(
+        f"Every verdict that is still open is inconclusive. Saved in {run_dir_for(args.run_name)}\n"
+    )
+
+
 def begin_retest(args: argparse.Namespace) -> None:
     """Attach the findings to a freshly prepared run and link it to the original."""
     session: RetestSession | None = getattr(args, "retest_session", None)
@@ -308,5 +333,6 @@ __all__ = [
     "begin_retest",
     "build_retest_arguments",
     "parse_retest_arguments",
+    "record_untested",
     "resolve_run",
 ]

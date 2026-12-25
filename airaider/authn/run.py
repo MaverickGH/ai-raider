@@ -12,6 +12,7 @@ from airaider.authn.profile import ProfileError, load_profile
 from airaider.authn.redaction import redact
 from airaider.core.paths import run_dir_for
 from airaider.interface.terminal_text import sanitize_terminal_text
+from airaider.report.retest import active_retest
 from airaider.report.writer import read_run_record
 
 
@@ -26,6 +27,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 RUN_RECORD_KEY = "authentication"
+
+_RETEST_NOTE = """
+
+This run has test identities. A marker such as [REDACTED:user_a session] in a recorded proof of \
+concept stands for a secret that was masked: call get_session for that identity instead. An \
+identity that does not work makes the verdict inconclusive."""
 
 _STATUS_TEXT = {
     "ok": "logged in",
@@ -117,12 +124,24 @@ def activate_auth(args: argparse.Namespace) -> None:
         for state in states
         if state.identity.required and state.identity.method != "browser" and state.status != "ok"
     ]
+    retest = active_retest()
+    if broken and retest is not None:
+        # The answer to "is it fixed?" is then "we could not check", not a failed command.
+        sys.stderr.write(
+            "Authentication: nothing was retested, because required identities do not work: "
+            f"{', '.join(broken)}\n"
+        )
+        args.retest_login_failed = broken
+        set_active_auth(manager)
+        return
     if broken:
         _stop(
             f"the scan was not started, because required identities do not work: "
             f"{', '.join(broken)}. Fix them, or set required: false to scan without them."
         )
     set_active_auth(manager)
+    if retest is not None and args.instruction:
+        args.instruction += _RETEST_NOTE
 
     from airaider.agents.factory import register_agent_tools
     from airaider.tools.authn.tools import browser_login, get_session, list_identities

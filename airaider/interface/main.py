@@ -470,6 +470,7 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     A withdrawn report is no longer among the findings, so it never counts.
     """
     from airaider.interface.retest_cli import EXIT_INCONCLUSIVE
+    from airaider.report.authentication import is_incomplete
     from airaider.report.lifecycle import active_triage, findings_counting_for_exit
     from airaider.report.retest import VERDICT_INCONCLUSIVE, active_retest
 
@@ -488,9 +489,8 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     ):
         return EXIT_INCONCLUSIVE
     # An unfinished scan must never look like a clean one, nor one that lost its login.
-    authentication = report_state.run_record.get("authentication") or {}
-    incomplete = authentication.get("complete") is False
-    return 1 if incomplete or is_paused(report_state.run_record) else 0
+    record = report_state.run_record
+    return 1 if is_incomplete(record) or is_paused(record) else 0
 
 
 def main() -> None:
@@ -581,6 +581,12 @@ def main() -> None:
     from airaider.authn.run import activate_auth
 
     activate_auth(args)
+
+    if getattr(args, "retest_login_failed", None):
+        from airaider.interface.retest_cli import EXIT_INCONCLUSIVE, record_untested
+
+        record_untested(args)
+        sys.exit(EXIT_INCONCLUSIVE)
 
     if args.non_interactive:
         _bootstrap_scan(args)

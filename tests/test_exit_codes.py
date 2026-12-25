@@ -1,4 +1,4 @@
-"""One table for the headless exit code: triage, --fail-on, pause, retest, withdrawal."""
+"""One table for the headless exit code: triage, --fail-on, pause, retest, lost logins."""
 
 from __future__ import annotations
 
@@ -51,6 +51,8 @@ class Case(NamedTuple):
     status: str = "completed"
     #: Findings under retest, as "severity[:triage state]" to the agent's verdict.
     retest: tuple[tuple[str, str], ...] = ()
+    #: A test identity of the --auth-profile did not work for all or a part of the scan.
+    login_lost: bool = False
 
 
 FIXED, VULNERABLE, OPEN = "fixed", "still_vulnerable", "inconclusive"
@@ -106,6 +108,23 @@ CASES = [
     Case("stopped retest, claimed fixed", 3, status="stopped", retest=(("high", FIXED),)),
     Case("paused retest, reproduced", 2, status="paused", retest=(("high", VULNERABLE),)),
     Case("paused retest, all decided", 1, (), "high", "paused", (("low", VULNERABLE),)),
+    # A test identity that did not work: never a clean result.
+    Case("login lost, clean", 1, login_lost=True),
+    Case("login lost, finding", 2, ("low",), login_lost=True),
+    Case("login lost, below the threshold", 1, ("low",), "high", login_lost=True),
+    Case("login lost, triaged out", 1, ("critical:false_positive",), login_lost=True),
+    Case("login lost, withdrawn", 1, ("critical:withdrawn",), login_lost=True),
+    Case("login lost, paused", 1, ("low",), "high", "paused", login_lost=True),
+    Case("login lost, retest claimed fixed", 3, retest=(("high", FIXED),), login_lost=True),
+    Case("login lost, retest reproduced", 2, retest=(("high", VULNERABLE),), login_lost=True),
+    Case(
+        "login lost, retest reproduced below the threshold",
+        1,
+        (),
+        "critical",
+        retest=(("high", VULNERABLE),),
+        login_lost=True,
+    ),
 ]
 
 
@@ -163,6 +182,8 @@ def test_exit_code(case: Case, tmp_path: Path) -> None:
         set_active_retest(session)
     if withdrawn:
         assert state.delete_vulnerability_report(withdrawn, delete_reason="disproved")
+    if case.login_lost:
+        state.run_record["authentication"] = {"complete": False}
     state.save_run_data(status=case.status)
 
     assert main._scan_exit_code(state, case.fail_on) == case.code
