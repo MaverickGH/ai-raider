@@ -4,6 +4,8 @@ import json
 import platform
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Self
 
 import pytest
 from rich.console import Console
@@ -133,13 +135,96 @@ def test_write_cache_preserves_existing_fields() -> None:
 
 
 def test_get_upgrade_command_all_methods() -> None:
-    assert update_check.get_upgrade_command("binary") == "ai-raider --update"
-    assert update_check.get_upgrade_command("source") == "git pull && uv pip install -e ."
+    assert update_check.get_upgrade_command("binary", "1.2.0") == "ai-raider --update"
+    assert update_check.get_upgrade_command("source", "1.2.0") == "git pull && uv pip install -e ."
     # Never a bare package name: this project does not own one on PyPI.
-    source = "git+https://github.com/MaverickGH/ai-raider"
-    assert update_check.get_upgrade_command("pipx") == f"pipx install --force {source}"
-    assert update_check.get_upgrade_command("uv") == f"uv tool install --force {source}"
-    assert update_check.get_upgrade_command("pip") == f"pip install --upgrade {source}"
+    # The announced release, not whatever the default branch holds today.
+    source = "git+https://github.com/MaverickGH/ai-raider@v1.2.0"
+    assert update_check.get_upgrade_command("pipx", "1.2.0") == f"pipx install --force {source}"
+    assert update_check.get_upgrade_command("uv", "1.2.0") == f"uv tool install --force {source}"
+    assert update_check.get_upgrade_command("pip", "1.2.0") == f"pip install --upgrade {source}"
+
+
+def test_every_update_path_names_the_announced_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    update_check._CACHE_PATH.write_text(
+        json.dumps({"latest_version": "9.9.9", "checked_at": time.time()})
+    )
+    monkeypatch.setattr(update_check, "get_version", lambda: "1.0.0")
+    monkeypatch.setattr(update_check, "_fetch_latest_version", lambda: "9.9.9")
+    monkeypatch.setattr(update_check, "get_install_method", lambda: "uv")
+    monkeypatch.setattr(update_check, "is_binary_install", lambda: False)
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **_kwargs: object) -> SimpleNamespace:
+        commands.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(update_check.subprocess, "run", run)
+    monkeypatch.setattr(update_check.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(update_check.sys, "stdout", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(update_check.Prompt, "ask", lambda *_args, **_kwargs: "y")
+    tagged = "git+https://github.com/MaverickGH/ai-raider@v9.9.9"
+
+    notice = io.StringIO()
+    update_check.notify_update(Console(file=notice, width=300))
+    explicit = io.StringIO()
+    update_check.self_update(Console(file=explicit, width=300))
+    assert update_check.prompt_update_if_available(Console(file=io.StringIO(), width=300))
+
+    assert tagged in notice.getvalue()
+    assert tagged in explicit.getvalue()
+    assert commands == [["uv", "tool", "install", "--force", tagged]]
+
+
+@pytest.mark.parametrize(
+    ("digest", "message", "downloads"),
+    [
+        (None, "lists no sha256 checksum", 0),
+        ("sha256:" + "a" * 64, "checksum mismatch", 1),
+    ],
+)
+def test_self_update_stops_without_a_matching_checksum(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    digest: str | None,
+    message: str,
+    downloads: int,
+) -> None:
+    binary = tmp_path / "ai-raider"
+    binary.write_bytes(b"old")
+    requested: list[str] = []
+
+    class _Response:
+        def __init__(self, url: str) -> None:
+            requested.append(url)
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            name = "airaider-9.9.9-linux-arm64.tar.gz"
+            return {"assets": [{"name": name, "digest": digest}]}
+
+        def iter_content(self, chunk_size: int) -> list[bytes]:  # noqa: ARG002
+            return [b"not the published archive"]
+
+    monkeypatch.setattr(update_check.requests, "get", lambda url, **_kwargs: _Response(url))
+    monkeypatch.setattr(update_check, "is_binary_install", lambda: True)
+    monkeypatch.setattr(update_check, "get_version", lambda: "1.0.0")
+    monkeypatch.setattr(update_check, "_release_target", lambda: "linux-arm64")
+    monkeypatch.setattr(update_check.sys, "executable", str(binary))
+    output = io.StringIO()
+
+    assert update_check.self_update(Console(file=output, width=300), version="9.9.9") is False
+    assert message in output.getvalue()
+    assert sum("/releases/download/" in url for url in requested) == downloads
+    assert binary.read_bytes() == b"old"
 
 
 def test_source_checkout_is_detected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -158,6 +243,8 @@ def test_source_checkout_is_detected(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_self_update_non_binary_prints_command(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_check, "is_binary_install", lambda: False)
+    monkeypatch.setattr(update_check, "_fetch_latest_version", lambda: "9.9.9")
+    monkeypatch.setattr(update_check, "get_version", lambda: "1.0.0")
     buffer = io.StringIO()
     assert update_check.self_update(Console(file=buffer)) is False
     assert "upgrade it with" in buffer.getvalue()

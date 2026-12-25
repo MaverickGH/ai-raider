@@ -3,7 +3,8 @@
 It is built from the coverage ledger alone and leans towards "not tested". A category is
 "tested" only when every one of its WSTG tests has a closed record and the run completed;
 otherwise records make it "partly tested". Work that the rules of the engagement stopped, or
-that had no tool, is never counted as done. Nothing here says that a category passed.
+that had no tool, is never counted as done, and a record of "no issue found" without evidence
+does not close anything. Nothing here says that a category passed.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from airaider.engagement.restrictions import HELD_BACK, OUT_OF_SCOPE, RESTRICTED_KEY
+from airaider.report.coverage_evidence import lacks_evidence, not_run_wording
 from airaider.report.standards import WSTG, catalog, map_finding, wstg_of_risk_area
 
 
@@ -33,9 +35,6 @@ _NEEDS_ACTION = {"WSTG-ATHN-03": "brute_force"}
 _NEEDS_LOGIN = frozenset({"IDNT", "ATHN", "ATHZ", "SESS"})
 _KNOWN = _CLOSED | {"not_applicable", "needs_follow_up"}
 
-
-# The evidence that the skills prescribe for a check whose tool the sandbox lacks.
-TOOL_UNAVAILABLE = "not tested: tool unavailable"
 
 # In place of the outcome, when the work did not happen.
 _STOPPED = "stopped"
@@ -59,6 +58,7 @@ class CoverageMatrix:
     has_data: bool
     complete: bool
     unmatched: list[str]
+    without_evidence: list[str]  # "surface (risk area)" of clean records that prove nothing
     out_of_scope: int = 0
 
     def count(self, status: str) -> int:
@@ -108,6 +108,7 @@ def build_matrix(
     outcomes: dict[str, list[str]] = {category: [] for category in data["categories"]}
     recorded: dict[str, set[str]] = {category: set() for category in data["categories"]}
     closed: dict[str, set[str]] = {category: set() for category in data["categories"]}
+    unproven = dict.fromkeys(data["categories"], 0)
     unmatched: list[str] = []
     recorded_entries = _entries(coverage)
     entries = [e for e in recorded_entries if e.get(RESTRICTED_KEY) != OUT_OF_SCOPE]
@@ -123,14 +124,16 @@ def build_matrix(
             stopped = (
                 entry.get(RESTRICTED_KEY) == HELD_BACK
                 or bool(tests and tests <= impossible)
-                or TOOL_UNAVAILABLE in str(entry.get("evidence") or "").lower()
+                or not_run_wording(outcome, str(entry.get("evidence") or "")) is not None
             )
             if stopped and outcome != "reported":
                 outcomes[category].append(_STOPPED)
                 continue
             outcomes[category].append("needs_follow_up" if stopped else outcome)
             recorded[category] |= tests
-            if outcome != "needs_follow_up" and not stopped:
+            if lacks_evidence(entry):
+                unproven[category] += 1
+            elif outcome != "needs_follow_up" and not stopped:
                 closed[category] |= tests - impossible
 
     filed = dict.fromkeys(data["categories"], 0)
@@ -147,7 +150,8 @@ def build_matrix(
             name=name,
             total=sum(test.startswith(prefix) for test in titles),
             records=len(outcomes[category]),
-            open_records=sum(o in ("needs_follow_up", _STOPPED) for o in outcomes[category]),
+            open_records=sum(o in ("needs_follow_up", _STOPPED) for o in outcomes[category])
+            + unproven[category],
             findings=filed[category],
             tests={test: titles[test] for test in sorted(recorded[category])},
         )
@@ -156,8 +160,13 @@ def build_matrix(
             # "Not applicable" may only mean that the agent never got past the login.
             row.status = NOT_TESTED
         rows.append(row)
+    without_evidence = [
+        f"{entry.get('surface') or '?'} ({entry.get('risk_area') or '?'})"
+        for entry in entries
+        if lacks_evidence(entry)
+    ]
     out_of_scope = len(recorded_entries) - len(entries)
-    return CoverageMatrix(rows, bool(entries), complete, unmatched, out_of_scope)
+    return CoverageMatrix(rows, bool(entries), complete, unmatched, without_evidence, out_of_scope)
 
 
 __all__ = [
@@ -166,7 +175,6 @@ __all__ = [
     "PARTLY",
     "STATUSES",
     "TESTED",
-    "TOOL_UNAVAILABLE",
     "CategoryRow",
     "CoverageMatrix",
     "build_matrix",

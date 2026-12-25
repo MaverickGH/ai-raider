@@ -17,6 +17,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 from airaider.audit import AuditLog
+from airaider.config import apply_config_override
 from airaider.core import run_files
 from airaider.interface import report_cli
 from airaider.interface.completions import completion_candidates
@@ -114,28 +115,91 @@ def test_every_format_has_the_audit_sections_and_the_notice(tmp_path: Path, lang
         assert "NIST SP 800-115" in text
 
 
-@pytest.mark.parametrize("lang", ["en", "ru"])
-@pytest.mark.parametrize("estimate", [True, False])
-def test_every_format_tells_an_estimated_cost(tmp_path: Path, lang: str, estimate: bool) -> None:
-    usage = {"cost": 1.4, "cost_is_estimate": estimate}
-    run_dir = _run(tmp_path, report_lang=lang, llm_usage=usage)
-    assert run_report(["render", "app"]) == 0
-    files = _read(run_dir)
-    exact, marked = LABELS["llm_cost"][lang], LABELS["llm_cost_estimate"][lang]
-    label = marked if estimate else exact
-    assert f"- **{label}:** $1.40" in files["penetration_test_report.md"]
-    texts = [*files.values()]
+USAGE = {"cost": 1.4, "total_tokens": 98765, "agents": [{"model": "acme/secret-model"}]}
+
+
+def _all_formats(run_dir: Path, lang: str) -> list[str]:
+    texts = [*_read(run_dir).values()]
     if lang == "en" or report_pdf._register_cyrillic_fonts() is not None:
         texts.append(_pdf_text(run_dir))
-    for text in texts:
+    return texts
+
+
+@pytest.mark.parametrize("lang", ["en", "ru"])
+def test_no_format_tells_the_cost_by_default(tmp_path: Path, lang: str) -> None:
+    run_dir = _run(tmp_path, report_lang=lang, llm_usage=USAGE)
+    assert run_report(["render", "app"]) == 0
+    for text in _all_formats(run_dir, lang):
+        for hidden in ("1.40", LABELS["llm_cost"][lang], "secret-model", "98765", "98,765"):
+            assert hidden not in text
+        assert LABELS["models"][lang] not in text
+        # That AI did the work is never hidden.
+        assert LABELS["ai_statement"][lang][:40] in " ".join(text.split())
+
+
+@pytest.mark.parametrize("estimate", [True, False])
+@pytest.mark.parametrize("lang", ["en", "ru"])
+@pytest.mark.parametrize("source", ["environment", "config"])
+def test_the_setting_shows_the_cost_in_every_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, lang: str, estimate: bool
+) -> None:
+    if source == "environment":
+        monkeypatch.setenv("AIRAIDER_REPORT_SHOW_COST", "true")
+    else:
+        config = tmp_path / "config.json"
+        config.write_text('{"env": {"AIRAIDER_REPORT_SHOW_COST": "true"}}', encoding="utf-8")
+        apply_config_override(config)
+    usage = {**USAGE, "cost_is_estimate": estimate}
+    run_dir = _run(tmp_path, report_lang=lang, llm_usage=usage)
+    assert run_report(["render", "app"]) == 0
+    marked = LABELS["llm_cost_estimate"][lang]
+    label = marked if estimate else LABELS["llm_cost"][lang]
+    assert f"- **{label}:** $1.40" in _read(run_dir)["penetration_test_report.md"]
+    for text in _all_formats(run_dir, lang):
         assert "$1.40" in text
+        assert "secret-model" in text
         assert (marked in text) is estimate
+
+
+def test_show_cost_applies_to_everything_one_render_writes(tmp_path: Path) -> None:
+    run_dir, pdf = _run(tmp_path, llm_usage=USAGE), tmp_path / "out.pdf"
+    assert run_report(["render", "app", "--show-cost", "--pdf", str(pdf)]) == 0
+    printed = " ".join(page.extract_text() for page in PdfReader(pdf).pages)
+    for text in (*_read(run_dir).values(), printed):
+        assert "$1.40" in text
+        assert "secret-model" in text
+
+    assert run_report(["render", "app"]) == 0
+    assert not any("1.40" in text for text in _read(run_dir).values())
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_the_reports_of_a_scan_follow_the_setting(
+    monkeypatch: pytest.MonkeyPatch, shown: bool
+) -> None:
+    monkeypatch.setenv("AIRAIDER_REPORT_SHOW_COST", str(shown))
+    state = ReportState("scan")
+    state.record_observed_llm_cost(1.4)
+    state.update_scan_final_fields("Summary", "Method", "Analysis", "Advice")
+    run_dir = state.get_run_dir()
+    assert json.loads((run_dir / "run.json").read_text())["llm_usage"]["cost"] == 1.4
+    assert [("$1.40" in text) for text in _read(run_dir).values()] == [shown, shown]
+
+
+def test_invalid_settings_hide_the_cost_and_do_not_stop_rendering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("AIRAIDER_REPORT_SHOW_COST", "perhaps")
+    run_dir = _run(tmp_path, llm_usage=USAGE)
+    assert run_report(["render", "app"]) == 0
+    assert not any("1.40" in text for text in _read(run_dir).values())
+    assert "does not show the LLM cost" in caplog.text
 
 
 @pytest.mark.parametrize("usage", [None, [], {}, {"cost": None}, {"cost": True}, {"cost": "1"}])
 def test_no_cost_is_shown_when_none_is_recorded(tmp_path: Path, usage: Any) -> None:
     run_dir = _run(tmp_path, llm_usage=usage)
-    assert run_report(["render", "app"]) == 0
+    assert run_report(["render", "app", "--show-cost"]) == 0
     assert not any(LABELS["llm_cost"]["en"] in text for text in _read(run_dir).values())
 
 
@@ -213,9 +277,27 @@ def test_targets_do_not_show_credentials() -> None:
 
 
 @pytest.mark.parametrize("lang", ["en", "ru"])
+def test_a_clean_record_without_evidence_is_named_in_the_report(tmp_path: Path, lang: str) -> None:
+    entry = {"surface": "/pay", "risk_area": "WSTG-APIT-01", "outcome": "no_issue_found"}
+    coverage = {"entries": [entry], "completeness": {"complete": True}}
+    run_dir = make_run(tmp_path, "app", [route()], record={"report_lang": lang}, coverage=coverage)
+    assert run_report(["render", "app"]) == 0
+    markdown = _read(run_dir)["penetration_test_report.md"]
+    assert LABELS["cov_no_evidence"][lang] in markdown
+    assert "/pay (WSTG-APIT-01)" in markdown
+
+
+@pytest.mark.parametrize("lang", ["en", "ru"])
 def test_a_paused_run_is_shown_as_incomplete(tmp_path: Path, lang: str) -> None:
     coverage = {
-        "entries": [{"surface": "/", "risk_area": "WSTG-APIT-01", "outcome": "no_issue_found"}],
+        "entries": [
+            {
+                "surface": "/",
+                "risk_area": "WSTG-APIT-01",
+                "outcome": "no_issue_found",
+                "evidence": "requests rejected",
+            }
+        ],
         "completeness": {"complete": True},
     }
     record = {"status": "paused", "pause": {"reason": "budget"}, "report_lang": lang}

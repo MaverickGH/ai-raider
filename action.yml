@@ -17,7 +17,7 @@ inputs:
     description: "LiteLLM model id for AIRAIDER_LLM (e.g. anthropic/claude-sonnet-5)."
     required: true
   max-budget:
-    description: "Hard cost cap in USD for the run."
+    description: "Cost limit in USD for the run. No new model call starts once it is reached; calls already running are still paid, so the spend can end slightly above it."
     required: false
     default: "10"
   model-price:

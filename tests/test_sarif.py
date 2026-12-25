@@ -333,11 +333,12 @@ def test_coverage_outcomes_map_to_their_sarif_kinds(tmp_path: Path) -> None:
             _coverage_entry(outcome="ruled_out", risk_area="XSS"),
             _coverage_entry(outcome="not_applicable", risk_area="XXE"),
             _coverage_entry(outcome="needs_follow_up", risk_area="SSRF"),
+            _coverage_entry(outcome="no_issue_found", risk_area="CSRF", evidence=""),
         ),
     )
     kinds = [result["kind"] for result in _read(tmp_path)["runs"][0]["results"]]
 
-    assert kinds == ["pass", "notApplicable", "open"]
+    assert kinds == ["pass", "notApplicable", "open", "open"]
 
 
 def test_reported_coverage_is_not_duplicated_as_a_pass(tmp_path: Path) -> None:

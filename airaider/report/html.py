@@ -193,7 +193,7 @@ def _header(context: AuditContext, counts: dict[str, int]) -> str:
         rows.append(_meta_row(t("m_started"), run_record["start_time"]))
     if run_record.get("end_time"):
         rows.append(_meta_row(t("m_completed"), run_record["end_time"]))
-    if cost := cost_field(run_record):
+    if cost := cost_field(context):
         rows.append(_meta_row(*cost))
     rows += [_meta_row(label, value) for label, value in branding_fields(context)]
 
@@ -441,11 +441,14 @@ def write_html_report(
     return path
 
 
-def write_html_report_from_dir(run_dir: Path, lang: str | None = None) -> Path:
+def write_html_report_from_dir(
+    run_dir: Path, lang: str | None = None, *, show_cost: bool | None = None
+) -> Path:
     """Regenerate ``report.html`` from a run directory's JSON artifacts.
 
     ``lang`` overrides the template language; otherwise the run's own
-    ``report_lang`` is used (falling back to the process default).
+    ``report_lang`` is used (falling back to the process default). ``show_cost``
+    overrides the setting of that name.
     """
     run_record = json.loads(read_text(run_dir / "run.json"))
     chosen = lang or run_record.get("report_lang")
@@ -457,10 +460,12 @@ def write_html_report_from_dir(run_dir: Path, lang: str | None = None) -> Path:
         vulns = []
     if not isinstance(vulns, list):
         vulns = []
+    findings = [v for v in vulns if isinstance(v, dict)]
     return write_html_report(
         run_dir,
         run_record,
         vulns,
         read_prose(run_dir),
         load_retest_document(run_dir, run_record),
+        load_context(run_dir, run_record, findings, show_cost=show_cost),
     )

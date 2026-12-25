@@ -105,9 +105,13 @@ def test_risk_area_matches_whole_phrases(area: str, tests: set[str]) -> None:
 # --- coverage matrix ----------------------------------------------------------------
 
 
-def _coverage(*entries: tuple[str, str], complete: bool = True) -> dict[str, Any]:
+def _coverage(
+    *entries: tuple[str, str], complete: bool = True, evidence: str = "tried it"
+) -> dict[str, Any]:
     return {
-        "entries": [{"surface": "/", "risk_area": a, "outcome": o} for a, o in entries],
+        "entries": [
+            {"surface": "/", "risk_area": a, "outcome": o, "evidence": evidence} for a, o in entries
+        ],
         "completeness": {"complete": complete},
     }
 
@@ -160,6 +164,14 @@ def test_a_missing_tool_counts_like_a_stopped_action(policy_too: bool) -> None:
     assert row.open_records == (2 if policy_too else 1)
 
 
+@pytest.mark.parametrize("outcome", ["no_issue_found", "ruled_out", "not_applicable"])
+def test_a_recorded_clean_result_of_a_check_that_did_not_run_is_not_tested(outcome: str) -> None:
+    """The ledger refuses such a record now, but runs of earlier versions hold them."""
+    coverage = _coverage(("WSTG-ATHN-01", outcome))
+    coverage["entries"][0]["evidence"] = "nmap is not installed in the sandbox"
+    assert _row(coverage, "ATHN").status == "not_tested"
+
+
 def test_a_category_with_stopped_work_only_is_not_tested_without_a_login_either() -> None:
     coverage = _coverage(("WSTG-ATHN-01", "no_issue_found"), ("WSTG-ATHZ-01", "not_applicable"))
     coverage["entries"][0][RESTRICTED_KEY] = HELD_BACK
@@ -189,6 +201,17 @@ def test_category_is_tested_only_when_every_test_is_closed_and_the_run_completed
     assert _row(_coverage(*entries, complete=False), "ERRH").status == PARTLY
     still_open = [*entries[:-1], (entries[-1][0], "needs_follow_up")]
     assert _row(_coverage(*still_open), "ERRH").status == PARTLY
+
+
+@pytest.mark.parametrize("evidence", ["", "  ", "n/a", "-", "None"])
+def test_a_clean_record_without_evidence_does_not_count_as_tested(evidence: str) -> None:
+    """Also for the ledger of a run from before evidence was asked for."""
+    entries = [(test, "no_issue_found") for test in _all_tests_of("ERRH")]
+    coverage = _coverage(*entries, evidence=evidence)
+    row = _row(coverage, "ERRH")
+    assert row.status == PARTLY
+    assert row.open_records == row.records == len(entries)
+    assert build_matrix(coverage, []).without_evidence == [f"/ ({test})" for test, _ in entries]
 
 
 @pytest.mark.parametrize("status", ["paused", "stopped", "failed", "interrupted", "running", None])

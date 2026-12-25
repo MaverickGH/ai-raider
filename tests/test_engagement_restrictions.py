@@ -114,7 +114,7 @@ async def test_a_refused_request_reaches_run_json_and_the_coverage_record(
             surface=surface,
             risk_area="SQL injection",
             outcome="no_issue_found",
-            evidence="",
+            evidence="Ten payloads, no change in the answer.",
             agent_id="a",
             agent_name="a",
         )

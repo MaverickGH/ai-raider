@@ -286,6 +286,16 @@ class ViewerSettings(BaseSettings):
     )
 
 
+class ReportSettings(BaseSettings):
+    model_config = _BASE_CONFIG
+
+    # Reports go to clients. What the scan cost, and on which models, is the operator's.
+    show_cost: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("AIRAIDER_REPORT_SHOW_COST"),
+    )
+
+
 class Settings(BaseSettings):
     model_config = _BASE_CONFIG
 
@@ -297,3 +307,4 @@ class Settings(BaseSettings):
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
     integrations: IntegrationSettings = Field(default_factory=IntegrationSettings)
     viewer: ViewerSettings = Field(default_factory=ViewerSettings)
+    report: ReportSettings = Field(default_factory=ReportSettings)

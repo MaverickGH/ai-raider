@@ -55,6 +55,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+from airaider.report.coverage_evidence import lacks_evidence
 from airaider.report.severity import severity_of
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
@@ -763,6 +764,8 @@ def _append_coverage(
         kind = _OUTCOME_TO_KIND.get(str(entry.get("outcome", "")))
         if kind is None:
             continue
+        if lacks_evidence(entry):
+            kind = "open"
         rule_id = _coverage_rule_id(str(entry.get("risk_area", "")))
         if rule_id not in rules_by_id:
             rule_index_by_id[rule_id] = len(rules_by_id)

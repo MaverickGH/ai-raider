@@ -63,3 +63,23 @@ def test_an_empty_ledger_still_warns_first() -> None:
 
     assert summary["coverage_recorded"] == 0
     assert "No coverage was recorded" in summary["coverage_warning"]
+
+
+def test_clean_records_without_evidence_are_reported_back_to_the_root_agent() -> None:
+    _record("SQL injection")
+    assert "coverage_without_evidence" not in _coverage_summary(_GRAPH)
+    _record_impl(
+        surface="/login",
+        risk_area="cross-site scripting",
+        outcome="no_issue_found",
+        evidence="",
+        agent_id="agent-1",
+        agent_name="injection-tester",
+    )
+
+    summary = _coverage_summary(_GRAPH)
+
+    assert summary["coverage_without_evidence"] == [
+        {"surface": "/login", "risk_area": "cross-site scripting"}
+    ]
+    assert "not as tested" in summary["coverage_evidence_warning"]

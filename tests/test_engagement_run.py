@@ -47,6 +47,7 @@ from airaider.interface import scan_setup
 from airaider.interface import utils as interface_utils
 from airaider.report.state import ReportState
 from airaider.runtime import backends, egress, session_manager
+from airaider.runtime.images import ImageNotBuiltError
 from airaider.tools.proxy import tools as proxy_tools
 from airaider.tools.web_search import tool as web_search
 from tests.test_runner_interrupt import _root_status, _wire_runner
@@ -609,7 +610,10 @@ def test_the_sandbox_gets_the_internal_network_and_nothing_else() -> None:
         ({"Driver": "bridge"}, "IPv4-only"),
         ({"Options": {"parent": "eth0"}}, "IPv4-only"),
         ({"env": True}, "does not control"),
-        ({"image": True}, "build-images.sh egress-gateway"),
+        (
+            {"image": True},
+            "egress gateway image .*:\n.*egress-gateway/build.sh",
+        ),
         ({"exited": b"nft rejected the ruleset"}, "did not start: nft rejected"),
         ({"exited": b'{"event": "fatal", "error": "no address"}\n'}, "did not start: no address$"),
     ],
@@ -693,7 +697,30 @@ def test_a_sandbox_on_another_network_is_refused() -> None:
     }
     with pytest.raises(egress.EgressError, match="not confined"):
         stack.attach("abc")
+    client.containers.create.assert_not_called()
+
+
+@pytest.mark.usefixtures("_clean_env")
+def test_a_gateway_image_that_went_away_is_not_pulled(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docker import errors  # noqa: PLC0415
+
+    client = fake_docker()
+    stack = stack_for(client)
+    client.containers.get.return_value.attrs = {
+        "NetworkSettings": {"Networks": {stack.network_name: {}}},
+        "HostConfig": {},
+    }
+    client.containers.create.side_effect = errors.ImageNotFound("no")
+    with pytest.raises(ImageNotBuiltError, match="egress gateway image"):
+        stack.attach("abc")
+
+    # An operator's own image from a registry is not fetched behind their back either.
+    client.images.get.side_effect = errors.ImageNotFound("no")
+    monkeypatch.setenv(egress.GATEWAY_IMAGE_ENV, "registry.example.com/gateway:1")
+    with pytest.raises(egress.EgressError, match="pull it yourself"):
+        stack_for(client).start()
     client.containers.run.assert_not_called()
+    client.images.pull.assert_not_called()
 
 
 def test_only_stacks_of_dead_local_processes_are_reaped(monkeypatch: pytest.MonkeyPatch) -> None:

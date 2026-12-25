@@ -48,6 +48,7 @@ from airaider.report.authentication import (
     session_gaps,
     without_gap_results,
 )
+from airaider.report.coverage_evidence import lacks_evidence
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
@@ -72,6 +73,7 @@ OUTCOME_LABELS: dict[str, str] = {
     "not_applicable": "Not applicable",
     "needs_follow_up": "Requires further review",
 }
+_NO_EVIDENCE_LABEL = "No evidence given"
 
 #: Statuses that mean the agent stopped early rather than finishing its task.
 _INCOMPLETE_AGENT_STATUSES = frozenset(
@@ -342,6 +344,20 @@ def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _no_evidence_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ledger rows that claim a clean result without saying how it is known."""
+    return [
+        {
+            "kind": "no_evidence_given",
+            "surface": entry.get("surface", ""),
+            "risk_area": entry.get("risk_area", ""),
+            "detail": "Closed as 'no issue found' without any evidence. Treat it as not tested.",
+        }
+        for entry in entries
+        if lacks_evidence(entry)
+    ]
+
+
 def _completeness(
     run_record: dict[str, Any],
     agents: list[dict[str, Any]],
@@ -437,7 +453,9 @@ def build_coverage_document(
             "surface": entry.get("surface", ""),
             "risk_area": entry.get("risk_area", ""),
             "outcome": entry.get("outcome", ""),
-            "outcome_label": OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
+            "outcome_label": _NO_EVIDENCE_LABEL
+            if lacks_evidence(entry)
+            else OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
             "evidence": entry.get("evidence", ""),
             "recorded_by": entry.get("agent_name", ""),
             "recorded_at": entry.get("created_at", ""),
@@ -465,6 +483,7 @@ def build_coverage_document(
     gaps = [
         *_unresolved_gaps(entries),
         *_restricted_gaps(ledger),
+        *_no_evidence_gaps(entries),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
         *authentication_gaps(run_record, entries),

@@ -244,8 +244,9 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         if self._budget_policy == "pause":
             self._pause_if_limited(context)
         else:
-            # A cost can arrive after ``on_llm_end``, so look again before paying.
-            self._stop_if_cost_unknown()
+            # The limit can be behind us already: a resume with a lower one, or a cost
+            # that arrived after ``on_llm_end``. Look again before paying.
+            self._stop_if_limited(context)
         context.context[LLM_TURN_KEY] = int(context.context.get(LLM_TURN_KEY, 0)) + 1
         try:
             self._maybe_warn_turns(context, input_items)
@@ -270,6 +271,40 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             raise BudgetPausedError(f"{reason}; pausing until the user continues")
         self.unknown_cost_reason = reason
         raise BudgetUnknownError(f"{reason}; stopping the scan")
+
+    def _stop_if_limited(self, context: RunContextWrapper[dict[str, Any]]) -> None:
+        """End the agent's work, before and after each paid call, once the limit is reached.
+
+        Calls that are already running on other agents still land and are paid for, so
+        the spend can end up above the limit.
+        """
+        report_state = get_global_report_state()
+        if self._max_budget_usd is None or report_state is None:
+            return
+        self._stop_if_cost_unknown()
+        cost = report_state.get_total_llm_cost()
+        if cost >= self._max_budget_usd:
+            if self._interactive:
+                raise BudgetPausedError(
+                    f"Scan budget of ${self._max_budget_usd:.2f} reached "
+                    f"(spent ${cost:.4f}); pausing until the user continues"
+                )
+            raise BudgetExceededError(
+                f"Token budget of ${self._max_budget_usd:.2f} exceeded (spent ${cost:.4f})"
+            )
+        ctx = context.context if isinstance(context.context, dict) else {}
+        is_root = ctx.get("parent_id") is None
+        if (
+            not self._interactive
+            and not is_root
+            and cost >= self._max_budget_usd * _SUBAGENT_BUDGET_RESERVE
+        ):
+            raise SubagentBudgetReservedError(
+                f"Sub-agent budget reserve reached: spent ${cost:.4f} of "
+                f"${self._max_budget_usd:.2f} "
+                f"(>= {round(_SUBAGENT_BUDGET_RESERVE * 100)}% reserve); stopping this "
+                "sub-agent so the root agent can finish the scan."
+            )
 
     def _pause_if_limited(self, context: RunContextWrapper[dict[str, Any]]) -> None:
         """Park the agent before a paid call when the scan is at its limit or paused.
@@ -403,25 +438,4 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             # the agent parks before its next call, in ``on_llm_start``.
             return
 
-        if self._max_budget_usd is not None:
-            self._stop_if_cost_unknown()
-            cost = report_state.get_total_llm_cost()
-            if cost >= self._max_budget_usd:
-                if self._interactive:
-                    raise BudgetPausedError(
-                        f"Scan budget of ${self._max_budget_usd:.2f} reached "
-                        f"(spent ${cost:.4f}); pausing until the user continues"
-                    )
-                raise BudgetExceededError(
-                    f"Token budget of ${self._max_budget_usd:.2f} exceeded (spent ${cost:.4f})"
-                )
-            is_root = ctx.get("parent_id") is None
-            if not self._interactive and not is_root:
-                reserve_limit = self._max_budget_usd * _SUBAGENT_BUDGET_RESERVE
-                if cost >= reserve_limit:
-                    raise SubagentBudgetReservedError(
-                        f"Sub-agent budget reserve reached: spent ${cost:.4f} of "
-                        f"${self._max_budget_usd:.2f} "
-                        f"(>= {round(_SUBAGENT_BUDGET_RESERVE * 100)}% reserve); stopping this "
-                        "sub-agent so the root agent can finish the scan."
-                    )
+        self._stop_if_limited(context)

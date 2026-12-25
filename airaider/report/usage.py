@@ -38,6 +38,9 @@ class LLMUsageLedger:
         # two are kept apart: one reported call must not hide the estimated ones.
         self._observed = _Tally()
         self._estimated: dict[bool, _Tally] = {True: _Tally(), False: _Tally()}
+        # Streams that ended early. Neither LiteLLM nor the SDK reports them, so they
+        # are always added and never decide which of the tallies above counts.
+        self._unfinished = _Tally()
         self._acknowledged_unpriced = 0
 
     def record(
@@ -64,13 +67,11 @@ class LLMUsageLedger:
         if model:
             metadata["model"] = model
 
-        estimated = 0.0 if self._is_free(model) else _estimate_litellm_cost(usage, model)
-        reference = False
-        if estimated is None:
-            estimated = _reference_cost(usage, model)
-            reference = estimated is not None
+        estimated, reference = (
+            (0.0, False) if self._is_free(model) else _estimated_cost(usage, model)
+        )
         tally = self._estimated[_reports_through_litellm(model)]
-        requests = max(1, _int_or_zero(usage.requests))
+        requests = _answered_requests(usage)
         if estimated is None:
             tally.unpriced += requests
         else:
@@ -81,6 +82,23 @@ class LLMUsageLedger:
             )
 
         return True
+
+    def record_unfinished(self, *, model: str, usage: Usage, estimated: bool) -> None:
+        """Add a streamed call that broke off; ``estimated`` if ``usage`` is our own count.
+
+        Its tokens stay out of the token totals, which hold what providers reported.
+        """
+        if self._is_free(model):
+            return
+        cost, reference = _estimated_cost(usage, model)
+        tally = self._unfinished
+        tally.unfinished += 1
+        if cost is None:
+            tally.unpriced += 1
+            return
+        tally.add(cost, 1, reference=reference)
+        if estimated:
+            tally.unfinished_cost += cost
 
     def _is_free(self, model: str | None) -> bool:
         if self.zero_cost and not _is_paid_dedupe_model(model):
@@ -101,10 +119,10 @@ class LLMUsageLedger:
     def acknowledge_unpriced(self) -> None:
         self._acknowledged_unpriced = self.unpriced_requests
 
-    def _tallies(self) -> tuple[_Tally, _Tally, _Tally]:
+    def _tallies(self) -> tuple[_Tally, ...]:
         observed = self._observed
         routed = observed if observed.priced or observed.unpriced else self._estimated[True]
-        return self._prior, self._estimated[False], routed
+        return self._prior, self._estimated[False], routed, self._unfinished
 
     @property
     def priced_requests(self) -> int:
@@ -130,6 +148,16 @@ class LLMUsageLedger:
         return _round_cost(sum(tally.reference_cost for tally in self._tallies()))
 
     @property
+    def unfinished_requests(self) -> int:
+        """Streamed calls that ended before the provider reported their usage."""
+        return sum(tally.unfinished for tally in self._tallies())
+
+    @property
+    def unfinished_cost(self) -> float:
+        """The part of :attr:`total_cost` that we estimated for such calls."""
+        return _round_cost(sum(tally.unfinished_cost for tally in self._tallies()))
+
+    @property
     def total_cost(self) -> float:
         return _round_cost(sum(tally.cost for tally in self._tallies()))
 
@@ -138,9 +166,11 @@ class LLMUsageLedger:
         record["cost"] = self.total_cost
         record["priced_requests"] = self.priced_requests
         record["unpriced_requests"] = self.unpriced_requests
-        record["cost_is_estimate"] = self.reference_requests > 0
+        record["cost_is_estimate"] = self.reference_requests > 0 or self.unfinished_cost > 0
         record["reference_priced_requests"] = self.reference_requests
         record["reference_priced_cost"] = self.reference_cost
+        record["unfinished_requests"] = self.unfinished_requests
+        record["unfinished_cost"] = self.unfinished_cost
         record["agents"] = []
 
         weights = self._cost_weights()
@@ -203,6 +233,8 @@ class LLMUsageLedger:
             unpriced=_int_or_zero(raw_usage.get("unpriced_requests")),
             reference=_int_or_zero(raw_usage.get("reference_priced_requests")),
             reference_cost=_float_or_zero(raw_usage.get("reference_priced_cost")),
+            unfinished=_int_or_zero(raw_usage.get("unfinished_requests")),
+            unfinished_cost=_float_or_zero(raw_usage.get("unfinished_cost")),
         )
         self.acknowledge_unpriced()
 
@@ -240,6 +272,9 @@ class _Tally:
     # The part of ``priced`` and ``cost`` that our own price table gave.
     reference: int = 0
     reference_cost: float = 0.0
+    # Streams that ended early, and the part of ``cost`` estimated for them.
+    unfinished: int = 0
+    unfinished_cost: float = 0.0
 
     def add(self, cost: float, requests: int, *, reference: bool) -> None:
         self.cost += cost
@@ -279,6 +314,27 @@ def _usage_has_activity(usage: Usage) -> bool:
         or usage.total_tokens
         or usage.request_usage_entries
     )
+
+
+def _answered_requests(usage: Usage) -> int:
+    """How many calls the tokens in ``usage`` belong to.
+
+    The SDK adds the attempts it retried as requests without tokens. They are not
+    priced calls; the ones that had started are counted by ``record_unfinished``.
+    """
+    answered = sum(
+        1 for entry in usage.request_usage_entries if entry.input_tokens or entry.output_tokens
+    )
+    return answered or max(1, _int_or_zero(usage.requests))
+
+
+def _estimated_cost(usage: Usage, model: str | None) -> tuple[float | None, bool]:
+    """The cost of ``usage``, and whether it comes from our own price table."""
+    cost = _estimate_litellm_cost(usage, model)
+    if cost is not None:
+        return cost, False
+    cost = _reference_cost(usage, model)
+    return cost, cost is not None
 
 
 def _estimate_litellm_cost(usage: Usage, model: str | None) -> float | None:

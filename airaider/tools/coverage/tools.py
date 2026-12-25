@@ -30,7 +30,7 @@ from airaider.authn import active_auth, sandbox_auth
 from airaider.authn.redaction import redact, redact_file_text
 from airaider.core.run_files import read_text, write_text
 from airaider.report.authentication import in_gap
-from airaider.report.coverage_matrix import TOOL_UNAVAILABLE
+from airaider.report.coverage_evidence import NO_EVIDENCE, lacks_evidence, not_run_wording
 from airaider.report.masking import mask_shared, mask_text
 
 
@@ -164,12 +164,28 @@ def _validate(
             f"evidence is required for outcome '{normalized}' - name the specific control, "
             "the reason it does not apply, or what is still missing"
         )
-    elif normalized != "needs_follow_up" and TOOL_UNAVAILABLE in evidence.lower():
+    elif normalized != "needs_follow_up" and (wording := not_run_wording(normalized, evidence)):
         errors.append(
-            f"'{TOOL_UNAVAILABLE}' means the check did not run, so it cannot close as "
-            f"'{normalized}' - use needs_follow_up, or give the evidence of the test that did run"
+            f"'{wording}' reads as if the check did not run, so it cannot close as "
+            f"'{normalized}' - use needs_follow_up, or give the evidence of the test that did "
+            "run. If the words describe the target, say where, e.g. 'not installed on the target'"
         )
     return normalized, errors
+
+
+def _shown_outcome(entry: dict[str, Any]) -> str:
+    """The outcome as agents, the TUI and the viewer see it."""
+    return NO_EVIDENCE if lacks_evidence(entry) else str(entry.get("outcome", ""))
+
+
+def _closed_result(entry: dict[str, Any], message: str) -> dict[str, Any]:
+    result = {"success": True, "outcome": _shown_outcome(entry), "message": message}
+    if lacks_evidence(entry):
+        result["warning"] = (
+            "No evidence given, so the report shows this record as 'no evidence given' and does "
+            "not count it as tested. Say what you tested and what came back with update_coverage."
+        )
+    return result
 
 
 def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, Any]] | None:
@@ -301,10 +317,8 @@ def _record_impl(
         entry["surface"],
     )
     return {
-        "success": True,
+        **_closed_result(entry, f"Coverage recorded for '{entry['surface']}' ({normalized})"),
         "entry_id": entry_id,
-        "outcome": normalized,
-        "message": f"Coverage recorded for '{entry['surface']}' ({normalized})",
     }
 
 
@@ -340,9 +354,9 @@ def _update_impl(
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
 
-        previous_outcome = str(existing.get("outcome", ""))
+        previous_outcome = _shown_outcome(existing)
         superseded: dict[str, Any] = {
-            "outcome": previous_outcome,
+            "outcome": existing.get("outcome", ""),
             "recorded_at": existing.get("created_at", ""),
         }
         if existing.get("evidence"):
@@ -357,6 +371,9 @@ def _update_impl(
         existing["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         if evidence.strip():
             existing["evidence"] = evidence.strip()
+        elif normalized == "no_issue_found" and superseded["outcome"] != normalized:
+            # The reason why it was open does not prove that nothing is there.
+            existing.pop("evidence", None)
         if used:
             existing["identities"] = _clean_identities([*existing.get("identities", []), *used])
         if agent_id:
@@ -364,6 +381,7 @@ def _update_impl(
         if agent_name:
             existing["agent_name"] = agent_name
         _persist_locked()
+        updated = dict(existing)
     logger.info(
         "Coverage updated: id=%s %s -> %s surface=%s",
         key,
@@ -371,15 +389,14 @@ def _update_impl(
         normalized,
         surface,
     )
+    message = (
+        f"'{surface}' ({risk_area}) moved from {previous_outcome} to {normalized}. "
+        "The previous state is kept as history."
+    )
     return {
-        "success": True,
+        **_closed_result(updated, message),
         "entry_id": key,
         "previous_outcome": previous_outcome,
-        "outcome": normalized,
-        "message": (
-            f"'{surface}' ({risk_area}) moved from {previous_outcome} to {normalized}. "
-            "The previous state is kept as history."
-        ),
     }
 
 
@@ -407,7 +424,7 @@ def _list_impl(
             "entry_id": entry.get("entry_id"),
             "surface": entry.get("surface", ""),
             "risk_area": entry.get("risk_area", ""),
-            "outcome": entry.get("outcome", ""),
+            "outcome": _shown_outcome(entry),
             "created_at": entry.get("created_at", ""),
         }
         if entry.get("identities"):
@@ -474,6 +491,9 @@ async def record_coverage(
 
     - ``reported`` — you confirmed an issue and filed a report for it.
     - ``no_issue_found`` — you tested this properly and found nothing.
+      Say in ``evidence`` what you tested and what came back. Without
+      it the report shows "no evidence given" instead, and the area does
+      not count as tested.
     - ``ruled_out`` — you had a specific candidate and disproved it. The
       ``evidence`` must name the control that makes it safe, at a
       location, and confirm it runs on every attacker-reachable path.
@@ -502,9 +522,11 @@ async def record_coverage(
         outcome: One of ``reported`` / ``no_issue_found`` /
             ``ruled_out`` / ``not_applicable`` / ``needs_follow_up``.
         evidence: How you know. Required for ``ruled_out``,
-            ``not_applicable``, and ``needs_follow_up``; recommended
-            otherwise. Keep it to a sentence or two — name the control,
-            the test performed, or the missing piece.
+            ``not_applicable``, and ``needs_follow_up``; without it
+            ``no_issue_found`` does not count as tested. Keep it to a
+            sentence or two — name the control, the test performed, or
+            the missing piece. Evidence that says the check did not run
+            or its tool is missing cannot close a check as clean.
         identities: Test identities you sent requests as, including
             ``anonymous`` (e.g. ``["admin", "user_a", "anonymous"]``).
             Pass it whenever the run has test identities, above all for
@@ -568,7 +590,8 @@ async def update_coverage(
         outcome: The new outcome — ``reported`` / ``no_issue_found`` /
             ``ruled_out`` / ``not_applicable`` / ``needs_follow_up``.
         evidence: How you know, now. Required for ``ruled_out``,
-            ``not_applicable``, and ``needs_follow_up``. Say what
+            ``not_applicable``, and ``needs_follow_up``; without it
+            ``no_issue_found`` does not count as tested. Say what
             changed, not just what you concluded — the reader needs to
             know why this closed differently the second time.
         identities: Test identities you used for this new conclusion.

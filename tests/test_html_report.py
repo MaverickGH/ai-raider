@@ -56,7 +56,7 @@ def test_render_includes_findings_and_counts() -> None:
     assert "Critical: 1" in html
     assert "Low: 1" in html
     assert "exec body" in html
-    assert "$7.25" in html
+    assert "7.25" not in html
 
 
 def test_user_content_is_escaped() -> None:
@@ -76,7 +76,7 @@ def test_no_findings_message() -> None:
 def test_report_lang_switches_labels() -> None:
     set_report_lang("ru")
     html = render_html_report(RUN_RECORD, VULNS, None)
-    assert "Стоимость LLM" in html
+    assert "Находки" in html
     assert 'lang="ru"' not in html  # run_record has no report_lang -> default lang attr
 
 
@@ -92,4 +92,4 @@ def test_write_from_dir_honors_run_report_lang(tmp_path) -> None:
     assert out.exists()
     html = out.read_text(encoding="utf-8")
     assert 'lang="ru"' in html
-    assert "Стоимость LLM" in html
+    assert "Находки" in html

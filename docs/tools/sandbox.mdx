@@ -107,15 +107,21 @@ Prowler takes 1.4 GB. Leave out a group with `--build-arg WITH_AD=0`, `WITH_CLOU
 `./containers/build-sandbox.sh --tools --build-arg WITH_GCLOUD=0`. The build starts every tool once
 and fails if one does not run; the versions are in `/opt/tools/versions.txt` inside the image.
 
-Python tools and direct downloads have fixed versions and checksums. The clients from Kali packages
+Python tools and direct downloads have fixed versions and checksums. A few Python packages have no
+ready-made wheel and are built from source; they are named in `containers/Dockerfile.tools`, and the
+tools that build them are locked with checksums in `containers/tools/build.txt`. Any other package
+without a wheel, or a build tool that is not locked, stops the image build. The clients from Kali packages
 have the version Kali offers on the day of the build. To change a version, edit
 `containers/tools/*.in` and run `./containers/tools/update-locks.sh`, or edit
 `containers/Dockerfile.tools`.
 
 Some tools that skills mention are in neither image, among them `hashcat`, `john`, Responder,
 Coercer, `kerbrute`, `helm`, `kube-bench`, `checkov` and `tfsec`. When a tool is missing and an agent
-can neither install nor replace it, the check appears in the coverage as "not tested: tool
-unavailable", never as a clean result.
+can neither install nor replace it, the agent is told to record the check as open, with the reason
+"not tested: tool unavailable". The coverage ledger refuses to close a check as clean when its
+evidence uses the usual English or Russian wording for a check that did not run or a tool that is
+missing. It cannot recognize every wording. A check that is closed as "no issue found" without any
+evidence is shown as "no evidence given" and does not count as tested.
 
 <Note>
   The tools of the default image are pre-configured and ready to use. The agent selects the appropriate tool based on the vulnerability being tested.

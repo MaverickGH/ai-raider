@@ -7,14 +7,43 @@ import shlex
 import shutil
 import subprocess  # nosec B404 - runs a script of this checkout
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from docker.errors import ContainerError, ImageNotFound
 
 from airaider.config.settings import RuntimeSettings
 
 
-# Repository of each such image, and the script under containers/ that builds it.
-_BUILD_SCRIPTS = {"ai-raider-sandbox": "build-sandbox.sh"}
-# The same for images that are not a sandbox, with their name for check-image.sh.
-_OTHER_IMAGES = {"ai-raider-egress-gateway": "egress-gateway"}
+if TYPE_CHECKING:
+    from docker import DockerClient
+
+
+class _LocalImage(NamedTuple):
+    name: str  # for build-images.sh and check-image.sh
+    title: str
+    script: str  # under containers/
+    variable: str  # the setting that names another image
+
+
+# Every image that has to be built here, by repository.
+_LOCAL_IMAGES = {
+    "ai-raider-sandbox": _LocalImage(
+        "sandbox", "sandbox image", "build-sandbox.sh", "AIRAIDER_IMAGE"
+    ),
+    "ai-raider-egress-gateway": _LocalImage(
+        "egress-gateway",
+        "egress gateway image",
+        "egress-gateway/build.sh",
+        "AIRAIDER_EGRESS_GATEWAY_IMAGE",
+    ),
+}
+# Hosts that all mean Docker Hub, where a name without a host is looked up.
+_DOCKER_HUB = {
+    "docker.io",
+    "index.docker.io",
+    "registry-1.docker.io",
+    "registry.hub.docker.com",
+}
 # Ending of the tag of the variant that ``build-sandbox.sh --tools`` builds.
 _TOOLS_SUFFIX = "-tools"
 _CHECK_TIMEOUT_S = 20
@@ -30,10 +59,11 @@ class ImageNotBuiltError(RuntimeError):
     """A locally built image is missing; the message names the command that builds it."""
 
     def __init__(self, image: str) -> None:
+        local = _LOCAL_IMAGES[_repository(image)]
         super().__init__(
-            f"The sandbox image {image} is not on this machine. It is not published in a "
+            f"The {local.title} {image} is not on this machine. It is not published in a "
             f"registry; build it once with:\n  {build_command(image)}\n"
-            "To use another image, set AIRAIDER_IMAGE."
+            f"To use another image, set {local.variable}."
         )
         self.image = image
 
@@ -43,8 +73,16 @@ def _containers() -> Path:
 
 
 def _repository(image: str) -> str:
-    name = image.split("@", 1)[0]
-    head, _, tail = name.rpartition("/")
+    """The name of ``image`` without tag and digest, as short as Docker allows.
+
+    ``docker.io/library/x:1`` and ``x`` are the same repository. ``is_built_locally`` in
+    scripts/install.sh follows the same rules.
+    """
+    name = image.split("@", 1)[0].lower()
+    host, separator, rest = name.partition("/")
+    if separator and host.removesuffix(":443") in _DOCKER_HUB:
+        name = rest
+    head, _, tail = name.removeprefix("library/").rpartition("/")
     return f"{head}/{tail.split(':', 1)[0]}" if head else tail.split(":", 1)[0]
 
 
@@ -54,20 +92,57 @@ def is_built_locally(image: str) -> bool:
     A pull would send the name to Docker Hub, where anyone could publish an image
     under it.
     """
-    return _repository(image) in _BUILD_SCRIPTS
+    return _repository(image) in _LOCAL_IMAGES
+
+
+def run_without_pull(client: DockerClient, image: str, **options: Any) -> bytes:
+    """Run a container of ``image`` to its end, remove it and return its output.
+
+    ``client.containers.run`` pulls an image that is missing, and a check before it does
+    not help when the image goes away in between. ``containers.create``, which takes the
+    same ``options``, never pulls: call it directly for a container that keeps running.
+
+    Raises ``ImageNotBuiltError`` or docker's ``ImageNotFound`` for a missing image, and
+    docker's ``ContainerError`` for an exit code other than 0.
+    """
+    try:
+        container = client.containers.create(image, **options)
+    except ImageNotFound:
+        if is_built_locally(image):
+            raise ImageNotBuiltError(image) from None
+        raise
+    try:
+        container.start()
+        status = container.wait()["StatusCode"]
+        output = b""
+        # Docker refuses to read the log of a container that keeps none.
+        if container.attrs["HostConfig"]["LogConfig"]["Type"] != "none":
+            output = container.logs(stdout=status == 0, stderr=status != 0)
+        if status != 0:
+            raise ContainerError(container, status, options.get("command"), image, output)
+        return output
+    finally:
+        container.remove(force=True, v=True)
 
 
 def build_command(image: str) -> str:
     """The shell command that builds ``image``."""
-    script = _BUILD_SCRIPTS[_repository(image)]
+    local = _LOCAL_IMAGES[_repository(image)]
+    script = local.script
     path = _containers() / script
     if path.is_file():
         command = shlex.quote(str(path))
     else:
         # A packaged binary has no build files next to it.
         command = f"git clone {_SOURCE_URL} && ./ai-raider/containers/{script}"
-    default = RuntimeSettings.model_fields["image"].default
-    if image.endswith(_TOOLS_SUFFIX):
+    if local.name == "egress-gateway":
+        # The gateway's module imports this one.
+        from airaider.runtime.egress import DEFAULT_GATEWAY_IMAGE  # noqa: PLC0415
+
+        default = DEFAULT_GATEWAY_IMAGE
+    else:
+        default = RuntimeSettings.model_fields["image"].default
+    if local.name == "sandbox" and image.endswith(_TOOLS_SUFFIX):
         command += " --tools"
         default += _TOOLS_SUFFIX
     if image == default:
@@ -85,12 +160,12 @@ def rebuild_command_if_stale(image: str) -> str | None:
     """
     script = _containers() / "check-image.sh"
     bash = shutil.which("bash")
-    name = "sandbox" if is_built_locally(image) else _OTHER_IMAGES.get(_repository(image))
-    if bash is None or name is None or not script.is_file():
+    local = _LOCAL_IMAGES.get(_repository(image))
+    if bash is None or local is None or not script.is_file():
         return None
     try:
         result = subprocess.run(  # noqa: S603  # nosec B603
-            [bash, str(script), image, name],
+            [bash, str(script), image, local.name],
             capture_output=True,
             text=True,
             timeout=_CHECK_TIMEOUT_S,

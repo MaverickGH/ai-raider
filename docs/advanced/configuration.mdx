@@ -185,6 +185,10 @@ These settings belong to the check described in [Action approvals](/usage/action
   Set to `True` to use the model prices that ship with LiteLLM instead of downloading the current list at start. Set it in the environment, not in the config file. New models then have no price, and a scan with `--max-budget` refuses to start on them unless you give one.
 </ParamField>
 
+<ParamField path="AIRAIDER_REPORT_SHOW_COST" default="false" type="boolean">
+  Set to `true` to state the LLM cost and the AI model names in the Markdown, HTML and PDF reports. They are left out by default, because reports go to clients. The console, `run.json` and the local web viewer always show them. See [Audit-Ready Reports](/usage/audit-reports#llm-cost-and-model-names).
+</ParamField>
+
 <ParamField path="AIRAIDER_APP_URL" type="string">
   Base URL of your own relay for the viewer's email features: verification, encrypted report delivery and feedback. With a relay, past runs in the viewer need a verified email. Unset by default: these features are hidden and the viewer contacts no server.
 </ParamField>

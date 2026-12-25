@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from airaider.report.coverage_evidence import TOOL_UNAVAILABLE, not_tested_wording
 from airaider.tools.coverage import tools as coverage_tools
 from airaider.tools.coverage.tools import (
     _list_impl,
@@ -19,6 +21,77 @@ from airaider.tools.coverage.tools import (
     hydrate_coverage_from_disk,
     outcome_counts,
 )
+
+
+# What an agent writes when the check did not run, and what looks similar but is a result.
+NOT_RUN = [
+    "not tested: tool unavailable (hashcat)",
+    "hashcat is not installed, so this was not tested",
+    "Not tested - tool unavailable",
+    "not tested:  tool unavailable",
+    "Tool not available in the sandbox",
+    "The required tool was not installed.",
+    "hashcat: command not found",
+    "bash: line 1: kerbrute: command not found",
+    "command not found",
+    "hashcat not installed",
+    "hashcat and john are not installed in the sandbox",
+    "hashcat is not available, password hashes from the target were not cracked",
+    "Could not run certipy against the DC.",
+    "nxc could not be installed",
+    "This endpoint wasn't tested",
+    "Never tested due to time",
+    "Could not be tested without credentials",
+    "The test was not run",
+    "hashcat is not installed on the sandbox host",
+    "Left untested for lack of time",
+    "nuclei (tool) unavailable",
+    "hashcat не установлен",
+    "Не тестировалось: инструмент недоступен",
+    "не проверено, нет hashcat",
+    "Инструмент hashcat отсутствует в песочнице",
+    "Проверить не удалось: certipy не найден",
+    "не удалось проверить",
+    "Проверка не проводилась",
+    "Утилита недоступна",
+    "Не удалось запустить sqlmap",
+    "команда не найдена",
+    "Проверка не выполнена из-за отсутствия john",
+]
+RAN = [
+    "tested that hashcat is not installed on the target",
+    "Verified that nmap is not available on any host.",
+    "Checked whether kubectl is installed; kubectl is not installed in the pod.",
+    "On the target host, tcpdump is not installed.",
+    "Redis is not installed, so there is no unauthenticated access.",
+    "WordPress is not installed on this server",
+    "The phpMyAdmin plugin is not installed",
+    'Injected ;id - the server answered "command not found" for none of 40 payloads',
+    "Sent `;foo`; the response never contained 'command not found'.",
+    "The admin tool is not available without a login.",
+    "sqlmap found nothing; SQL injection not found in 14 parameters",
+    "sqlmap could not find an injection",
+    "nuclei missing-headers templates returned no match",
+    "gitleaks not found any secrets",
+    "Ran gitleaks and trufflehog, no secrets found",
+    "hashcat is not installed; used john instead, no weak password in 200 hashes",
+    "No parameter was left untested.",
+    "Payload is not executed; output is encoded by the template engine",
+    "Tested with two tenants; both received 403.",
+    "Page not found for unauthenticated users",
+    "The tool list endpoint is unavailable to anonymous users",
+    "Signature is checked before parsing",
+    "Debug tools are unavailable for normal users",
+    "Проверено, что hashcat не установлен на сервере",
+    "Проверено 14 параметров, ошибок SQL нет",
+    "Redis не установлен, поэтому неприменимо",
+    "Ни один параметр не найден уязвимым; sqlmap ничего не нашёл",
+    "Страница администратора недоступна без входа",
+    "hashcat не установлен, проверено вручную по словарю",
+    "Сервер не проверяет заголовок, но значение не используется",
+    "Непроверенных параметров не осталось",
+    "XML parser disables entities, not vulnerable",
+]
 
 
 @pytest.fixture(autouse=True)
@@ -314,4 +387,65 @@ def test_the_skills_and_the_ledger_use_the_same_wording() -> None:
     ]
     for name in names:
         text = (package / name).read_text(encoding="utf-8")
-        assert coverage_tools.TOOL_UNAVAILABLE in text, name
+        assert TOOL_UNAVAILABLE in text, name
+
+
+@pytest.mark.parametrize("outcome", ["no_issue_found", "ruled_out", "not_applicable"])
+@pytest.mark.parametrize("evidence", NOT_RUN)
+def test_a_check_that_did_not_run_is_not_a_clean_result(outcome: str, evidence: str) -> None:
+    rejected = _record(outcome=outcome, evidence=evidence)
+    assert rejected["success"] is False
+    assert "needs_follow_up" in rejected["errors"][0]
+    assert _record(outcome="needs_follow_up", evidence=evidence)["success"] is True
+
+
+@pytest.mark.parametrize("evidence", RAN)
+def test_a_missing_program_on_the_target_is_a_result(evidence: str) -> None:
+    assert _record(evidence=evidence)["success"] is True
+
+
+def test_the_tools_that_skills_check_for_are_known_to_the_ledger() -> None:
+    skills = Path(coverage_tools.__file__).parents[2] / "skills"
+    lists = [
+        match.group(1).split()
+        for path in skills.rglob("*.md")
+        for match in re.finditer(r"for t in ([^;]+); do command -v", path.read_text("utf-8"))
+    ]
+    assert len(lists) >= 7
+    for tool in {tool for names in lists for tool in names}:
+        assert not_tested_wording(f"{tool} is not installed"), tool
+
+
+def test_a_clean_outcome_without_evidence_is_shown_as_such() -> None:
+    recorded = _record(evidence=" ")
+    assert recorded["success"] is True
+    assert recorded["outcome"] == "no_evidence_given"
+    assert "not count it as tested" in recorded["warning"]
+    listed = _list_impl(outcome="no_issue_found", surface=None, caller_agent_id=None)
+    assert [entry["outcome"] for entry in listed["entries"]] == ["no_evidence_given"]
+
+    updated = _update_impl(
+        entry_id=recorded["entry_id"],
+        outcome="no_issue_found",
+        evidence="Two tenants, both received 403.",
+        agent_id=None,
+        agent_name=None,
+    )
+    assert updated["previous_outcome"] == "no_evidence_given"
+    assert updated["outcome"] == "no_issue_found"
+    assert "warning" not in updated
+
+
+def test_the_reason_a_check_was_open_is_no_evidence_that_it_is_clean() -> None:
+    recorded = _record(outcome="needs_follow_up", evidence="not tested: tool unavailable (hashcat)")
+    updated = _update_impl(
+        entry_id=recorded["entry_id"],
+        outcome="no_issue_found",
+        evidence="",
+        agent_id=None,
+        agent_name=None,
+    )
+    assert updated["outcome"] == "no_evidence_given"
+    entry = get_coverage_entries()[0]
+    assert "evidence" not in entry
+    assert entry["history"][0]["evidence"] == "not tested: tool unavailable (hashcat)"

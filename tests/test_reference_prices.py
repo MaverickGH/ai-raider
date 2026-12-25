@@ -270,9 +270,9 @@ def test_reports_and_the_console_say_estimate(state: ReportState, lang: str, lab
     usage = state.get_total_llm_usage()
     try:
         set_report_lang(lang)
-        assert label in _header(AuditContext({"llm_usage": usage}, []), {})
+        assert label in _header(AuditContext({"llm_usage": usage}, [], show_cost=True), {})
         exact = {**usage, "cost_is_estimate": False}
-        assert label not in _header(AuditContext({"llm_usage": exact}, []), {})
+        assert label not in _header(AuditContext({"llm_usage": exact}, [], show_cost=True), {})
     finally:
         set_report_lang("en")
     assert "(estimate)" in build_final_stats_text(state).plain

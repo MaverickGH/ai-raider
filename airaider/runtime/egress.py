@@ -52,6 +52,7 @@ from airaider.engagement.policy import (
     EngagementError,
     TestingWindowClosedError,
 )
+from airaider.runtime.images import ImageNotBuiltError, is_built_locally, run_without_pull
 
 
 if TYPE_CHECKING:
@@ -303,9 +304,11 @@ class EgressStack:
         try:
             self.client.images.get(self.image)
         except docker_errors.ImageNotFound:
+            if is_built_locally(self.image):
+                raise EgressError(str(ImageNotBuiltError(self.image))) from None
             raise EgressError(
-                f"the egress gateway image {self.image} is missing. "
-                "Build it with ./containers/build-images.sh egress-gateway"
+                f"the egress gateway image {self.image} is missing. AI-Raider does not download "
+                f"it: pull it yourself, or unset {GATEWAY_IMAGE_ENV} to use the default image"
             ) from None
 
     @staticmethod
@@ -427,7 +430,9 @@ class EgressStack:
         networks = set(container.attrs["NetworkSettings"]["Networks"])
         if networks != {self.network_name} or container.attrs["HostConfig"].get("Privileged"):
             raise EgressError(f"the sandbox is not confined to its network (found {networks})")
-        self.client.containers.run(
+        # Not containers.run: it pulls an image that went away since the start of the scan.
+        run_without_pull(
+            self.client,
             self.image,
             entrypoint=["ip"],
             command=["route", "replace", "default", "via", self.gateway_ip],
@@ -435,7 +440,6 @@ class EgressStack:
             cap_drop=["ALL"],
             cap_add=["NET_ADMIN"],
             labels=self.labels,
-            remove=True,
         )
 
     def close(self, log_path: Path | None = None) -> None:

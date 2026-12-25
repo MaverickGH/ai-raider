@@ -408,6 +408,7 @@ Examples:
         help=(
             "Maximum LLM cost in USD (> 0). A scan that reaches it stops unfinished; a headless "
             "run then exits 1, or 2 with findings. "
+            "Calls already running are still paid, so the spend can end above it. "
             "Graduated wrap-up warnings are sent to all agents as it is approached."
         ),
     )

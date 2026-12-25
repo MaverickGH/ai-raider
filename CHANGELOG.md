@@ -64,7 +64,7 @@ All notable changes to this project are documented here. The format follows
 - A small price list of our own for the models named in the documentation, used only when the
   provider, `--model-price` and LiteLLM give no price. Newer LiteLLM versions have none for
   `openrouter/z-ai/glm-5.3`. Such a cost is marked as an estimate in `run.json`, the console, the
-  reports and the web viewer. The Markdown and PDF reports now state the LLM cost.
+  web viewer, and reports that show the cost.
 - One sandbox image everywhere: `setup.sh`, `scripts/install.sh` and the GitHub Action build
   `ai-raider-sandbox:0.1.0` locally, which the program uses by default. The action could not run
   on a clean runner before. A missing image stops the scan with the build command instead of
@@ -108,6 +108,11 @@ All notable changes to this project are documented here. The format follows
 - Reports follow the engagement policy: work outside of the scope, or stopped by the policy or by
   action approvals, is never shown as tested in the coverage matrix, and the limitations name what was
   forbidden, what was stopped and whether network enforcement was lost.
+- **Reports no longer state the LLM cost or the AI model names by default**, because they go to
+  clients. `report.html` showed the cost before. `AIRAIDER_REPORT_SHOW_COST=true` (environment or
+  config file) or `ai-raider report render --show-cost` puts both into Markdown, HTML and PDF. The
+  console, `run.json` and the local web viewer still show them, and every report still says that
+  the test was AI-assisted.
 - **Exit codes:** a headless scan exits `0` only when it finished with a final report. A scan that
   stopped at `--max-budget`, was refused by the model, failed or ended early now exits `1` (`2` with
   findings that count). Before, a budget stop or a refusal exited `0`. The console and the report
@@ -163,6 +168,17 @@ All notable changes to this project are documented here. The format follows
 - When Caido fails to start, a pass-through proxy keeps the sandbox's traffic working, and the
   failure is logged.
 - Cancelling a scan while its sandbox is being created no longer leaves the container behind.
+- A streamed model answer that stalls, breaks off or is cancelled counts toward `--max-budget`, as an
+  estimate from its input and the text received so far, or as a call without a cost when no price is
+  known. Such calls were missing completely while the turn was repeated. `run.json` has them in
+  `llm_usage.unfinished_requests` and `unfinished_cost`.
+- The coverage ledger refuses to close a check as clean when its evidence says, in the usual English
+  or Russian wording, that the check did not run or its tool was missing. It knew one exact phrase.
+  "No issue found" without evidence is shown as "no evidence given" in the reports, SARIF, the TUI
+  and the web viewer, and does not count as tested; this also applies to existing runs.
+- A scan that is already at `--max-budget`, for example a resume with a lower limit, no longer pays
+  for one more call per agent before it stops. The docs, `--help` and the action call the budget a
+  limit that running calls can exceed, not a hard cap.
 - A severity that is not on the scale fails the build, but was shown as "info" or "low". It is now
   "Unknown" in the console and every report, and `warning` in SARIF. The PDF counts "info" findings
   separately. `informational` is the same as `info` for `--fail-on`.
@@ -219,6 +235,22 @@ All notable changes to this project are documented here. The format follows
   and commands that read runs warn. A changed `.git` file is put back.
 - In a live checkout, MCP launchers behind `cmd /c`, `env` or `sh -c`, and `corepack` and `poetry`, start in
   an empty directory like `npx`. Other local servers that start in the target are named in a warning.
+- An image name that the project's build scripts produce is never pulled, in any spelling and with any
+  tag. `scripts/install.sh` ran `docker pull` for `ai-raider-sandbox:0.1.0-tools` and other own tags,
+  and the CLI did so for `docker.io/library/ai-raider-sandbox`. Nobody publishes these names, so
+  anyone could have put an image there. The installer prints the build command instead. The egress
+  gateway image is never pulled either, also when it disappears during the start of a scan.
+- The `--tools` image builds Python packages from source only when `containers/Dockerfile.tools` names
+  them, and only with build tools that have a checksum in `containers/tools/build.txt`. The build
+  tools came from PyPI in their newest version, unchecked, and ran as root.
+- `scripts/install.sh` and the update of the standalone binary compare the archive with the sha256
+  checksum GitHub publishes, and install nothing when it differs or is missing. The installer
+  downloads over HTTPS only, and lists the files a release does have when the expected one is
+  missing.
+- The upgrade commands for `pipx`, `uv` and `pip` install the tag of the announced release. They
+  installed the current state of the default branch.
+- A skill and a docs page ran `trufflehog` without `--no-update` and `--no-verification`, so it
+  could replace its own binary and log in to providers with the secrets it found.
 - Files in a run directory are read and written without following links, in any part of their path
   below the runs directory, and only when they are regular files. A sandbox that can write to a
   scanned checkout could redirect reports, logs, databases, the audit log, the list of test objects
