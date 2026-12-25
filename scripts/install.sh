@@ -82,7 +82,7 @@ suggest_source_install() {
 }
 
 if [ -z "$requested_version" ]; then
-    specific_version=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' || true)
+    specific_version=$(curl --proto '=https' -s "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' || true)
     if [[ -z "$specific_version" ]]; then
         echo -e "${RED}Failed to fetch version information${NC}"
         suggest_source_install
@@ -93,6 +93,7 @@ else
 fi
 
 filename="$APP-${specific_version}-${target}${archive_ext}"
+release_api="https://api.github.com/repos/$REPO/releases/tags/v${specific_version}"
 url="https://github.com/$REPO/releases/download/v${specific_version}/$filename"
 
 print_message() {
@@ -150,23 +151,88 @@ check_version() {
     fi
 }
 
+# "<name> <sha256 or ->" for every file of a release, from the answer of the GitHub API.
+# Text inside the release notes cannot match: its quotes are escaped.
+release_files() {
+    tr ',{}' '\n\n\n' | sed -n \
+        -e 's/^[[:space:]]*"name": *"\([^"]*\)".*/name \1/p' \
+        -e 's/^[[:space:]]*"digest": *"sha256:\([0-9a-f]\{64\}\)".*/digest \1/p' \
+        -e 's/^[[:space:]]*"browser_download_url":.*/end/p' |
+        awk '$1 == "name" { name = substr($0, 6); digest = "-" }
+             $1 == "digest" { digest = $2 }
+             $1 == "end" && name != "" { print name " " digest; name = "" }'
+}
+
+file_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum < "$1" | cut -d ' ' -f 1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 < "$1" | cut -d ' ' -f 1
+    fi
+}
+
+# Sets expected_sha256 to the checksum GitHub publishes for the archive, or stops.
+read_release_digest() {
+    local answer files
+    if ! answer=$(curl --proto '=https' -s -f --max-time 30 -L "$release_api"); then
+        echo -e "${RED}Could not read release v$specific_version from GitHub${NC}, so its checksums are unknown."
+        echo -e "${MUTED}The release may not exist, or GitHub limits requests from this address. Tried: ${NC}$release_api"
+        suggest_source_install
+        exit 1
+    fi
+    files=$(printf '%s\n' "$answer" | release_files)
+    expected_sha256=$(printf '%s\n' "$files" | awk -v name="$filename" '$1 == name { found = $2 } END { print found }')
+    if [ -z "$expected_sha256" ]; then
+        echo -e "${RED}Release v$specific_version has no prebuilt binary for $target:${NC} $filename"
+        if [ -n "$files" ]; then
+            echo -e "${MUTED}Files of this release:${NC}"
+            printf '%s\n' "$files" | sed 's/ [^ ]*$//; s/^/  /'
+            echo -e "${MUTED}A file with another version in its name is not installed.${NC}"
+        fi
+        suggest_source_install
+        exit 1
+    fi
+    if [ "$expected_sha256" = "-" ]; then
+        echo -e "${RED}GitHub lists no sha256 checksum for $filename${NC}; not installed."
+        suggest_source_install
+        exit 1
+    fi
+}
+
 download_and_install() {
     print_message info "\n${CYAN}🦉 Installing AiRaider${NC} ${MUTED}version: ${NC}$specific_version"
     print_message info "${MUTED}Platform: ${NC}$target\n"
+
+    read_release_digest
 
     local tmp_dir=$(mktemp -d)
     cd "$tmp_dir"
 
     echo -e "${MUTED}Downloading...${NC}"
-    if ! curl -# -f -L -o "$filename" "$url" || [ ! -s "$filename" ]; then
+    if ! curl --proto '=https' -# -f -L -o "$filename" "$url" || [ ! -s "$filename" ]; then
         cd - > /dev/null
         rm -rf "$tmp_dir"
-        echo -e "${RED}Release v$specific_version has no prebuilt binary for $target:${NC} $filename"
+        echo -e "${RED}Download failed:${NC} $url"
         suggest_source_install
         exit 1
     fi
 
-    # Nothing on this machine is touched before the download succeeded.
+    local actual_sha256
+    actual_sha256=$(file_sha256 "$filename")
+    if [ "$actual_sha256" != "$expected_sha256" ]; then
+        cd - > /dev/null
+        rm -rf "$tmp_dir"
+        if [ -z "$actual_sha256" ]; then
+            echo -e "${RED}Neither sha256sum nor shasum is installed${NC}, so $filename cannot be checked; not installed."
+        else
+            echo -e "${RED}Checksum mismatch for $filename${NC}; not installed."
+            echo -e "${MUTED}  published:  ${NC}$expected_sha256"
+            echo -e "${MUTED}  downloaded: ${NC}$actual_sha256"
+        fi
+        exit 1
+    fi
+
+    # Nothing on this machine is touched before the archive is downloaded and checked.
     check_existing_installation
     mkdir -p "$INSTALL_DIR"
 
@@ -196,7 +262,7 @@ sandbox_input_hash() {
     tmp_dir=$(mktemp -d)
     mkdir "$tmp_dir/containers"
     for file in input-hash.sh Dockerfile.airaider; do
-        if ! curl -s -f --max-time 30 -L -o "$tmp_dir/containers/$file" \
+        if ! curl --proto '=https' -s -f --max-time 30 -L -o "$tmp_dir/containers/$file" \
             "https://raw.githubusercontent.com/$REPO/v${specific_version}/containers/$file"; then
             rm -rf "$tmp_dir"
             return 0

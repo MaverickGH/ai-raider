@@ -80,16 +80,17 @@ def get_install_method() -> str:
     return "pip"
 
 
-def get_upgrade_command(method: str | None = None) -> str:
-    method = method or get_install_method()
+def get_upgrade_command(method: str, version: str) -> str:
+    """The command that installs release ``version``, not the current default branch."""
     # The project publishes to GitHub only. Naming the package here would install
     # whatever someone else registers under that name on PyPI.
+    source = f"{_SOURCE_URL}@v{version}"
     commands = {
         "binary": "ai-raider --update",
         "source": "git pull && uv pip install -e .",
-        "pipx": f"pipx install --force {_SOURCE_URL}",
-        "uv": f"uv tool install --force {_SOURCE_URL}",
-        "pip": f"pip install --upgrade {_SOURCE_URL}",
+        "pipx": f"pipx install --force {source}",
+        "uv": f"uv tool install --force {source}",
+        "pip": f"pip install --upgrade {source}",
     }
     return commands[method]
 
@@ -219,14 +220,14 @@ def notify_update(console: Console) -> None:
     console.print(
         f"[#eab308]A new version of ai-raider is available:[/] "
         f"[dim]{get_version()}[/] [dim]→[/] [bold #22c55e]{latest}[/]"
-        f"  [dim]·[/]  [#60a5fa]{get_upgrade_command()}[/]"
+        f"  [dim]·[/]  [#60a5fa]{get_upgrade_command(get_install_method(), latest)}[/]"
     )
     console.print()
 
 
-def run_package_upgrade(console: Console, method: str) -> bool:
-    """Upgrade a package-manager install by running its upgrade command."""
-    command = get_upgrade_command(method).split()
+def run_package_upgrade(console: Console, method: str, version: str) -> bool:
+    """Upgrade a package-manager install to ``version`` by running its upgrade command."""
+    command = get_upgrade_command(method, version).split()
     console.print(f"[dim]Running[/] [#60a5fa]{' '.join(command)}[/]")
     try:
         result = subprocess.run(command, check=False)  # noqa: S603
@@ -236,7 +237,7 @@ def run_package_upgrade(console: Console, method: str) -> bool:
     if result.returncode != 0:
         console.print(
             f"[bold red]Update failed[/] [dim](exit code {result.returncode}).[/] "
-            f"Run it manually: [#60a5fa]{get_upgrade_command(method)}[/]"
+            f"Run it manually: [#60a5fa]{get_upgrade_command(method, version)}[/]"
         )
         return False
     console.print("[#22c55e]✓ ai-raider updated — restart the scan to use the new version[/]")
@@ -270,9 +271,9 @@ def prompt_update_if_available(console: Console) -> bool:
     if method == "binary":
         return self_update(console, version=latest)
     if method == "source":
-        console.print(f"Update your checkout: [#60a5fa]{get_upgrade_command(method)}[/]\n")
+        console.print(f"Update your checkout: [#60a5fa]{get_upgrade_command(method, latest)}[/]\n")
         return False
-    return run_package_upgrade(console, method)
+    return run_package_upgrade(console, method, latest)
 
 
 def restart_env() -> dict[str, str]:
@@ -331,6 +332,11 @@ def _download_and_replace(version: str, target: str, console: Console) -> bool:
     binary_name = f"airaider-{version}-{target}" + (".exe" if is_windows else "")
     current_exe = Path(sys.executable).resolve()
 
+    # An archive that nothing vouches for is not installed.
+    expected_digest = _fetch_asset_digest(version, filename)
+    if not expected_digest:
+        raise RuntimeError(f"release v{version} lists no sha256 checksum for {filename}")
+
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         archive_path = tmp_dir / filename
@@ -345,16 +351,12 @@ def _download_and_replace(version: str, target: str, console: Console) -> bool:
                 for chunk in response.iter_content(chunk_size=1 << 20):
                     f.write(chunk)
 
-        expected_digest = _fetch_asset_digest(version, filename)
-        if expected_digest:
-            actual_digest = _sha256_file(archive_path)
-            if actual_digest != expected_digest:
-                raise RuntimeError(
-                    f"checksum mismatch for {filename}: "
-                    f"expected sha256 {expected_digest}, got {actual_digest}"
-                )
-        else:
-            console.print("[dim yellow]No published checksum available; skipping verification[/]")
+        actual_digest = _sha256_file(archive_path)
+        if actual_digest != expected_digest:
+            raise RuntimeError(
+                f"checksum mismatch for {filename}: "
+                f"expected sha256 {expected_digest}, got {actual_digest}"
+            )
 
         if is_windows:
             with zipfile.ZipFile(archive_path) as zf:
@@ -395,16 +397,8 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
     """
     console = console or Console()
 
-    if not is_binary_install():
-        method = get_install_method()
-        console.print(
-            f"[#eab308]This ai-raider was installed via {method};[/] "
-            f"upgrade it with: [#60a5fa]{get_upgrade_command(method)}[/]"
-        )
-        return False
-
     latest = version or _fetch_latest_version()
-    if not latest:
+    if not latest or _parse_version(latest) is None:
         console.print("[bold red]Could not determine the latest ai-raider version.[/]")
         return False
 
@@ -412,6 +406,14 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
     if current != "unknown" and not _is_newer(latest, current):
         console.print(f"[#22c55e]ai-raider {current} is already the latest version.[/]")
         return True
+
+    if not is_binary_install():
+        method = get_install_method()
+        console.print(
+            f"[#eab308]This ai-raider was installed via {method};[/] "
+            f"upgrade it with: [#60a5fa]{get_upgrade_command(method, latest)}[/]"
+        )
+        return False
 
     target = _release_target()
     if not target:

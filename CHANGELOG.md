@@ -144,6 +144,12 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- `scripts/install.sh` and the update of the standalone binary compare the archive with the sha256
+  checksum GitHub publishes, and install nothing when it differs or is missing. The installer
+  downloads over HTTPS only, and lists the files a release does have when the expected one is
+  missing.
+- The upgrade commands for `pipx`, `uv` and `pip` install the tag of the announced release. They
+  installed the current state of the default branch.
 - A skill and a docs page ran `trufflehog` without `--no-update` and `--no-verification`, so it
   could replace its own binary and log in to providers with the secrets it found.
 - Files in a run directory are read and written without following links, in any part of their path
