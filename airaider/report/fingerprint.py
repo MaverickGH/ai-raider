@@ -94,17 +94,21 @@ _LONG_HEX_RE = re.compile(r"[0-9a-f]{16,}", re.IGNORECASE)
 _PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}|<[^<>]*>|\[[^\[\]]*\]|:[A-Za-z_]\w*|\$\{?\w+\}?")
 _ENDPOINT_SPLIT_RE = re.compile(r"\s*[,;\n]\s*|\s+(?:and|и)\s+")
 
+# Every repeat below has a limit, because these run over long text from a target.
 _NAME = r"([A-Za-z_][\w.\-]{0,63})"
 _KIND = r"(?:parameters?|params?|fields?|headers?|cookies?|arguments?)"
-_KIND_RU = r"(?:параметр|пол[еяю]|заголов|аргумент)[а-яё]*"
+_KIND_RU = r"(?:параметр|пол[еяю]|заголов|аргумент)[а-яё]{0,10}"
 _PARAMETER_RES = (
-    re.compile(rf"[`'\"«]{_NAME}[`'\"»]\s+(?:\w+\s+)?{_KIND}\b", re.IGNORECASE),
-    re.compile(rf"(?:\b{_KIND}|{_KIND_RU})\s*:?\s*[`'\"«]{_NAME}[`'\"»]", re.IGNORECASE),
+    re.compile(rf"[`'\"«]{_NAME}[`'\"»]\s{{1,9}}(?:\w{{1,40}}\s{{1,9}})?{_KIND}\b", re.IGNORECASE),
     re.compile(
-        rf"\b{_NAME}\s+(?:(?:query|body|path|form|json|url|post|get|request)\s+)?{_KIND}\b",
+        rf"(?:\b{_KIND}|{_KIND_RU})\s{{0,9}}:?\s{{0,9}}[`'\"«]{_NAME}[`'\"»]", re.IGNORECASE
+    ),
+    re.compile(
+        rf"\b{_NAME}\s{{1,9}}"
+        rf"(?:(?:query|body|path|form|json|url|post|get|request)\s{{1,9}})?{_KIND}\b",
         re.IGNORECASE,
     ),
-    re.compile(rf"{_KIND_RU}\s+{_NAME}\b", re.IGNORECASE),
+    re.compile(rf"{_KIND_RU}\s{{1,9}}{_NAME}\b", re.IGNORECASE),
 )
 _NOT_PARAMETERS = frozenset(
     {

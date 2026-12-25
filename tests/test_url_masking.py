@@ -44,6 +44,34 @@ def test_credentials_are_masked(text: str, masked: str) -> None:
     assert mask_urls(masked) == masked
 
 
+def test_a_token_after_another_word_is_masked() -> None:
+    text = "/a?next=abcdefghijkl.eyJhbGciOiJI.eyJzdWIiOiIx"
+    assert mask_urls(text) == "/a?next=[REDACTED]"
+    assert mask_urls("/a?b?c#d&token=abcd") == "/a?b?c#d&token=[REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "?" * 60_000 + " =",
+        "#" * 60_000 + " =",
+        "/a?x=" + "eyJ" * 20_000,
+        "/a?x=" + "a-" * 30_000 + "&y=1",
+        "://" * 20_000 + "@",
+        "?a=" * 20_000,
+        "параметр" * 2_500,
+        "`a`" + " " * 19_000,
+        "`a` " * 5_000,
+        "field" + " " * 19_000,
+    ],
+)
+def test_hostile_text_takes_no_time(text: str) -> None:
+    started = time.monotonic()
+    mask_urls(text)
+    identify({"title": text, "description": text, "endpoint": text, "target": text, "cwe": text})
+    assert time.monotonic() - started < 1
+
+
 @pytest.mark.parametrize(
     "text",
     [

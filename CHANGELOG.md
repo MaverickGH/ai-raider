@@ -146,6 +146,7 @@ All notable changes to this project are documented here. The format follows
 - A triage decision no longer covers a snippet of two or three lines elsewhere in the file, an access
   control finding on the same endpoint when no method was recorded, or a finding of another run that
   has the same name. They show as a possible match.
+- Masking and finding identity no longer get slow on text with thousands of question marks or similar.
 - The management summary says again how many findings its table leaves out.
 - User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including
