@@ -37,6 +37,13 @@ ai-raider (--target <target> | --target-list <path>) [options]
   Path to a file containing detailed instructions.
 </ParamField>
 
+<ParamField path="--auth-profile" type="string">
+  YAML file with the test identities to log in as. Every identity is checked before
+  the scan starts. Try the file first with
+  `ai-raider auth-check --auth-profile <file> --target <url>`. See
+  [Authenticated testing](/usage/authenticated-testing).
+</ParamField>
+
 <ParamField path="--skills" type="string">
   Comma-separated skills to load into the root agent before the scan starts, for
   example `idor,mass_assignment,custom/my_method`. Use the bare name or
@@ -212,7 +219,7 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 | Code | Meaning |
 |------|---------|
 | 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
-| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), or a paused scan with work left |
+| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, failed login of an `--auth-profile` identity, unhandled error), a paused scan with work left, or a headless scan whose authenticated coverage is incomplete |
 | 2 | Headless: at least one finding counts |
 | 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
 
@@ -227,6 +234,7 @@ Reports the agents withdrew never count. When several codes apply:
 |-------------------|------------------|-------------|
 | Scan completed, or stopped at `--max-budget` | 2 | 0 |
 | Scan paused (budget, quota or rate limit) | 2 | 1 |
+| Scan completed, but an identity was lost or never logged in | 2 | 1 |
 | Retest, every verdict decided | 2 | 0, or 1 if it paused |
 | Retest, a verdict is inconclusive | 2 | 3 |
 

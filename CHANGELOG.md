@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `--auth-profile <file.yaml>`: several test identities (form, JSON, browser, basic, bearer, API
+  key, cookies, storage state, OAuth2) with TOTP and OTP commands. Secrets are references, agents
+  get sessions instead of passwords, and known secrets are masked in every artifact. Identities
+  are checked before and during a scan; a lost one makes the coverage incomplete and the exit
+  code `1`. `ai-raider auth-check` tries a profile without a scan or an LLM. Coverage entries can
+  name the identities used, and the IDOR and BFLA skills compare access between them.
 - Finding lifecycle: stable fingerprints, a triage file (`.ai-raider/triage.yaml`), and the
   `findings`, `compare` and `retest` commands. Triaged-out findings stay in every report and no
   longer cause exit code 2; retest verdicts get their own report section (en, ru).
