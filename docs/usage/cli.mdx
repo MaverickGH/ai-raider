@@ -60,6 +60,14 @@ airaider (--target <target> | --target-list <path>) [options]
   Run in headless mode without TUI. Ideal for CI/CD.
 </ParamField>
 
+<ParamField path="--fail-on" type="string">
+  Headless mode only (requires `-n`). Minimum severity that makes the run exit
+  `2`: `critical`, `high`, `medium`, `low`, or `info`. Findings below the
+  threshold are still written to every report artifact. A finding whose
+  severity AiRaider does not recognize always counts, so the gate never passes on a
+  value it cannot rank. Omit the flag to exit `2` on any finding.
+</ParamField>
+
 <ParamField path="--config" type="string">
   Path to a custom config file (JSON) to use instead of `~/.airaider/cli-config.json`.
 </ParamField>
@@ -132,6 +140,9 @@ airaider --target api.example.com --instruction "Focus on IDOR and auth bypass"
 # CI/CD mode
 airaider -n --target ./ --scan-mode quick
 
+# CI/CD mode, failing only on high or critical findings
+ai-raider -n --target ./ --scan-mode quick --fail-on high
+
 # Cap cost and per-agent turns
 airaider --target https://example.com --max-budget 25 --max-turns 300
 
@@ -159,6 +170,6 @@ airaider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.
 
 | Code | Meaning |
 |------|---------|
-| 0 | Scan completed successfully (interactive mode always exits `0`; in headless mode, `0` means no vulnerabilities were found) |
+| 0 | Scan completed successfully (interactive mode always exits `0`; in headless mode, `0` means no vulnerabilities were found, or with `--fail-on`, none at or above the threshold; lower findings are still in the report) |
 | 1 | A fatal error occurred before or during the scan (e.g. missing environment variables, Docker unavailable, invalid config file, diff-scope resolution failure, or an unhandled error) |
-| 2 | Vulnerabilities found (headless mode only) |
+| 2 | Vulnerabilities found (headless mode only; with `--fail-on`, at least one finding at or above that severity) |

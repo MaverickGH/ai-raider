@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
   the viewer PDF; Cyrillic-safe PDF (registers a system Unicode font).
 - Self-host onboarding: `setup.sh`, `env.example`, `SELF-HOST.md`.
 - CI: `pytest` on pull requests and pushes to `main`.
+- `--fail-on <severity>`: a headless run exits `2` only for findings at or above that
+  severity. Without the flag any finding still exits `2`. (upstream #1399)
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
