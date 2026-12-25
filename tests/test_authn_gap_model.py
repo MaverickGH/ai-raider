@@ -70,6 +70,9 @@ class World:
         self.time += 0.01
         return self.time
 
+    def sleep(self, seconds: float) -> None:
+        self.time += seconds
+
     def new_session(self) -> list[dict[str, Any]]:
         self.count += 1
         value = f"sid-{self.count}-0123456789"
@@ -327,7 +330,9 @@ def _scan(monkeypatch: pytest.MonkeyPatch, root: Path, world: World, method: str
 
     monkeypatch.setattr(clock, "now", world.now)
     monkeypatch.setattr(clock, "advance_to", lambda _moment: world.time)
-    monkeypatch.setattr(manager_module, "time", SimpleNamespace(time=lambda: world.time))
+    monkeypatch.setattr(
+        manager_module, "time", SimpleNamespace(time=lambda: world.time, sleep=world.sleep)
+    )
     monkeypatch.setattr(manager_module, "OriginClient", _client(world))
     monkeypatch.setattr(manager_module, "log_in", log_in)
     monkeypatch.setattr(sandbox_module, "stage_extra_files", stage)

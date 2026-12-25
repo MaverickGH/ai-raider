@@ -24,6 +24,7 @@ from airaider.authn.run import warning_lines
 from airaider.authn.sandbox_client import main as sandbox_main
 from airaider.config import loader
 from airaider.interface.main import main
+from airaider.tools.authn.tools import _description
 from tests.auth_app import PASSWORDS, SEED, AuthApp, check, hold
 
 
@@ -389,6 +390,51 @@ def test_sandbox_client_compares_identities(
     with pytest.raises(SystemExit, match="nothing was sent"):
         sandbox_main(["request", "-i", "user_a", f"{other.url}/x"], tmp_path)
     assert other.requests == []
+
+
+def test_cookie_for_another_path_is_sent_there_and_named(
+    app: AuthApp, other: AuthApp, manager: Callable[..., AuthManager], tmp_path: Path
+) -> None:
+    auth_manager = manager(FORM)
+    auth_manager.check_all()
+    session, _ = auth_manager.session("user_a")
+    [sid] = session.cookies
+    session.cookies.append({**sid, "name": "admin_sid", "value": "a" * 20, "path": "/admin"})
+    data = session_files(auth_manager.state("user_a").identity, session)
+    text = json.dumps({**data, "cookies": data["storage_state"]["cookies"], "origin": app.url})
+    (tmp_path / "user_a.json").write_text(text, encoding="utf-8")
+    sent = {}
+    for path in ("/admin/users", "/administrator", "/orders/1001"):
+        assert sandbox_main(["request", "-i", "user_a", f"{app.url}{path}"], tmp_path) == 0
+        sent[path] = app.requests[-1][2]
+    assert all(f"sid={sid['value']}" in headers for headers in sent.values())
+    assert [path for path in sent if "admin_sid=" in sent[path]] == ["/admin/users"]
+    with pytest.raises(SystemExit, match="nothing was sent"):
+        sandbox_main(["request", "-i", "user_a", f"{other.url}/admin/users"], tmp_path)
+    assert other.requests == []
+
+    answer = json.loads(_description("user_a", data))
+    assert answer["cookies_not_in_headers_file"] == ["admin_sid (path /admin)"]
+    assert "looks logged out" in answer["note"]
+    assert "a" * 20 not in json.dumps(answer)
+    session.cookies.pop()
+    data = session_files(auth_manager.state("user_a").identity, session)
+    assert "note" not in json.loads(_description("user_a", data))
+
+
+def test_check_that_accepts_a_visitor_costs_no_attempt(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.visitors = True
+    monkeypatch.setenv("PW_ALICE", "wrong-password")
+    state = manager(FORM, check="{url: /me}").check_all()[0]
+    assert state.status == "failed"
+    assert "add check.user or check.text" in state.reason
+    assert (state.failed_attempts, app.logins(), state.session) == (0, 0, None)
+    # A check that knows the user goes on working on the same site.
+    monkeypatch.setenv("PW_ALICE", PASSWORDS["alice"])
+    state = manager(FORM, check="{url: /me, text: Signed in as alice}").check_all()[0]
+    assert (state.status, state.reason) == ("ok", "")
 
 
 # --- auth-check -----------------------------------------------------------

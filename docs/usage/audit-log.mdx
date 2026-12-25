@@ -18,7 +18,7 @@ ai-raider audit export <run> --format json -o audit.json
 | `run_started`, `run_ended` | Targets, approval mode, whether the run was resumed, how it ended |
 | `action` | Time (UTC), agent, tool, target URLs and hosts, the command or a summary of the request, the decision and who made it |
 | `result` | The number of its `action` and the result: exit code, HTTP status, `ok`, `error`, `not run` or `cancelled` |
-| `login` | With [`--auth-profile`](/usage/authenticated-testing): the state of each test identity when the log was opened, and each time credentials were sent, a login worked, or it failed with its reason |
+| `login` | With [`--auth-profile`](/usage/authenticated-testing): the state of each test identity when the log was opened, and each time credentials were sent, a login worked, or it failed with its reason. Requests that only load a login page or check a session are not listed one by one |
 | `gateway` | What the [engagement gateway](/usage/engagement) opened, refused and blocked, with the gateway's own time |
 
 Every entry carries the SHA-256 of the engagement policy, or `null` without one.

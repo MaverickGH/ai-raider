@@ -7,10 +7,80 @@ decisions are here, without a browser and without a clock; ``sandbox.py`` drives
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+import re
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import unquote_plus
 
+
+#: Runs in the page as one step, so the page cannot be another one when the value is typed.
+#: The first check uses only properties that no page can replace, and strict mode: a foreign
+#: page can change every built-in function, and could read the value through one.
+_SCRIPT = """(() => {
+  "use strict";
+  const a = %s;
+  const stop = (kind, detail) => {
+    if (a.raise) { throw new Error("ai-raider-stop " + kind + " " + detail + " end"); }
+    return [kind, detail];
+  };
+  const here = window.location.origin;
+  let declared = false;
+  for (let i = 0; i < a.origins.length; i += 1) {
+    if (a.origins[i] === here) { declared = true; }
+  }
+  if (!declared) { return stop("origin", here); }
+  const find = (selector) => {
+    try {
+      const path = selector.replace(/^xpath=/, "");
+      if (path !== selector || /^[(]*[/][/]/.test(path)) {
+        return document.evaluate(path, document, null, 9, null).singleNodeValue;
+      }
+      return document.querySelector(selector);
+    } catch (error) { return null; }
+  };
+  const found = {};
+  for (const [kind, selector] of a.fields) {
+    found[kind] = find(selector);
+    if (!found[kind]) { return stop("missing", kind); }
+  }
+  const attribute = (element, name) => Element.prototype.getAttribute.call(element, name) || "";
+  const control = (element) => element.closest("button,input,select,textarea") || element;
+  const formOf = (element) => control(element).form || control(element).closest("form");
+  for (const [kind, type] of a.inputs) {
+    const element = found[kind];
+    if (element && (element.localName !== "input" || (type && element.type !== type))) {
+      return stop("field", kind);
+    }
+  }
+  if (a.same_form && formOf(found.submit) !== formOf(found.password)) { return stop("form", "-"); }
+  const form = formOf(found[a.sends]);
+  const submits = (element) => element.type === "submit" || element.type === "image";
+  const button = found.submit ? control(found.submit) : Array.from(
+    document.querySelectorAll("button,input")
+  ).find((element) => form && element.form === form && submits(element) && !element.disabled);
+  const targets = form ? [attribute(form, "action")] : [];
+  if (button && submits(button)) { targets.push(attribute(button, "formaction")); }
+  for (const target of targets) {
+    if (!target.trim() || /^\\s*javascript:/i.test(target)) { continue; }
+    let origin = "an invalid address";
+    try { origin = new URL(target, document.baseURI).origin; } catch (error) { /* see above */ }
+    if (!a.origins.includes(origin)) { return stop("target", origin); }
+  }
+  if (a.type) {
+    const element = found[a.type];
+    element.focus();
+    if (element.select) { element.select(); }
+    document.execCommand("insertText", false, a.value);
+    if (!element.value) {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
+      if (setter && setter.set) { setter.set.call(element, a.value); }
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  return ["ok", ""];
+})()"""
+_STOPPED = re.compile(r"ai-raider-stop (\w+) (.*?) end")
 
 Action = Literal["wait", "code", "ask", "again", "idle"]
 
@@ -60,6 +130,41 @@ def commands(form: str, code: str, path: str) -> str:
         ["state", "save", path],
     ]
     return json.dumps(steps)
+
+
+@dataclass(frozen=True)
+class Step:
+    """What has to be true of the page, and what to type then."""
+
+    #: As the sandbox sees them.
+    origins: list[str]
+    #: Kind and selector; all of them must exist.
+    fields: list[tuple[str, str]]
+    #: Kinds that must be an ``input``, and of which type.
+    inputs: list[tuple[str, str]] = field(default_factory=list)
+    #: The button must be in the form of the password field.
+    same_form: bool = False
+    #: The field whose form is sent.
+    sends: str = "password"
+
+    def script(self, kind: str = "", value: str = "", *, stop: bool = False) -> str:
+        """``stop``: end a batch with an error, so that its next command does not run."""
+        arguments = {**asdict(self), "raise": stop, "type": kind, "value": value}
+        return _SCRIPT % json.dumps(arguments)
+
+
+def step_result(output: str) -> tuple[str, str]:
+    """``("ok", "")``, or what is wrong with the page and a detail."""
+    try:
+        answer = json.loads(output)
+        if isinstance(answer, list):  # a batch, which stops at its first error
+            if stopped := _STOPPED.search(str(answer[0].get("error") or "")):
+                return stopped[1], stopped[2]
+            return ("ok", "") if all(row["success"] for row in answer) else ("failed", "")
+        kind, detail = answer["data"]["result"]
+        return str(kind), str(detail)
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return "failed", ""
 
 
 def _carries(body: Any, secret: str) -> bool:

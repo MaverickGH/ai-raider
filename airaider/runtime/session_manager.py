@@ -61,7 +61,7 @@ PROTECTED_METADATA_NAMES = (".git", ".agents", ".codex", ".ai-raider")
 # Extra files travel as one tar archive: a single upload plus one extraction
 # inside the sandbox, instead of several round trips per file.
 _EXTRA_FILE_ARCHIVE_REL = ".airaider-extra-files.tar"
-_EXTRA_FILE_ARCHIVE = f"{_WORKSPACE_ROOT}/{_EXTRA_FILE_ARCHIVE_REL}"
+EXTRA_FILE_ARCHIVE = f"{_WORKSPACE_ROOT}/{_EXTRA_FILE_ARCHIVE_REL}"
 _EXTRA_FILE_EXTRACT_TIMEOUT_S = 120
 _EXTRA_FILE_MODE = 0o644
 _HAND_BACK_TIMEOUT = 60
@@ -296,13 +296,13 @@ async def stage_extra_files(session: BaseSandboxSession, archive: bytes) -> None
     ``--no-same-owner`` keeps ownership with the extracting user even where
     the session runs as root, so the agent user can always write the files.
     """
-    await session.write(Path(_EXTRA_FILE_ARCHIVE), io.BytesIO(archive))
+    await session.write(Path(EXTRA_FILE_ARCHIVE), io.BytesIO(archive))
     result = await session.exec(
         "sh",
         "-c",
         'tar --no-same-owner -xf "$1" -C "$2" && rm -f -- "$1"',
         "sh",
-        _EXTRA_FILE_ARCHIVE,
+        EXTRA_FILE_ARCHIVE,
         _WORKSPACE_ROOT,
         timeout=_EXTRA_FILE_EXTRACT_TIMEOUT_S,
     )

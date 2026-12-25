@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import sys
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import requests
 
+from airaider.audit.log import AuditLog, set_active_audit_log
+from airaider.authn import manager as manager_module
 from airaider.authn import scope
 from airaider.authn.cli import run_auth_check
 from airaider.authn.client import LeftOriginError, OriginClient, RequestFailedError, _PinnedAdapter
@@ -48,6 +52,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_secrets()
     monkeypatch.setenv("PW_ALICE", PASSWORDS["alice"])
     yield
+    set_active_audit_log(None)
     set_active_policy(None)
     clear_secrets()
 
@@ -123,6 +128,70 @@ def test_window_that_closes_ends_renewals(app: AuthApp, tmp_path: Path) -> None:
     app.expire_sessions()
     manager.refresh("user_a")
     assert len(app.requests) == seen
+
+
+def test_window_that_closes_before_the_visitor_check_ends_the_login(
+    app: AuthApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check with the cookies of the login page is a request of its own."""
+    app.visitors = True
+    seen: list[int] = []
+    ask = AuthManager._require_check_refuses_visitors
+
+    def close_first(self: AuthManager, *args: Any) -> None:
+        seen.append(len(app.requests))
+        set_active_policy(policy(local(app, CLOSED)))
+        ask(self, *args)
+
+    monkeypatch.setattr(AuthManager, "_require_check_refuses_visitors", close_first)
+    log = AuditLog(tmp_path, policy_sha256="p" * 64, required=True, target_hosts=("localhost",))
+    log.open()
+    set_active_audit_log(log)
+    set_active_policy(policy(local(app)))
+    state = AuthManager(load_profile(profile(tmp_path, app.url))).check_all()[0]
+    assert "closed" in state.reason
+    assert (state.status, state.failed_attempts, app.logins()) == ("failed", 0, 0)
+    assert seen == [len(app.requests)]
+    lines = [json.loads(line) for line in log.path.read_text("utf-8").splitlines()]
+    assert [line["event"] for line in lines if line["type"] == "login"] == ["failed"]
+
+
+def test_window_that_closes_before_the_second_check_sends_no_more(
+    app: AuthApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+
+    def close(_seconds: float) -> None:
+        seen.append(len(app.requests))
+        set_active_policy(policy(local(app, CLOSED)))
+
+    monkeypatch.setattr(manager_module, "time", SimpleNamespace(sleep=close))
+    set_active_policy(policy(local(app)))
+    AuthManager(load_profile(profile(tmp_path, app.url))).check_all()
+    assert seen
+    assert seen[0] == len(app.requests)
+
+
+def test_every_request_of_a_login_goes_to_a_checked_address(
+    app: AuthApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.visitors = True
+    sent: list[list[str]] = []
+    send = _PinnedAdapter.send
+
+    def note(self: _PinnedAdapter, *args: Any, **kwargs: Any) -> Any:
+        sent.append(self.addresses)
+        return send(self, *args, **kwargs)
+
+    monkeypatch.setattr(_PinnedAdapter, "send", note)
+    set_active_policy(policy(local(app)))
+    file = profile(tmp_path, app.url)
+    file.write_text(file.read_text("utf-8").replace("Signed in", "Signed in as alice"), "utf-8")
+    state = AuthManager(load_profile(file)).check_all()[0]
+    assert (state.status, state.reason) == ("ok", "")
+    # Check without a session, login page, visitor check, login, both checks of the session.
+    assert len(sent) == len(app.requests) >= 6
+    assert all(sent)
 
 
 def test_other_port_of_an_allowed_host_is_refused(app: AuthApp, tmp_path: Path) -> None:

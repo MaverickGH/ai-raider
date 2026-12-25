@@ -49,15 +49,22 @@ def _description(name: str, data: dict[str, Any]) -> str:
         "headers": f"{SANDBOX_DIR}/{name}.headers",
         "browser_state": f"{SANDBOX_DIR}/{name}.state.json",
     }
+    in_header = data["headers"].get("Cookie", "").split("; ")
+    other_paths = sorted(
+        f"{c['name']} (path {c['path']})"
+        for c in data["storage_state"]["cookies"]
+        if f"{c['name']}={c['value']}" not in in_header
+    )
     found = {
         "success": True,
         "identity": name,
+        **({"cookies_not_in_headers_file": other_paths} if other_paths else {}),
         "origin": data["origin"],
         "carries": sorted(data["headers"]),
         "cookie_names": sorted({c["name"] for c in data["storage_state"]["cookies"]}),
         "files": files,
     }
-    own = {
+    own: dict[str, Any] = {
         "usage": {
             "one request": f"{helper} request -i {name} -X GET {data['origin']}/path",
             "same request as several identities": (
@@ -74,6 +81,11 @@ def _description(name: str, data: dict[str, Any]) -> str:
             "print them. If requests start to answer as logged out, call get_session again."
         ),
     }
+    if other_paths:
+        own["note"] = (
+            "The site limits the cookies in cookies_not_in_headers_file to a path. Use authn.py or "
+            "the browser there; with the headers file such a request looks logged out."
+        )
     return _answer(found, own)
 
 

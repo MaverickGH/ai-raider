@@ -388,7 +388,7 @@ def test_changing_page_gives_no_look() -> None:
 def test_local_storage_of_this_machine_keeps_its_origin() -> None:
     entry = {"origin": "http://host.docker.internal:81", "localStorage": []}
     state = json.dumps({"cookies": [], "origins": [entry, {"origin": "https://other.example"}]})
-    changed = json.loads(sandbox_module._to_host(state, "host.docker.internal", "127.0.0.1"))
+    changed = json.loads(sandbox_module._to_host(state, "127.0.0.1"))
     assert [e["origin"] for e in changed["origins"]] == [
         "http://127.0.0.1:81", "https://other.example",
     ]  # fmt: skip

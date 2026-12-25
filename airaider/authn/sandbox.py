@@ -11,6 +11,7 @@ import secrets
 import shlex
 import tarfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
@@ -22,7 +23,7 @@ from airaider.authn.login import CheckUnansweredError, LoginError, one_time_code
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
 from airaider.authn.profile import ANONYMOUS
 from airaider.authn.redaction import redact
-from airaider.runtime.session_manager import stage_extra_files
+from airaider.runtime.session_manager import EXTRA_FILE_ARCHIVE, stage_extra_files
 
 
 if TYPE_CHECKING:
@@ -72,6 +73,8 @@ class SandboxAuth:
         #: Held for a complete browser login, from the first page to the saved session.
         self._browser_lock = asyncio.Lock()
         self._browser_session = ""
+        #: Browser commands whose login was cancelled. They go on in the sandbox.
+        self._going_on: set[asyncio.Task[Any]] = set()
         self._helper_ready = False
         self._monitor: asyncio.Task[None] | None = None
         manager.sandbox_emptied()
@@ -136,7 +139,9 @@ class SandboxAuth:
 
     async def remove_files(self) -> None:
         """Delete the sessions from the sandbox, which can outlive the scan."""
-        await self._session.exec(f"rm -rf {shlex.quote(SANDBOX_DIR)}", timeout=_BROWSER_TIMEOUT)
+        await self._session.exec(
+            f"rm -rf {shlex.quote(SANDBOX_DIR)} {EXTRA_FILE_ARCHIVE}", timeout=_BROWSER_TIMEOUT
+        )
         self._helper_ready = False
 
     async def deliver(self, name: str) -> dict[str, Any]:
@@ -154,7 +159,10 @@ class SandboxAuth:
                 )
             if state.held != version and not state.identity.is_anonymous:
                 files[f"{name}.json"] = json.dumps(
-                    {key: data[key] for key in ("name", "origin", "headers")}
+                    {
+                        **{key: data[key] for key in ("name", "origin", "headers")},
+                        "cookies": data["storage_state"]["cookies"],
+                    }
                 )
                 files[f"{name}.headers"] = "".join(
                     f"{key}: {value}\n" for key, value in data["headers"].items()
@@ -179,9 +187,13 @@ class SandboxAuth:
     ) -> str:
         """Run a command in the sandbox. An error quotes its message, never the command."""
         try:
-            result = await self._session.exec(
-                shlex.join(command) if len(command) > 1 else command[0], timeout=timeout
-            )
+            line = shlex.join(command) if len(command) > 1 else command[0]
+            task = asyncio.create_task(self._session.exec(line, timeout=timeout))
+            try:
+                result = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                self._going_on.add(task)
+                raise
         except Exception as exc:  # noqa: BLE001 - every kind of failure ends the login
             # The text of the exception can quote the command.
             logger.warning("A browser command did not finish (%s)", type(exc).__name__)
@@ -201,28 +213,58 @@ class SandboxAuth:
             "agent-browser", "--session", self._browser_session, *arguments, step=arguments[0]
         )
 
-    async def _fill(self, name: str, selector: str, value: str) -> None:
-        """Type a secret into the page. It passes through a private file, not the model."""
-        async with self._lock:
-            await stage_extra_files(self._session, _archive({f"{name}.fill": value}))
-        path = shlex.quote(f"{SANDBOX_DIR}/{name}.fill")
-        await self._run(
-            f"value=$(cat {path}); rm -f {path}; "
-            f"agent-browser --session {self._browser_session} "
-            f'fill {shlex.quote(selector)} "$value"',
-            step="fill",
-        )
+    def _origins(self, name: str) -> list[str]:
+        """Where credentials of this identity may be typed, as the sandbox sees it."""
+        identity = self.manager.state(name).identity
+        declared = dict.fromkeys((identity.login_origin, identity.origin))
+        return [scope.sandbox_side(origin) for origin in declared]
 
     async def _require_login_page(self, name: str) -> None:
-        identity = self.manager.state(name).identity
         try:
             origin = scope.parse_origin(await self._browser("get", "url"))
         except scope.ScopeError:
             origin = "an unknown page"
-        if origin != scope.sandbox_side(identity.login_origin):
-            raise IdentityUnavailableError(
-                f"the browser is on {origin}, not on the declared login origin; nothing was typed"
-            )
+        if origin not in self._origins(name):
+            raise IdentityUnavailableError(_problem("origin", origin))
+
+    async def _on_page(self, step: page.Step) -> tuple[str, str]:
+        """Check the page without typing."""
+        output = await self._run(
+            f"printf %s {shlex.quote(step.script())} | "
+            f"agent-browser --session {self._browser_session} eval --stdin --json",
+            step="eval",
+        )
+        return page.step_result(output)
+
+    async def _type(self, name: str, step: page.Step, kind: str, value: str) -> None:
+        """Check the page and type a secret in one step of the browser.
+
+        The script with the secret goes through a private file and standard input, never
+        through a command line, and not to the model.
+        """
+        async with self._lock:
+            script = step.script(kind, value)
+            files = _archive({f"{name}.fill": script})
+            await _until_done(stage_extra_files(self._session, files))
+        path = shlex.quote(f"{SANDBOX_DIR}/{name}.fill")
+        output = await self._run(
+            f"{{ rm -f {path}; agent-browser --session {self._browser_session} "
+            f"eval --stdin --json; }} < {path}",
+            step="fill",
+        )
+        problem, detail = page.step_result(output)
+        if problem != "ok":
+            raise IdentityUnavailableError(_problem(problem, detail or kind))
+
+    async def _then(self, step: page.Step, *action: str) -> tuple[str, str]:
+        """Check the page, and only if it is right press a button or a key right after."""
+        steps = json.dumps([["eval", step.script(stop=True)], list(action)])
+        output = await self._run(
+            f"printf %s {shlex.quote(steps)} | "
+            f"agent-browser --session {self._browser_session} batch --bail --json; true",
+            step=action[0],
+        )
+        return page.step_result(output)
 
     async def browser_login(self, name: str, selectors: dict[str, str]) -> dict[str, Any]:
         """Log in through the page, then hand the session over to the manager.
@@ -264,27 +306,64 @@ class SandboxAuth:
     async def _log_in_through_page(self, name: str, url: str, chosen: dict[str, str]) -> None:
         """Type the credentials and wait until the manager accepts the session."""
         identity = self.manager.state(name).identity
-        await self._open_login_page(name, url, chosen)
-        await self._browser("fill", chosen["username"], identity.username)
+        own = {kind: bool(getattr(identity.auth, f"{kind}_selector")) for kind in chosen}
+        kinds = ("username", "password", "submit")
+        form = page.Step(
+            origins=self._origins(name),
+            fields=[(kind, chosen[kind]) for kind in kinds],
+            # Text of the target could talk the agent into the fields of a public form.
+            inputs=[] if own["password"] else [("password", "password")],
+            same_form=not (own["password"] and own["submit"]),
+        )
         password, otp = identity.secrets["password"], chosen["otp"]
+        code_form = page.Step(
+            origins=form.origins,
+            fields=[("otp", otp)],
+            inputs=[] if own["otp"] else [("otp", "")],
+            sends="otp",
+        )
+        await self._open_login_page(name, url, form)
+        visitor = await self._first_look(name, chosen["password"], "", password)
+        await asyncio.to_thread(self.manager.require_no_visitor, name, visitor.state)
+        await self._type(name, form, "username", identity.username)
+        # Some pages go to another site once they know the user. That costs no attempt.
+        await self._require(form)
         await asyncio.to_thread(self.manager.browser_credentials_leave, name)
-        await self._fill(name, chosen["password"], password)
+        await self._type(name, form, "password", password)
         before = await self._first_look(name, chosen["password"], otp, password)
         if before.code_field:
             # One form asks for everything, so it is sent once.
-            await self._fill_code(name, otp)
+            await self._type_code(name, code_form)
             before, otp = await self._first_look(name, chosen["password"], "", password), ""
-        await self._browser("click", chosen["submit"])
+        sending = replace(form, fields=form.fields[1:])
+        problem, detail = await self._then(sending, "click", chosen["submit"])
+        if problem != "ok":
+            raise IdentityUnavailableError(_problem(problem, detail))
         if await self._wait_for_login(name, before, chosen["password"], otp, password):
             return
         await self._require_login_page(name)
         # Some pages send the code as soon as its last digit is typed.
         before = await self._first_look(name, otp, "", password)
-        code = await self._fill_code(name, otp)
-        await self._browser("press", "Enter")
+        code = await self._type_code(name, code_form)
+        problem, detail = await self._then(code_form, "press", "Enter")
+        if problem not in ("ok", "missing", "origin"):  # else the page sent it already
+            raise IdentityUnavailableError(_problem(problem, detail))
         await self._wait_for_login(name, before, otp, "", code)
 
-    async def _open_login_page(self, name: str, url: str, chosen: dict[str, str]) -> None:
+    async def _require(self, step: page.Step) -> None:
+        """The page is right, twice in a row: a script may be leaving it just now."""
+        good = 0
+        for _ in range(_MAX_FAILED_LOOKS):
+            problem, detail = await self._on_page(step)
+            good = good + 1 if problem == "ok" else 0
+            if good == 2:
+                return
+            if problem not in ("ok", "missing", "failed"):
+                break
+            await asyncio.sleep(_LOOK_PAUSE)
+        raise IdentityUnavailableError(_problem(problem, detail))
+
+    async def _open_login_page(self, name: str, url: str, form: page.Step) -> None:
         """Open the page and wait for its form, which a script can build later.
 
         The proxy of the sandbox answers for a site that it cannot reach, under the address
@@ -299,12 +378,17 @@ class SandboxAuth:
             status, retry = page.document_status(
                 await self._browser("network", "requests", "--json")
             )
-            missing = await self._missing_field(chosen)
-            while missing and status < 400 and time.monotonic() < deadline:
+            problem, detail = await self._on_page(form)
+            while (
+                # A page that is just changing has no answer for a moment.
+                problem in ("missing", "failed") and status < 400 and time.monotonic() < deadline
+            ):
                 await asyncio.sleep(_LOOK_PAUSE)
-                missing = await self._missing_field(chosen)
-            if not missing:
+                problem, detail = await self._on_page(form)
+            if problem == "ok":
                 return
+            if problem not in ("missing", "failed"):
+                raise IdentityUnavailableError(_problem(problem, detail))
             if status == 429:
                 self.manager.slow_down(name, retry_after(retry))
                 raise LoginError("the login page asked to slow down (HTTP 429)")
@@ -313,20 +397,13 @@ class SandboxAuth:
             await asyncio.sleep(pause)
             pause *= 2
         answer = f"; the login page answered HTTP {status}" if status >= 400 else ""
-        raise IdentityUnavailableError(
-            f"the page has no element for the {missing} selector{answer}"
-        )
+        raise IdentityUnavailableError(f"{_problem(problem, detail)}{answer}")
 
-    async def _missing_field(self, chosen: dict[str, str]) -> str:
-        for kind in ("username", "password", "submit"):
-            if await self._browser("get", "count", chosen[kind]) == "0":
-                return kind
-        return ""
-
-    async def _fill_code(self, name: str, selector: str) -> str:
+    async def _type_code(self, name: str, step: page.Step) -> str:
+        """The command for the code can take minutes, so the page is checked after it."""
         identity = self.manager.state(name).identity
         code = await asyncio.to_thread(one_time_code, identity, self.manager.profile.path.parent)
-        await self._fill(name, selector, code)
+        await self._type(name, step, "otp", code)
         return code
 
     async def _look(
@@ -335,15 +412,16 @@ class SandboxAuth:
         """The page as it is now; ``None`` if it is just changing."""
         path = f"{SANDBOX_DIR}/{name}.browser.json"
         steps = shlex.quote(page.commands(form, otp, path))
-        # A missing element makes the whole batch fail, so only its output counts.
+        # A missing element makes the whole batch fail, so only its output counts. The first
+        # look comes before any file was put into the directory.
         output = await self._run(
-            f"rm -f {path}; printf %s {steps} | "
+            f"mkdir -p -m 700 {SANDBOX_DIR}; rm -f {path}; printf %s {steps} | "
             f"agent-browser --session {self._browser_session} batch --json; echo; cat {path}; true",
             timeout=timeout,
         )
         rows, _, state = output.partition("\n")
-        login = self.manager.state(name).identity.login_origin
-        state = _to_host(state, scope.host_of(scope.sandbox_side(login)), scope.host_of(login))
+        # The origin and the login can name this machine differently: localhost, 127.0.0.1.
+        state = _to_host(state, scope.host_of(self.manager.state(name).identity.origin))
         return page.read_look(rows, state, secret)
 
     async def _first_look(self, name: str, form: str, otp: str, secret: str) -> page.Look:
@@ -411,14 +489,57 @@ class SandboxAuth:
         return True
 
     async def _clean_up_browser(self, name: str) -> None:
-        """Remove the password file and the saved state, and end the browser, on every path."""
+        """Remove the password file and the saved state, and end the browser, on every path.
+
+        A command that still runs could write its file or start the browser again. It may
+        wait for a page, and closing the browser ends that; so all is removed once more then.
+        """
         paths = (f"{SANDBOX_DIR}/{name}.fill", f"{SANDBOX_DIR}/{name}.browser.json")
+        remove = ("rm", "-f", *paths)
         close = ("agent-browser", "--session", self._browser_session, "close")
-        for command in (("rm", "-f", *paths), close):
+        await self._clean_up_with(remove, close)
+        if self._going_on:
+            await _wait_a_little(self._going_on)
+            self._going_on.clear()
+            await self._clean_up_with(close)
+        # Also for a command that ran into its time limit.
+        await self._clean_up_with(remove)
+        await self._remove_upload()
+
+    async def _clean_up_with(self, *commands: tuple[str, ...]) -> None:
+        for command in commands:
             try:
                 await self._run(*command, timeout=_CLEANUP_TIMEOUT)
             except IdentityUnavailableError as exc:
                 logger.warning("Cleaning up after a browser login: %s", exc)
+
+    async def _remove_upload(self) -> None:
+        """An upload that broke off leaves its archive, with the password in it."""
+        try:
+            # Another delivery may be unpacking its own archive under this name.
+            async with asyncio.timeout(_CLEANUP_TIMEOUT), self._lock:
+                await self._run("rm", "-f", EXTRA_FILE_ARCHIVE, timeout=_CLEANUP_TIMEOUT)
+        except (IdentityUnavailableError, TimeoutError) as exc:
+            logger.warning("Removing an upload: %s", type(exc).__name__)
+
+
+async def _until_done(work: Coroutine[Any, Any, None]) -> None:
+    """An upload goes on when this task is cancelled, so its lock is held until it ended."""
+    task = asyncio.create_task(work)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await _finish(_wait_a_little({task}))
+        raise
+
+
+async def _wait_a_little(tasks: set[asyncio.Task[Any]]) -> None:
+    done, late = await asyncio.wait(tasks, timeout=_CLEANUP_TIMEOUT)
+    for task in late:
+        task.cancel()
+    for task in done:
+        if not task.cancelled():
+            task.exception()  # Nobody else asks for it.
 
 
 async def _finish(work: Coroutine[Any, Any, None]) -> None:
@@ -443,9 +564,37 @@ def _save_run() -> None:
         state.save_run_data()
 
 
-def _to_host(state: str, sandbox_host: str, host: str) -> str:
+def _problem(kind: str, detail: str) -> str:
+    """What the user or the agent has to know about a page that was not used."""
+    if kind in ("origin", "target"):
+        with contextlib.suppress(scope.ScopeError):
+            detail = scope.host_side(scope.parse_origin(detail))
+    return {
+        "origin": (
+            f"the browser is on {detail}, which is not a declared origin; nothing was typed "
+            "there. If this login page is yours, declare it as auth_origin"
+        ),
+        "target": (
+            f"the login form posts to {detail}, which is not a declared origin; it was not "
+            "sent. If this address is yours, declare it as auth_origin"
+        ),
+        "missing": f"the page has no element for the {detail} selector",
+        "field": (
+            f"the {detail} selector does not lead to an input for it"
+            f"{' (type=password)' if detail == 'password' else ''}; nothing was typed. Choose "
+            f"the field of the login form, or set {detail}_selector in the profile"
+        ),
+        "form": (
+            "the button is not in the form of the password field; nothing was sent. Choose the "
+            "button of the login form, or set password_selector and submit_selector in the profile"
+        ),
+    }.get(kind, "the browser gave no answer about the page")
+
+
+def _to_host(state: str, host: str) -> str:
     """Rename the host gateway back to this machine in a saved browser state."""
-    if sandbox_host == host:
+    sandbox_host = scope.HOST_GATEWAY
+    if not scope.is_loopback(host):
         return state
     try:
         data = json.loads(state)

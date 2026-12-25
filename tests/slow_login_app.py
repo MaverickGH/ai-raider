@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs
 
 from tests.auth_app import AuthApp
@@ -109,3 +109,31 @@ class SlowLoginApp(AuthApp):
                 reply(200, json.dumps({"token": f"token-{time.time_ns():x}"}), Set_Cookie=cookie())
             else:
                 reply(302, "", Location=f"/slow/home?{kind}", Set_Cookie=cookie())
+
+
+class PageApp(AuthApp):
+    """Serves the given pages and notes everything that is posted to them.
+
+    A page can have another answer to ``POST``, under ``"POST /path"``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pages: dict[str, str] = {}
+        self.posts: list[tuple[str, dict[str, Any]]] = []
+
+    def handle(self, handler: BaseHTTPRequestHandler, method: str) -> None:
+        path = handler.path.partition("?")[0]
+        if path not in self.pages:
+            super().handle(handler, method)
+            return
+        text = self.pages[path]
+        if method == "POST":
+            body = handler.rfile.read(int(handler.headers.get("Content-Length") or 0)).decode()
+            self.posts.append((path, {k: v[0] for k, v in parse_qs(body).items()}))
+            text = self.pages.get(f"POST {path}", "thanks")
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(text.encode())))
+        handler.end_headers()
+        handler.wfile.write(text.encode())

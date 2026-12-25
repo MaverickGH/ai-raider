@@ -60,6 +60,8 @@ class AuthApp:
         self.remember = False
         #: /me gives the session a new value every time; the old one goes on working.
         self.rotate = False
+        #: The login page gives everybody a session, and /me shows a page for it.
+        self.visitors = False
         self.used_codes: set[tuple[str, str]] = set()
         app = self
 
@@ -184,7 +186,10 @@ class AuthApp:
         elif self.status_with_password and path == "/me" and "Authorization" in handler.headers:
             reply(self.status_with_password)
         elif method == "GET" and path == "/login":
-            reply(200, page.format(action="/login"))
+            headers = {}
+            if self.visitors:
+                headers["Set_Cookie"] = f"sid={self._new_session('visitor')}; Path=/; HttpOnly"
+            reply(200, page.format(action="/login"), **headers)
         elif method == "GET" and path == "/login-foreign-form":
             reply(200, page.format(action=f"{self.other}/steal"))
         elif method == "GET" and path == "/login-redirecting":

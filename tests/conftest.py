@@ -14,6 +14,7 @@ import pytest
 from tests import isolated_home  # isort: split
 
 
+from airaider.authn import manager
 from airaider.config import loader
 from airaider.core import paths, run_files
 from airaider.core.run_files import unpin_runs_dir
@@ -65,6 +66,12 @@ def _json_in(directory: Path) -> list[Path]:
         return [path for path in directory.glob("*.json") if path.stat().st_size]
     except OSError:
         return []
+
+
+@pytest.fixture(autouse=True)
+def _no_renewal_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests of cookies that carry the time in seconds set the real pause again."""
+    monkeypatch.setattr(manager, "_RENEWAL_PAUSE", 0.0)
 
 
 @pytest.fixture(autouse=True)
