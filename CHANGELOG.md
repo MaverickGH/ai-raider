@@ -55,6 +55,8 @@ All notable changes to this project are documented here. The format follows
   (upstream #1897, #1720, #1625)
 
 ### Changed
+- LiteLLM 1.111 or 1.112 is required; 1.111 keeps parallel tool calls of Ollama models apart.
+  (upstream #1931)
 - The sandbox image gets the brotli fix for CVE-2026-111497. The Kali build (`--full`) installs
   fixed versions with checksums instead of the latest ones, and compiles katana and gitleaks
   from source. (upstream 48d93cd, 9798ecc, 5943988, 394a652)

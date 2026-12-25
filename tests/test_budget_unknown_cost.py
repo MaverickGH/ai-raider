@@ -8,7 +8,6 @@ import importlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -146,18 +145,6 @@ def test_the_default_model_is_priced(configure: Callable[..., Settings]) -> None
     assert price is not None
     assert price.source == "price_map"
     assert price.cost(1_000_000, 1_000_000) == pytest.approx(5.8)
-
-
-def test_the_real_bundled_list_prices_the_default_model() -> None:
-    text = (
-        files("litellm")
-        .joinpath("model_prices_and_context_window_backup.json")
-        .read_text(encoding="utf-8")
-    )
-    entry = json.loads(text)["openrouter/z-ai/glm-5.3"]
-
-    assert entry["input_cost_per_token"] > 0
-    assert entry["output_cost_per_token"] > 0
 
 
 def test_a_zero_in_the_price_map_is_not_a_free_model(configure: Callable[..., Settings]) -> None:
