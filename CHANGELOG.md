@@ -16,7 +16,8 @@ All notable changes to this project are documented here. The format follows
   takes the profile too, and never calls a finding fixed when a login failed. Results recorded
   while a session did not work stay open until they are repeated. Pull request scans refuse a
   profile or secret file from the change, and commands in a profile. Scans in which the agents
-  can write to the target refuse a profile command that uses a file in it.
+  can write to the target refuse a profile command that uses a file in it. A browser login types
+  secrets only on a declared origin and into the password field of the login form.
 - Audit-ready reports (en, ru; Markdown, HTML, PDF): a summary for management, engagement and
   methodology, a WSTG coverage matrix, mapping to OWASP Top 10, API Top 10, WSTG, ASVS and PCI DSS
   from fixed tables, and client and tester branding. `ai-raider report sign` and `verify` record a
