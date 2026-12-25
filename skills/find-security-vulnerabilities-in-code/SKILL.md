@@ -29,7 +29,7 @@ ai-raider -n -t ./services/checkout --max-budget 20
 ai-raider -n -t ./ --scope-mode diff --diff-base origin/main --max-budget 10
 ```
 
-A local path is mounted into the sandbox **writable**, so the agents can modify it. Run against a clean checkout, or add `--protect-checkout` to give them a disposable copy.
+The agents work in a disposable copy of a local path, so your files stay unchanged. This default changed: older versions mounted the path writable. The copy includes uncommitted, untracked and ignored files, such as `.env`. If the agents edited files, the scan names a patch at the end. Do not add `--live-checkout` unless the user asks for it: it lets the agents change the real files.
 
 Two things sharply improve results:
 

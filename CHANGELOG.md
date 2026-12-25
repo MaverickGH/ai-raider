@@ -45,13 +45,19 @@ All notable changes to this project are documented here. The format follows
 - Skills `internal_network`, `query_language_injection` and `opengrep`. The default sandbox
   image still ships Semgrep, so `semgrep` stays the default and `opengrep` falls back to it.
   (upstream #1897, #1720, #1625)
-- `--protect-checkout` lets the agents work in a disposable copy of local directories; their edits
-  are saved as `workspace-changes.patch` in the run directory.
+- `--live-checkout` and `AIRAIDER_LIVE_CHECKOUT` mount local directories themselves (see Changed), and
+  `--copy-exclude` leaves files out of the disposable copy.
 - Benchmark harness (`python -m benchmarks.harness`) for known vulnerable apps and XBEN, with
   spending limits, resume, scoring against ground truth and a free self-test. A result is
   release quality only after a person has confirmed the ground truth. No results yet.
 
 ### Changed
+- **Local directories are scanned in a disposable copy.** Before, the agents worked in your real files.
+  Edits they make are now saved as `workspace-changes.patch` in the run directory, and your files stay
+  as they are. The copy holds uncommitted, untracked and ignored files too. `--live-checkout` restores
+  the old behaviour, except in scans of a pull request. `--protect-checkout` still works and is the default.
+- `--resume` no longer places `--workspace-file` files of the earlier run without asking. Headless runs
+  must name them again.
 - **Exit codes:** a headless scan exits `0` only when it finished with a final report. A scan that
   stopped at `--max-budget`, was refused by the model, failed or ended early now exits `1` (`2` with
   findings that count). Before, a budget stop or a refusal exited `0`. The console and the report
@@ -119,6 +125,10 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- After a scan of a live checkout, `--resume` and `retest` refuse runs that the agents may have forged,
+  and commands that read runs warn. A changed `.git` file is put back.
+- In a live checkout, MCP launchers behind `cmd /c`, `env` or `sh -c`, and `corepack` and `poetry`, start in
+  an empty directory like `npx`. Other local servers that start in the target are named in a warning.
 - Files in a run directory are read and written without following links, in any part of their path
   below the runs directory, and only when they are regular files. A sandbox that can write to a
   scanned checkout could redirect reports, logs, databases and the patch to other files of the user.

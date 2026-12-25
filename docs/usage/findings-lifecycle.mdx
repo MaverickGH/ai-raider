@@ -128,7 +128,8 @@ come from your home directory, from environment variables or from options. In a
   other repositories inside it, such as test data, a damaged configuration is left out with a warning.
   Fixes are part of each finding, and
   edits the agents made are saved as `workspace-changes.patch`. Read it before you apply it. A
-  resumed scan starts from a fresh copy. Use `--protect-checkout` for the same copy in a local scan.
+  resumed scan starts from a fresh copy. Other scans of a local directory
+  [work in a copy too](/usage/cli#the-disposable-copy), but `--live-checkout` is refused here.
 - **Links.** A target, API specification or `--workspace-file` inside the checkout that is a symbolic
   link to somewhere outside of it stops the scan, because it would hand files of the machine to the
   agents. Name the real path if you want it.

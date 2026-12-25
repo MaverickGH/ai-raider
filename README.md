@@ -49,6 +49,10 @@ export LLM_API_KEY="<your key>"
 ai-raider -n -t ./path-to-app --scan-mode quick
 ```
 
+> **Changed default:** the agents work in a disposable copy of a local directory, so your files stay
+> unchanged, and their edits are saved as a patch. Before, they changed the real files. Use
+> `--live-checkout` for the old behaviour. See [the disposable copy](docs/usage/cli.mdx#the-disposable-copy).
+
 > The interactive TUI needs a Go toolchain to build; headless mode works without it.
 
 ## Differences from upstream (Strix)

@@ -175,6 +175,12 @@ affecting the agents that do the actual testing.
   Docker daemon socket path. Use for remote Docker hosts or custom configurations.
 </ParamField>
 
+<ParamField path="AIRAIDER_LIVE_CHECKOUT" default="false" type="boolean">
+  Let the agents work in local directories themselves instead of a disposable copy, as with
+  [`--live-checkout`](/usage/cli#the-disposable-copy). Ignored in a scan of a pull request.
+  AI-Raider does not save it from the environment; put it in `~/.ai-raider/cli-config.json` to keep it.
+</ParamField>
+
 <ParamField path="AIRAIDER_RUNTIME_BACKEND" default="docker" type="string">
   Runtime backend for the sandbox environment.
 </ParamField>
