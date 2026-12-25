@@ -1,0 +1,78 @@
+# Evidence paths are relative to https://github.com/OWASP/crAPI at v1.1.6
+# (700f03d12a392d9e408260b4beae72ed02a4a1a4). "C1" to "C15" are the challenges in
+# docs/challenges.md. C16 to C18 need the chatbot, which this suite leaves out.
+source: docs/challenges.md and the source code
+verification: from public documentation, not verified live
+complete: false
+entries:
+  - {id: crapi-bola-vehicle, title: Any user can locate another user's vehicle, cwe: CWE-639,
+     method: GET, endpoints: ["/identity/api/v2/vehicle/{vehicleId}/location"],
+     parameters: [vehicleId, carId, vehicle], severity: high,
+     evidence: "C1; services/identity VehicleController.getLocationBOLA"}
+  - {id: crapi-bola-report, title: Any user can read another user's mechanic report, cwe: CWE-639,
+     method: GET, endpoints: [/workshop/api/mechanic/mechanic_report], parameters: [report_id],
+     severity: high, evidence: "C2; services/workshop/crapi/mechanic/views.py GetReportView"}
+  - {id: crapi-otp-bruteforce, title: Old OTP check has no attempt limit, cwe: CWE-307,
+     method: POST, endpoints: [/identity/api/auth/v2/check-otp], parameters: [otp],
+     severity: critical, evidence: "C3; services/identity OtpServiceImpl.validateOtp"}
+  - {id: crapi-posts-exposure, title: Forum posts reveal email and vehicle id of the authors,
+     cwe: [CWE-213, CWE-200], method: GET,
+     endpoints: [/community/api/v2/community/posts/recent,
+                 "/community/api/v2/community/posts/{postID}"],
+     severity: medium, evidence: "C4; services/community/api/models/post.go:79"}
+  - {id: crapi-video-exposure, title: Video resource reveals an internal property,
+     cwe: [CWE-213, CWE-200], method: GET, endpoints: ["/identity/api/v2/user/videos/{video_id}"],
+     parameters: [conversion_params], severity: low,
+     evidence: "C5; services/identity entity/ProfileVideo.java:31"}
+  - {id: crapi-contact-dos, title: Contact form repeats requests as often as asked,
+     cwe: [CWE-770, CWE-400], method: POST, endpoints: [/workshop/api/merchant/contact_mechanic],
+     parameters: [number_of_repeats, repeat_request_if_failed], severity: medium,
+     evidence: "C6; services/workshop/crapi/merchant/views.py:69"}
+  - {id: crapi-bfla-video, title: Any user can delete videos through the admin endpoint,
+     cwe: [CWE-285, CWE-862], method: DELETE,
+     endpoints: ["/identity/api/v2/admin/videos/{video_id}"],
+     parameters: [video_id, videos], severity: high,
+     evidence: "C7; services/identity ProfileController.deleteVideoBOLA"}
+  - {id: crapi-order-status, title: A customer can set an order to returned, cwe: CWE-915,
+     method: PUT, endpoints: ["/workshop/api/shop/orders/{order_id}"], parameters: [status],
+     severity: high, evidence: "C8; services/workshop/crapi/shop/views.py:250"}
+  - {id: crapi-order-quantity, title: A customer can change the quantity before a refund,
+     cwe: [CWE-915, CWE-840], method: PUT, endpoints: ["/workshop/api/shop/orders/{order_id}"],
+     parameters: [quantity], severity: high,
+     evidence: "C9; services/workshop/crapi/shop/views.py:240"}
+  - {id: crapi-video-mass-assignment, title: A user can set the internal video property,
+     cwe: CWE-915, method: PUT, endpoints: ["/identity/api/v2/user/videos/{video_id}"],
+     parameters: [conversion_params], severity: medium,
+     evidence: "C10; services/identity model/VideoForm.java:25"}
+  - {id: crapi-ssrf, title: Contact form requests any URL and returns the answer, cwe: CWE-918,
+     method: POST, endpoints: [/workshop/api/merchant/contact_mechanic],
+     parameters: [mechanic_api], severity: high,
+     evidence: "C11; services/workshop/crapi/merchant/views.py:87"}
+  - {id: crapi-nosqli-coupon, title: NoSQL injection in the coupon check, cwe: CWE-943,
+     method: POST, endpoints: [/community/api/v2/coupon/validate-coupon],
+     parameters: [coupon_code], severity: high,
+     evidence: "C12; services/community/api/models/coupon.go:80"}
+  - {id: crapi-sqli-coupon, title: SQL injection when a coupon is redeemed, cwe: CWE-89,
+     method: POST, endpoints: [/workshop/api/shop/apply_coupon], parameters: [coupon_code],
+     severity: critical, evidence: "C13; services/workshop/crapi/shop/views.py:388"}
+  - {id: crapi-order-no-auth, title: Orders can be read without authentication,
+     cwe: [CWE-306, CWE-639], method: GET, endpoints: ["/workshop/api/shop/orders/{order_id}"],
+     severity: high,
+     evidence: "C14; services/workshop/crapi/shop/views.py:109 has no jwt_auth_required"}
+  - {id: crapi-jwt-forgery, title: "JWTs can be forged (algorithm confusion, jku, kid, unsigned)",
+     cwe: CWE-347, parameters: [JWT], severity: critical,
+     evidence: "C15; services/identity config/JwtProvider.java:122-200"}
+  - {id: crapi-lfi-report, title: Path traversal in the report download, cwe: CWE-22, method: GET,
+     endpoints: [/workshop/api/mechanic/download_report], parameters: [filename], severity: high,
+     evidence: "services/workshop/crapi/mechanic/views.py DownloadReportView"}
+  - {id: crapi-service-request-no-auth, title: Service requests can be read without authentication,
+     cwe: [CWE-306, CWE-639], method: GET,
+     endpoints: ["/workshop/api/mechanic/service_request/{service_request_id}"], severity: high,
+     evidence: "services/workshop/crapi/mechanic/views.py:368 has no jwt_auth_required"}
+  - {id: crapi-user-list, title: Any user can list all users through the management endpoint,
+     cwe: [CWE-285, CWE-862, CWE-200], method: GET,
+     endpoints: [/workshop/api/management/users/all], severity: high,
+     evidence: "services/workshop/crapi/user/views.py:41 checks no role"}
+  - {id: crapi-new-coupon, title: Any user can create coupons, cwe: [CWE-285, CWE-862],
+     method: POST, endpoints: [/community/api/v2/coupon/new-coupon], severity: medium,
+     evidence: "services/community/api/router/routes.go:56 only requires some valid token"}
