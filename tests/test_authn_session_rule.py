@@ -99,6 +99,12 @@ def _gaps(manager: AuthManager) -> list[tuple[str, str, bool]]:
     return [(g["identity"], g["kind"], g["to"] is None) for g in manager.record()["gaps"]]
 
 
+def _now(manager: AuthManager) -> float:
+    """The time for a result; it can be ahead of the system clock after other tests."""
+    recorded = manager.record().get("recorded_at")
+    return datetime.fromisoformat(recorded).timestamp() if recorded else time.time()
+
+
 def _counts(manager: AuthManager, at: float) -> bool:
     entry = {"identities": ["user_a"], "at": at}
     return in_gap(entry, manager.record()["gaps"]) is None
@@ -112,7 +118,7 @@ async def test_browser_login_does_not_hide_the_end_of_the_session_before_it(
     await sandbox.browser_login("user_a", SELECTORS)
     assert await sandbox.confirm_before_recording("root", ["user_a"]) == ""
     app.expire_sessions()
-    tested_at = time.time()
+    tested_at = _now(manager)
     # The agent sees a logout and logs in again, without asking for the session first.
     await sandbox.browser_login("user_a", SELECTORS)
     assert _gaps(manager) == [("user_a", "expired", False)]
@@ -149,13 +155,13 @@ async def test_gap_lasts_until_the_new_session_is_in_the_sandbox(
     box.broken = True
     assert "user_a" in await sandbox.confirm_before_recording("root", ["user_a"])
     # The next login worked, but the agents still have the dead session.
-    tested_at = time.time()
+    tested_at = _now(manager)
     assert not _counts(manager, tested_at)
     box.broken, before = False, box.writes
     assert "user_a" in await sandbox.confirm_before_recording("root", ["user_a"])
     assert box.writes > before
     assert not _counts(manager, tested_at)
-    assert _counts(manager, time.time())
+    assert _counts(manager, _now(manager))
     assert _owner(app, tmp_path, "user_a") == "alice"
 
 
@@ -172,7 +178,7 @@ async def test_planned_renewal_that_does_not_arrive_is_a_gap(app: AuthApp, tmp_p
     await sandbox.check_health()  # the old session still works at this moment
     box.broken = False
     del app.sessions[old]
-    tested_at = time.time()
+    tested_at = _now(manager)
     assert "user_a" in await sandbox.confirm_before_recording("root", ["user_a"])
     assert not _counts(manager, tested_at)
 
@@ -251,7 +257,7 @@ async def test_resume_after_a_kill_starts_a_gap_at_the_last_good_check(
     await sandbox.deliver("user_a")
     record = json.loads(json.dumps(manager.record()))
     app.expire_sessions()
-    tested_at = time.time()  # and then the process is killed
+    tested_at = _now(manager)  # and then the process is killed
 
     resumed = _manager(app, tmp_path)
     resumed.restore(record)
@@ -383,7 +389,7 @@ def test_resumed_run_goes_on_from_the_last_time_of_the_earlier_part(
     app: AuthApp, tmp_path: Path
 ) -> None:
     manager = _manager(app, tmp_path)
-    ahead = time.time() + 50
+    ahead = _now(manager) + 50
     manager.restore({"recorded_at": datetime.fromtimestamp(ahead, UTC).isoformat()})
     assert datetime.fromisoformat(manager.record()["recorded_at"]).timestamp() >= ahead - 0.001
 
