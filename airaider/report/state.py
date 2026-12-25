@@ -23,7 +23,11 @@ from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.core.run_files import make_dir, move, read_text
 from airaider.engagement import get_active_policy
 from airaider.engagement.restrictions import HELD_BACK_KEY
-from airaider.engagement.run import ENFORCEMENT_LOST_KEY, enforcement_was_lost
+from airaider.engagement.run import (
+    ENFORCEMENT_LOST_KEY,
+    enforcement_was_lost,
+    note_masked_policy,
+)
 from airaider.report.audit import AuditContext, load_context
 from airaider.report.authentication import (
     authentication_notice,
@@ -1061,6 +1065,7 @@ class ReportState:
             self.run_record["authentication"] = block
         # Masked before rendering, so no renderer has to know about secrets.
         run_record = redact_data(self.run_record)
+        note_masked_policy(self.run_record, run_record)
         reports = redact_data(self._annotated_reports())
         retest = redact_data(self._retest_document(run_dir))
         final_text = redact_data(self.final_scan_result)

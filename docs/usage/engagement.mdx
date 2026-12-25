@@ -195,7 +195,7 @@ If Caido cannot start, a plain proxy inside the sandbox takes over its port so t
 
 ## Resuming
 
-`--resume` uses the policy recorded in `run.json`. It refuses to continue if you pass a different file, if the original file has been edited since, or if the recorded text does not match its hash. Start a new run to use a new policy. Targets and the testing window are checked again.
+`--resume` uses the policy recorded in `run.json`. It refuses to continue if you pass a different file, if the original file has been edited since, or if the recorded text does not match its hash. Start a new run to use a new policy. If the policy text contains a value that the auth profile declares as a secret, `run.json` has it masked, with `masked: true`; a resume or retest then needs the original file, at its old place or with `--engagement`. Targets and the testing window are checked again.
 
 ## How the network is built
 

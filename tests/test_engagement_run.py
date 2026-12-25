@@ -19,6 +19,7 @@ from agents.tool import FunctionTool
 
 from airaider.agents.factory import _wrap_exec_command, _wrap_write_stdin
 from airaider.agents.prompt import render_system_prompt
+from airaider.authn.redaction import add_secret, clear_secrets, redact_data
 from airaider.core import runner
 from airaider.core.agents import AgentCoordinator
 from airaider.engagement import (
@@ -30,7 +31,13 @@ from airaider.engagement import (
     set_active_policy,
 )
 from airaider.engagement import run as engagement_run
-from airaider.engagement.run import refuse_text, refuse_url, resume_policy, run_under_policy
+from airaider.engagement.run import (
+    note_masked_policy,
+    refuse_text,
+    refuse_url,
+    resume_policy,
+    run_under_policy,
+)
 from airaider.engagement.targets import (
     UNENFORCED_SCOPE_WARNING,
     check_targets,
@@ -255,6 +262,42 @@ def test_resume_refuses_a_changed_policy(policy_file: Path, tmp_path: Path) -> N
         resume_policy({**record, "document": wider}, None)
     with pytest.raises(EngagementError, match="unreadable"):
         resume_policy({"sha256": record["sha256"]}, None)
+
+
+def test_a_policy_with_a_masked_secret_resumes_from_its_file(
+    policy_file: Path, tmp_path: Path
+) -> None:
+    policy = parse_policy(POLICY, source=str(policy_file))
+    kept = {"engagement": policy.run_record()}
+    add_secret("example.com", "odd password")
+    add_secret(policy.sha256[10:14], "short")
+    try:
+        saved = redact_data(kept)
+    finally:
+        clear_secrets()
+    assert saved["engagement"]["document"] != POLICY
+    note_masked_policy(kept, saved)
+    record = saved["engagement"]
+    assert record["masked"] is True
+    assert record["sha256"] == policy.sha256
+
+    resume_policy(record, None)
+    assert get_active_policy() == policy
+    moved = policy_file.rename(tmp_path / "moved.yaml")
+    with pytest.raises(EngagementError, match="pass the original file"):
+        resume_policy(record, None)
+    resume_policy(record, str(moved))
+    assert get_active_policy() == policy
+    moved.write_text(POLICY.replace("*.example.com", "*.other.example"), encoding="utf-8")
+    with pytest.raises(EngagementError, match="is not the original"):
+        resume_policy(record, str(moved))
+
+
+def test_an_unmasked_policy_is_recorded_as_before() -> None:
+    kept = {"engagement": parse_policy(POLICY).run_record()}
+    saved = redact_data(kept)
+    note_masked_policy(kept, saved)
+    assert "masked" not in saved["engagement"]
 
 
 def test_resume_cannot_add_a_policy_to_an_unconfined_run(policy_file: Path) -> None:

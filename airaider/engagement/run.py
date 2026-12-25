@@ -74,7 +74,8 @@ def resume_policy(record: Any, path: str | None, pinned: tuple[str, str] | None 
     if not isinstance(record, dict) or not isinstance(record.get("document"), str):
         raise EngagementError("the engagement policy recorded in run.json is unreadable")
     source = record.get("source")
-    policy = parse_policy(record["document"], source=str(source) if source else None)
+    text = _unmasked_text(record, path, pinned) if record.get("masked") else record["document"]
+    policy = parse_policy(text, source=str(source) if source else None)
     if policy.sha256 != record.get("sha256"):
         raise EngagementError(
             "the engagement policy recorded in run.json does not match its SHA-256; "
@@ -95,6 +96,37 @@ def resume_policy(record: Any, path: str | None, pinned: tuple[str, str] | None 
             "the new policy, or restore the file to resume under the original one"
         )
     set_active_policy(policy)
+
+
+def _unmasked_text(
+    record: Mapping[str, Any], path: str | None, pinned: tuple[str, str] | None
+) -> str:
+    """The original text of a policy that contained a secret, so run.json has it masked."""
+    source = record.get("source")
+    try:
+        if path:
+            text = _load(path, pinned).text
+        else:
+            text = Path(str(source or "")).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != record.get("sha256"):
+        raise EngagementError(
+            "run.json holds the engagement policy with a secret masked, and "
+            f"{path or source or 'no file'} is not the original; pass the original file with "
+            "--engagement"
+        )
+    return text
+
+
+def note_masked_policy(record: Mapping[str, Any], masked: dict[str, Any]) -> None:
+    """Say in the ``masked`` copy of a run record that its policy text is not the original."""
+    kept, copy = record.get(RUN_RECORD_KEY), masked.get(RUN_RECORD_KEY)
+    if isinstance(kept, dict) and isinstance(copy, dict):
+        # A hash holds no secret, but a short one can occur in it.
+        copy["sha256"] = kept.get("sha256")
+        if copy.get("document") != kept.get("document"):
+            copy["masked"] = True
 
 
 def _file_changed(path: Path, sha256: str) -> bool:
