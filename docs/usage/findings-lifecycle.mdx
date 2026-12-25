@@ -231,7 +231,10 @@ If the original run got credentials through `--instruction`, pass them again or 
 A `fixed` verdict is also published as `inconclusive` when its evidence says that the test did not run,
 or when the engagement policy or the action approvals stopped an action that may have been part of the
 proof: one aimed at the same endpoint or at the whole host, or one that does not say where it was going.
-An action that clearly went to another place changes nothing.
+A placeholder in the endpoint, such as `/api/users/{id}`, stands for any value. An action that clearly
+went to another place changes nothing. Of a stopped command only the addresses written in it are known:
+if it also started a script that names none (`curl https://app.example.com/health; python3 poc.py`),
+the script is **not** taken into account.
 
 A `fixed` verdict recorded before a run was cut off is published as `inconclusive`. Continue the run
 with `ai-raider --resume <retest-run>`, or start a new retest.

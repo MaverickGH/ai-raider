@@ -193,6 +193,42 @@ def test_findings_without_a_clear_address(target: str, endpoint: str, doubt: boo
     assert stopped.may_concern(target, endpoint) is doubt
 
 
+@pytest.mark.parametrize("base", ["", "https://app.example.com"])
+@pytest.mark.parametrize(
+    ("endpoint", "held", "doubt"),
+    [
+        ("/api/users/{id}", "/api/users/7", True),
+        ("/api/users/{id}", "/api/users/alice", True),
+        ("/api/users/{id}/orders", "/api/users/alice/orders", True),
+        ("/api/orders/:id", "/api/orders/ORD-1042", True),
+        ("/api/orders/<id>", "/api/orders/65f1c2ab9d", True),
+        ("/api/orders/*", "/api/orders/ORD-1042", True),
+        ("/api/reports/{name}.pdf", "/api/reports/march.pdf", True),
+        ("/api/users/alice", "/api/users/$ID", True),
+        ("/files/*", "/files/a/b/c", True),
+        ("/files/{path:path}", "/files/a/b/c", True),
+        ("/files/{path:path}/download", "/files/a/b/download", True),
+        ("/files/**/download", "/files/a/b/download", True),
+        ("/files/{path:path}", "/api/orders/a", False),
+        ("/api/users/{id}", "/api/orders/ORD-1", False),
+        ("/api/users/:id", "/api/orders/ORD-1", False),
+        ("/api/users/*", "/api/orders/ORD-1", False),
+    ],
+)
+def test_a_placeholder_stands_for_any_value(
+    base: str, endpoint: str, held: str, doubt: bool
+) -> None:
+    stopped = HeldBack()
+    stopped.add([f"https://app.example.com{held}"])
+    assert stopped.may_concern("https://app.example.com", f"DELETE {base}{endpoint}") is doubt
+
+
+def test_what_follows_a_placeholder_still_counts() -> None:
+    stopped = HeldBack()
+    stopped.add(["https://app.example.com/api/users/alice/profile"])
+    assert not stopped.may_concern("https://app.example.com", "GET /api/users/{id}/orders")
+
+
 def test_an_action_there_was_no_room_to_note_stays_in_doubt() -> None:
     stopped = HeldBack()
     for number in range(501):

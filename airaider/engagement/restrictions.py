@@ -40,8 +40,13 @@ _PATH_RE = re.compile(r"(?<![\w.:/-])/[\w\-./%~{}:@]+")
 _HOST_RE = re.compile(
     r"(?<![\w.@/-])(?:[a-z0-9_-]+\.)+[a-z0-9-]+(?::\d+)?(?![\w.-])", re.IGNORECASE
 )
-# A part of a path that names one object of many: a number, a long id or a placeholder.
-_VARIABLE_RE = re.compile(r"^(?:\d+|[0-9a-f-]{16,}|:\w+|\{.*\}|<.*>|\*)$", re.IGNORECASE)
+# A part of a path that names one object of many: a number or a long id.
+_VARIABLE_RE = re.compile(r"^(?:\d+|[0-9a-f-]{16,})$", re.IGNORECASE)
+# A part that stands for any value: {id}, :id, <id>, * or a variable of the shell. A path taken
+# out of a text can end inside of the braces.
+_PLACEHOLDER_RE = re.compile(r"[{<*$]|^:\w")
+# One that can stand for several parts: **, {rest:path}, {proxy+}, :rest*.
+_REST_RE = re.compile(r"\*\*|\{[^}]*(?::path|[*+])|^:\w+[*+]")
 # The sandbox reaches the tester's own machine under another name.
 _OWN_MACHINE = frozenset(
     {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}  # nosec B104
@@ -153,10 +158,18 @@ def _may_be_same(host: str, path: str, held_host: str, held_path: str) -> bool:
     mine, other = path.strip("/").split("/"), held_path.strip("/").split("/")
     if path == "/" or held_path == "/":
         return True
-    return all(
-        a.lower() == b.lower() or bool(_VARIABLE_RE.match(a) and _VARIABLE_RE.match(b))
-        for a, b in zip(mine, other, strict=False)
-    )
+    # The shorter path decides, so a placeholder at its end covers everything below.
+    for a, b in zip(mine, other, strict=False):
+        if _REST_RE.search(a) or _REST_RE.search(b):
+            return True
+        if not (
+            a.lower() == b.lower()
+            or _PLACEHOLDER_RE.search(a)
+            or _PLACEHOLDER_RE.search(b)
+            or (_VARIABLE_RE.match(a) and _VARIABLE_RE.match(b))
+        ):
+            return False
+    return True
 
 
 def _held_back_here(surface: str, held: set[tuple[str, str]]) -> bool:

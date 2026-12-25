@@ -250,21 +250,30 @@ def test_a_proof_that_did_not_run_is_no_fix(
 
 
 @pytest.mark.parametrize(
-    ("command", "code"),
+    ("endpoint", "command", "code"),
     [
-        ("curl -X DELETE 'https://app.example.com/api/search?q=1'", 3),
-        ("python3 /workspace/exploit.py", 3),
-        ("curl -X DELETE https://app.example.com/api/orders/7", 0),
+        ("/api/search", "curl -X DELETE 'https://app.example.com/api/search?q=1'", 3),
+        ("/api/search", "python3 /workspace/exploit.py", 3),
+        ("/api/search", "curl -X DELETE https://app.example.com/api/orders/7", 0),
+        ("/api/users/{id}", "curl -X DELETE https://app.example.com/api/users/7", 3),
+        ("/api/users/{id}", "curl -X DELETE https://app.example.com/api/users/alice", 3),
+        ("/api/users/{username}", "curl -X DELETE https://app.example.com/api/users/alice", 3),
+        ("/api/orders/:id", "curl -X DELETE https://app.example.com/api/orders/ORD-1042", 3),
+        ("/api/orders/<id>", "curl -X DELETE https://app.example.com/api/orders/65f1c2ab9d", 3),
+        ("/files/*", "curl -X DELETE https://app.example.com/files/a/b", 3),
+        ("/files/{path:path}", "curl -X DELETE https://app.example.com/files/a/b", 3),
+        ("/api/users/{id}", "curl -X DELETE https://app.example.com/api/orders/ORD-1", 0),
     ],
 )
 def test_a_stopped_action_that_may_be_the_proof_leaves_a_fix_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     engine: dict[str, Any],
+    endpoint: str,
     command: str,
     code: int,
 ) -> None:
-    make_run(tmp_path, "orig", [route()])
+    make_run(tmp_path, "orig", [route(endpoint=endpoint)])
     answers: list[dict[str, Any]] = []
 
     def stopped() -> None:
