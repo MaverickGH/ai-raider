@@ -29,6 +29,8 @@ git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
 
 - Python 3.12+
 - Запущенный Docker (песочница для агентов)
+- Linux, Windows или Mac с Apple Silicon. Готового пакета для Mac на Intel больше нет: для них нет
+  безопасного пакета `cryptography`. Установка из исходников может сработать, но не поддерживается.
 - API-ключ LLM (OpenAI, Anthropic, Google, OpenRouter и др. через LiteLLM)
 
 ## Установка (из исходников)

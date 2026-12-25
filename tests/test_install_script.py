@@ -9,8 +9,10 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 from airaider.config.settings import RuntimeSettings
+from airaider.interface.update_check import INTEL_MAC_MESSAGE
 
 
 RELEASE_VERSION = "9.9.9"
@@ -27,8 +29,8 @@ def _write_executable(path: Path, content: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _create_release_archive(tmp_path: Path) -> Path:
-    binary_name = f"airaider-{RELEASE_VERSION}-{RELEASE_TARGET}"
+def _create_release_archive(tmp_path: Path, target: str = RELEASE_TARGET) -> Path:
+    binary_name = f"airaider-{RELEASE_VERSION}-{target}"
     binary_path = tmp_path / binary_name
     _write_executable(binary_path, f"#!/bin/sh\nprintf 'airaider {RELEASE_VERSION}\\n'\n")
 
@@ -38,14 +40,14 @@ def _create_release_archive(tmp_path: Path) -> Path:
     return archive_path
 
 
-def _create_mock_commands(tmp_path: Path, machine: str) -> Path:
+def _create_mock_commands(tmp_path: Path, machine: str, system: str = "Linux") -> Path:
     mock_bin = tmp_path / "mock-bin"
     mock_bin.mkdir()
     _write_executable(
         mock_bin / "uname",
         f"""#!/bin/sh
 case "$1" in
-  -s) echo Linux ;;
+  -s) echo {system} ;;
   -m) echo {machine} ;;
   *) echo "unexpected uname argument: $*" >&2; exit 1 ;;
 esac
@@ -294,6 +296,94 @@ def test_installer_rejects_unsupported_architecture(tmp_path: Path) -> None:
     assert "Unsupported OS/Arch: linux/riscv64" in result.stdout
     assert not curl_log_path.exists()
     assert not (home_path / ".airaider").exists()
+
+
+def test_installer_explains_that_intel_macs_have_no_package(tmp_path: Path) -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    archive_path = _create_release_archive(tmp_path, "macos-x86_64")
+    mock_bin = _create_mock_commands(tmp_path, machine="x86_64", system="Darwin")
+    # What sysctl does on an Intel Mac, where the name does not exist.
+    _write_executable(mock_bin / "sysctl", "#!/bin/sh\necho 'unknown oid' >&2\nexit 1\n")
+    environment, home_path, curl_log_path = _create_installer_environment(
+        tmp_path, archive_path, mock_bin
+    )
+
+    result = _run_installer(repository_root, environment)
+
+    assert result.returncode == 1
+    for line in INTEL_MAC_MESSAGE:
+        assert line in result.stdout
+    assert "git clone https://github.com/MaverickGH/ai-raider" in result.stdout
+    assert "Unsupported" not in result.stdout
+    assert not curl_log_path.exists()
+    assert not (home_path / ".airaider").exists()
+
+
+def test_installer_gets_the_arm64_package_under_rosetta(tmp_path: Path) -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    archive_path = _create_release_archive(tmp_path, "macos-arm64")
+    mock_bin = _create_mock_commands(tmp_path, machine="x86_64", system="Darwin")
+    _write_executable(
+        mock_bin / "sysctl", '#!/bin/sh\n[ "$*" = "-n sysctl.proc_translated" ] && echo 1\n'
+    )
+    environment, home_path, curl_log_path = _create_installer_environment(
+        tmp_path, archive_path, mock_bin
+    )
+
+    result = _run_installer(repository_root, environment)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert archive_path.name in curl_log_path.read_text(encoding="utf-8")
+    assert (home_path / ".airaider/bin/ai-raider").exists()
+
+
+def _has_rosetta() -> bool:
+    if sys.platform != "darwin":
+        return False
+    answer = subprocess.run(
+        ["/usr/bin/arch", "-x86_64", "/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return answer.stdout.strip() == "1"
+
+
+@pytest.mark.skipif(not _has_rosetta(), reason="needs Rosetta on Apple Silicon")
+def test_installer_recognises_real_rosetta_without_sbin_in_path(tmp_path: Path) -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    archive_path = _create_release_archive(tmp_path, "macos-arm64")
+    mock_bin = _create_mock_commands(tmp_path, machine="x86_64", system="Darwin")
+    # The real uname, so that only Rosetta decides.
+    (mock_bin / "uname").unlink()
+    environment, _, curl_log_path = _create_installer_environment(tmp_path, archive_path, mock_bin)
+    assert "/usr/sbin" not in environment["PATH"]
+
+    result = subprocess.run(  # noqa: S603
+        ["/usr/bin/arch", "-x86_64", "/bin/bash", str(repository_root / "scripts/install.sh")],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert archive_path.name in curl_log_path.read_text(encoding="utf-8")
+
+
+def test_the_release_builds_what_the_installer_accepts() -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    workflow = yaml.safe_load(
+        (repository_root / ".github/workflows/build-release.yml").read_text("utf-8")
+    )
+    built = {
+        entry["target"] for entry in workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
+    }
+    script = (repository_root / "scripts/install.sh").read_text("utf-8")
+    accepted = next(line for line in script.splitlines() if line.startswith("  linux-x86_64|"))
+
+    assert set(accepted.strip().rstrip(")").split("|")) == built
+    assert built == {"linux-x86_64", "linux-arm64", "macos-arm64", "windows-x86_64"}
 
 
 @pytest.mark.parametrize(

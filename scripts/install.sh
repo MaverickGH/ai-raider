@@ -35,15 +35,26 @@ if [[ "$arch" == "x86_64" ]]; then
 fi
 
 if [ "$os" = "macos" ] && [ "$arch" = "x86_64" ]; then
-  rosetta_flag=$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)
+  # A shell under Rosetta on Apple Silicon also says x86_64. sysctl is in /usr/sbin, which
+  # is not in every PATH; without it that machine would count as an Intel Mac.
+  rosetta_flag=$(PATH="$PATH:/usr/sbin" sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)
   if [ "$rosetta_flag" = "1" ]; then
     arch="arm64"
+  else
+    # Same text as INTEL_MAC_MESSAGE in airaider/interface/update_check.py.
+    echo -e "${RED}There is no ready AiRaider package for Intel Macs any more.${NC}"
+    echo "The cryptography library it needs has no safe ready-made package for them."
+    echo "An install from source may work, but is not supported:"
+    echo ""
+    echo "  git clone https://github.com/$REPO && cd ai-raider && uv pip install -e ."
+    echo ""
+    exit 1
   fi
 fi
 
 combo="$os-$arch"
 case "$combo" in
-  linux-x86_64|linux-arm64|macos-x86_64|macos-arm64|windows-x86_64)
+  linux-x86_64|linux-arm64|macos-arm64|windows-x86_64)
     ;;
   *)
     echo -e "${RED}Unsupported OS/Arch: $os/$arch${NC}"

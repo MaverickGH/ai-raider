@@ -29,6 +29,8 @@ git clone https://github.com/MaverickGH/ai-raider && cd ai-raider
 
 - Python 3.12+
 - Docker running (the agent sandbox)
+- Linux, Windows or a Mac with Apple Silicon. Intel Macs get no ready package any more, because
+  `cryptography` has no safe one for them; an install from source may work but is not supported.
 - An LLM API key (OpenAI, Anthropic, Google, OpenRouter, etc. via LiteLLM)
 
 ## Install (from source)
