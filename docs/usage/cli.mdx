@@ -268,8 +268,10 @@ The run exits `1` (or `2` when it already has findings that fail the build), and
 ai-raider -n --resume <run-name> --max-budget 40 --budget-policy pause
 ```
 
-A resume also needs `--workspace-file` again if the run had one; an interactive resume asks instead. A
-record can be forged, and these files come from your machine.
+A resume places the `--workspace-file` files of the run again. It does so only for a run that worked in a
+copy of your checkout, and only for files that `~/.ai-raider/runs-dirs.json` lists for it. In other cases,
+such as `--live-checkout` or a run of an earlier version, a record can be forged: name the files again with
+`--workspace-file`. An interactive resume asks instead.
 
 A resume does not restore `--max-budget`, so pass it again. The spend of the earlier run counts toward the limit.
 

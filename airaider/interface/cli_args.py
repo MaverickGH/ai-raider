@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast, get_args
 from airaider.config import apply_config_override, load_settings
 from airaider.config.settings import DEFAULT_MAX_TURNS, ActionApprovalMode
 from airaider.core.paths import run_dir_for, runtime_state_dir
-from airaider.core.runs_registry import run_problem
+from airaider.core.runs_registry import placed_files, run_problem
 from airaider.engagement.run import (
     RUN_RECORD_KEY,
     activate_policy,
@@ -659,8 +659,9 @@ def _restore_workspace_files(
     """Place the files the run started with, unless this resume names its own.
 
     A forged record could name any file of the user. So files outside of the run directory
-    need the user's word again. The record is revalidated like a fresh flag. A file deleted
-    between runs is dropped rather than fatal: it is context for the agent, not scope.
+    need the user's word again, unless the user's own list of runs says that this run placed
+    them. The record is revalidated like a fresh flag. A file deleted between runs is dropped
+    rather than fatal: it is context for the agent, not scope.
     """
     own: list[str] = []
     others: list[str] = []
@@ -674,7 +675,9 @@ def _restore_workspace_files(
     named = getattr(args, "workspace_files", None) or []
     if others and not named:
         restored = resolve_workspace_files(others)
-        _confirm_workspace_files(args, restored)
+        pairs = {(item["source_path"], item["workspace_path"]) for item in restored}
+        if not pairs <= placed_files(run_dir):
+            _confirm_workspace_files(args, restored)
         named = restored
     taken = {item["workspace_path"] for item in named}
     args.workspace_files = [

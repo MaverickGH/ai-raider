@@ -102,8 +102,9 @@ All notable changes to this project are documented here. The format follows
   Edits they make are now saved as `workspace-changes.patch` in the run directory, and your files stay
   as they are. The copy holds uncommitted, untracked and ignored files too. `--live-checkout` restores
   the old behaviour, except in scans of a pull request. `--protect-checkout` still works and is the default.
-- `--resume` no longer places `--workspace-file` files of the earlier run without asking. Headless runs
-  must name them again.
+- `--resume` places `--workspace-file` files of the earlier run without asking only if that run worked in a
+  copy and was started with this version. For `--live-checkout` and older runs, headless resumes must name
+  them again.
 - Reports follow the engagement policy: work outside of the scope, or stopped by the policy or by
   action approvals, is never shown as tested in the coverage matrix, and the limitations name what was
   forbidden, what was stopped and whether network enforcement was lost.
