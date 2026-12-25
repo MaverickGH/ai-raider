@@ -287,3 +287,22 @@ def test_every_input_is_wired_to_a_step() -> None:
     steps = str(_action()["runs"]["steps"])
     for name in _action()["inputs"]:
         assert f"inputs.{name} " in steps, name
+
+
+def test_actions_we_run_are_pinned_to_a_commit() -> None:
+    """A tag of a third party can be moved to other code that sees the caller's secrets."""
+    root = ACTION.parent
+    files = [ACTION, *sorted((root / ".github" / "workflows").glob("*.yml"))]
+    seen = 0
+    for path in files:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = [document["runs"]] if path == ACTION else document["jobs"].values()
+        for step in (step for job in jobs for step in job.get("steps", [])):
+            name, _, ref = step.get("uses", "").partition("@")
+            if name != "astral-sh/setup-uv":
+                assert path != ACTION or not name
+                continue
+            seen += 1
+            assert re.fullmatch(r"[0-9a-f]{40}", ref), path
+            assert re.fullmatch(r"\d+\.\d+\.\d+", step["with"]["version"]), path
+    assert seen >= 4
