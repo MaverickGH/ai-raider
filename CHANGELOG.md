@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
   `~/.ai-raider`, env `AIRAIDER_*`.
 - Documentation is English-first with Russian kept as `*.ru.md` and a language switcher.
+- `benchmarks/README.md` attributes the inherited XBEN results to Strix; AI-Raider has no
+  published results of its own yet.
 - Telemetry off by default; the upstream managed-cloud client and its UI were removed.
 
 ### Fixed
