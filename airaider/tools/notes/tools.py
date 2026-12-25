@@ -14,7 +14,7 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
-from airaider.authn.redaction import redact_file_text
+from airaider.authn.redaction import redact, redact_file_text
 from airaider.tools.nullish import clean_optional
 
 
@@ -167,7 +167,8 @@ def _to_note_listing_entry(
         "created_at": note.get("created_at", ""),
         "updated_at": note.get("updated_at", ""),
     }
-    content = str(note.get("content", ""))
+    # Masked before it is cut, or a part of a secret would remain.
+    content = redact(str(note.get("content", "")))
     if include_content:
         entry["content"] = content
     elif content:

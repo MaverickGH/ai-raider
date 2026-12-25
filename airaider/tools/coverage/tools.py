@@ -28,7 +28,7 @@ from typing import Any
 from agents import RunContextWrapper, function_tool
 
 from airaider.authn import active_auth
-from airaider.authn.redaction import redact_file_text
+from airaider.authn.redaction import redact, redact_file_text
 
 
 logger = logging.getLogger(__name__)
@@ -379,7 +379,8 @@ def _list_impl(
         }
         if entry.get("identities"):
             listing["identities"] = entry["identities"]
-        evidence = str(entry.get("evidence", ""))
+        # Masked before it is cut, or a part of a secret would remain.
+        evidence = redact(str(entry.get("evidence", "")))
         if evidence:
             listing["evidence"] = (
                 f"{evidence[:_EVIDENCE_PREVIEW_CHARS].rstrip()}..."

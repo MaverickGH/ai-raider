@@ -15,6 +15,7 @@ from agents.sandbox import SandboxAgent
 from agents.sandbox.capabilities import Filesystem, Shell
 from agents.sandbox.errors import InvalidManifestPathError
 from agents.sandbox.session.pty_types import PTY_YIELD_TIME_MS_MAX
+from agents.sandbox.util.token_truncation import formatted_truncate_text_with_token_count
 from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
@@ -426,14 +427,30 @@ def _format_validation_error(tool_name: str, exc: ValidationError) -> str:
     return f"{tool_name}: invalid arguments — " + "; ".join(parts)
 
 
-def _apply_shell_output_cap(parsed: dict[str, Any]) -> None:
-    """Clamp the SDK shell tools' ``max_output_tokens`` to the configured
-    ceiling; a smaller explicit value is respected."""
+def _take_shell_output_cap(parsed: dict[str, Any]) -> int:
+    """Remove ``max_output_tokens`` from a shell call and return the limit to apply.
+
+    The SDK would cut the output before it is masked, and a half of a secret is not
+    recognized any more. A smaller explicit value than the configured one is respected.
+    """
     ceiling = load_settings().context.tool_output_max_tokens
-    requested = parsed.get("max_output_tokens")
-    parsed["max_output_tokens"] = (
-        ceiling if not isinstance(requested, int) or requested > ceiling else requested
-    )
+    requested = parsed.pop("max_output_tokens", None)
+    if not isinstance(requested, int) or isinstance(requested, bool):
+        return ceiling
+    return min(max(requested, 1), ceiling)
+
+
+def _mask_then_cap(result: Any, max_tokens: int) -> Any:
+    """What the SDK does with ``max_output_tokens``, but after masking."""
+    if not isinstance(result, str):
+        return result
+    result = redact(result)
+    header = _OUTPUT_HEADER_RE.search(result)
+    if header is None:
+        return result
+    output, original = formatted_truncate_text_with_token_count(result[header.end() :], max_tokens)
+    count = f"Original token count: {original}\n" if original is not None else ""
+    return f"{result[: header.start()]}{count}{header.group(0)}{output}"
 
 
 _EXEC_YIELD_CAP_S = PTY_YIELD_TIME_MS_MAX // 1000
@@ -494,7 +511,7 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
         if isinstance(parsed, dict):
             if "shell" not in parsed:
                 parsed["shell"] = "bash"
-            _apply_shell_output_cap(parsed)
+            max_tokens = _take_shell_output_cap(parsed)
             workdir = parsed.get("workdir")
             if isinstance(workdir, str) and len(workdir) > _WORKDIR_MAX_CHARS:
                 return (
@@ -515,7 +532,7 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                 f"Got: {rel!r}."
             )
         if isinstance(parsed, dict):
-            return _annotate_running_non_tty(parsed, result)
+            return _annotate_running_non_tty(parsed, _mask_then_cap(result, max_tokens))
         return result
 
     tool.on_invoke_tool = invoke
@@ -533,12 +550,13 @@ def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
         if isinstance(parsed, dict):
             if isinstance(parsed.get("chars"), str):
                 parsed["chars"] = _decode_chars_escape(parsed["chars"])
-            _apply_shell_output_cap(parsed)
+            max_tokens = _take_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
         try:
-            return await invoke_tool(ctx, raw_input)
+            result = await invoke_tool(ctx, raw_input)
         except ValidationError as exc:
             return _format_validation_error(tool.name, exc)
+        return _mask_then_cap(result, max_tokens) if isinstance(parsed, dict) else result
 
     tool.on_invoke_tool = invoke
     return tool

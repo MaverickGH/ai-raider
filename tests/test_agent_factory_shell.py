@@ -10,6 +10,7 @@ import pytest
 from agents.tool import CustomTool, FunctionTool
 
 from airaider.agents import factory
+from airaider.authn.redaction import add_secret, clear_secrets
 from airaider.config import load_settings
 
 
@@ -37,8 +38,8 @@ async def test_wrap_exec_command_defaults_shell_to_bash() -> None:
     parsed = json.loads(captured["raw_input"])
     assert parsed["cmd"] == "source /tmp/env"
     assert parsed["shell"] == "bash"
-    expected_cap = load_settings().context.tool_output_max_tokens
-    assert parsed["max_output_tokens"] == expected_cap
+    # The SDK must not cut the output: it is masked first and cut by us.
+    assert "max_output_tokens" not in parsed
 
 
 @pytest.mark.asyncio
@@ -56,30 +57,47 @@ async def test_wrap_exec_command_rejects_a_runaway_workdir() -> None:
     assert captured == {}
 
 
-@pytest.mark.asyncio
-async def test_wrap_exec_command_preserves_smaller_explicit_output_cap() -> None:
-    captured: dict[str, str] = {}
-    wrapped = factory._wrap_exec_command(_capturing_exec_tool(captured))
+def _printing_tool(output: str) -> FunctionTool:
+    async def invoke(_ctx: Any, raw_input: str) -> str:
+        assert "max_output_tokens" not in json.loads(raw_input)
+        return f"Chunk ID: 1\nWall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n{output}"
 
-    await wrapped.on_invoke_tool(
-        cast("Any", None), json.dumps({"cmd": "echo hi", "max_output_tokens": 42})
+    return FunctionTool(
+        name="exec_command", description="", params_json_schema={}, on_invoke_tool=invoke
     )
 
-    assert json.loads(captured["raw_input"])["max_output_tokens"] == 42
-
 
 @pytest.mark.asyncio
-async def test_wrap_exec_command_clamps_oversized_explicit_output_cap() -> None:
-    captured: dict[str, str] = {}
-    wrapped = factory._wrap_exec_command(_capturing_exec_tool(captured))
+@pytest.mark.parametrize("wrap", [factory._wrap_exec_command, factory._wrap_write_stdin])
+async def test_shell_output_is_capped_like_the_sdk_does(wrap: Any) -> None:
     ceiling = load_settings().context.tool_output_max_tokens
+    for requested, cap in ((42, 42), (ceiling * 100, ceiling), (None, ceiling)):
+        output = "x" * (cap * 4 + 400)
+        arguments = {"cmd": "echo hi", "max_output_tokens": requested}
+        result = await wrap(_printing_tool(output)).on_invoke_tool(
+            cast("Any", None), json.dumps(arguments)
+        )
+        assert result == (
+            "Chunk ID: 1\nWall time: 0.1 seconds\nProcess exited with code 0\n"
+            f"Original token count: {cap + 100}\nOutput:\nTotal output lines: 1\n\n"
+            f"{'x' * cap * 2}…100 tokens truncated…{'x' * cap * 2}"
+        )
+    short = await wrap(_printing_tool("ok")).on_invoke_tool(cast("Any", None), '{"cmd": "x"}')
+    assert short.endswith("code 0\nOutput:\nok")
 
-    await wrapped.on_invoke_tool(
-        cast("Any", None),
-        json.dumps({"cmd": "echo hi", "max_output_tokens": ceiling * 100}),
-    )
 
-    assert json.loads(captured["raw_input"])["max_output_tokens"] == ceiling
+@pytest.mark.asyncio
+async def test_a_secret_is_masked_before_the_output_is_cut() -> None:
+    secret = "sess-" + "a1B2c3D4" * 40
+    add_secret(secret, "user_a session")
+    try:
+        for before in range(0, 400, 37):
+            tool = factory._wrap_exec_command(_printing_tool("x" * before + secret + "y" * 400))
+            arguments = {"cmd": "cat f", "max_output_tokens": 60}
+            result = await tool.on_invoke_tool(cast("Any", None), json.dumps(arguments))
+            assert "a1B2" not in result
+    finally:
+        clear_secrets()
 
 
 @pytest.mark.asyncio
