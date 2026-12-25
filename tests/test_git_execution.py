@@ -255,6 +255,8 @@ def test_git_runs_only_through_the_helper() -> None:
         ("runtime/images.py", "rebuild_command_if_stale"),
         # Not git: the package manager that installed AI-Raider.
         ("interface/update_check.py", "run_package_upgrade"),
+        # Not git: sysctl by its full path, to tell an Intel Mac from Rosetta.
+        ("interface/update_check.py", "_is_intel_mac"),
         # Not git: the keychain, and the operator's own command for one-time codes.
         ("authn/secret_refs.py", "_from_keychain"),
         ("authn/login.py", "run_hook"),
