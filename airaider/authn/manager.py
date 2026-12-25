@@ -671,6 +671,20 @@ class AuthManager:
         return found
 
     def warnings(self) -> list[dict[str, Any]]:
+        """What makes results doubtful although every login works."""
+        unnamed = [
+            name
+            for name, state in self.states.items()
+            if not state.identity.is_anonymous
+            and not state.identity.check_user
+            and state.identity.check.text is None
+        ]
+        found = self.same_accounts()
+        if unnamed:
+            found.append({"kind": "check_without_user", "identities": unnamed})
+        return found
+
+    def same_accounts(self) -> list[dict[str, Any]]:
         """Pairs of identities that look like one account, which makes comparing them useless."""
         found = []
         states = [state for state in self.states.values() if not state.identity.is_anonymous]

@@ -24,6 +24,7 @@ from airaider.authn.run import warning_lines
 from airaider.authn.sandbox_client import main as sandbox_main
 from airaider.config import loader
 from airaider.interface.main import main
+from airaider.report.authentication import warning_texts
 from airaider.tools.authn.tools import _description
 from tests.auth_app import PASSWORDS, SEED, AuthApp, check, hold
 
@@ -630,6 +631,47 @@ def test_identities_that_share_an_account_are_reported(
     assert shared.record()["warnings"] == [
         {"kind": "same_session", "identities": ["user_a", "user_b"]}
     ]
+
+
+@pytest.mark.parametrize("method", ["form", "json"])
+def test_check_that_any_session_may_pass_is_a_warning(
+    app: AuthApp,
+    manager: Callable[..., AuthManager],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    method: str,
+) -> None:
+    auth = FORM
+    if method == "json":
+        auth = FORM.replace("form", "json").replace("/login", "/api/login")
+        auth += ", token_path: data.token"
+    named = "  user_b:\n    role: customer\n    check: {url: /me, user: '{username}'}\n"
+    named += f"    auth: {{{FORM.replace('alice', 'bob').replace('ALICE', 'BOB')}}}\n"
+    auth_manager = manager(auth, named, check="{url: /me, absent_text: Log in}")
+    assert [state.status for state in auth_manager.check_all()] == ["ok", "ok"]
+    warning = {"kind": "check_without_user", "identities": ["user_a"]}
+    record = auth_manager.record()
+    assert record["warnings"] == [warning]
+    assert record["complete"] is True
+    assert "the check of user_a has neither user nor text" in warning_lines(auth_manager)[0]
+    # It says nothing about two identities that share an account.
+    assert auth_manager.same_accounts() == []
+    assert warning_texts({"authentication": record}) == []
+
+    assert _check(app, tmp_path) == 0
+    assert "Set check.user or check.text" in capsys.readouterr().out
+    assert _check(app, tmp_path, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["warnings"] == [warning]
+
+
+@pytest.mark.parametrize(("status", "works"), [(500, True), (503, True), (429, False)])
+def test_check_that_fails_for_a_visitor_does_not_stop_the_login(
+    app: AuthApp, manager: Callable[..., AuthManager], status: int, works: bool
+) -> None:
+    app.visitors, app.visitor_status = True, status
+    state = manager(FORM).check_all()[0]
+    assert (state.status == "ok") is works, state.reason
+    assert (app.logins(), state.failed_attempts) == (int(works), 0)
 
 
 def test_check_can_name_the_expected_user(
