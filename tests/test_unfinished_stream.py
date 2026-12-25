@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import litellm
 import pytest
@@ -96,7 +98,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[_Handler]]:
 
 
 @pytest.fixture
-def scan(monkeypatch: pytest.MonkeyPatch) -> Callable[..., ReportState]:
+def scan(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., ReportState]]:
     def start(model: str, *, price: str | None = "10,10", idle: str = "2") -> ReportState:
         monkeypatch.setenv("AIRAIDER_LLM", model)
         monkeypatch.setenv("LLM_API_KEY", "local-test")
@@ -116,7 +118,9 @@ def scan(monkeypatch: pytest.MonkeyPatch) -> Callable[..., ReportState]:
         set_global_report_state(state)
         return state
 
-    return start
+    # The set-up copies the key to the variable of the provider, where later tests would see it.
+    with patch.dict(os.environ):
+        yield start
 
 
 async def _run(model: str, hooks: ReportUsageHooks) -> None:

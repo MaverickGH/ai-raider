@@ -157,7 +157,9 @@ def test_action_installs_without_settings_from_the_checkout(tmp_path: Path) -> N
         directory.mkdir()
     log, path_file = tmp_path / "log", tmp_path / "path"
     stub = stubs / "uv"
-    stub.write_text('#!/bin/bash\necho "$PWD|$VIRTUAL_ENV|$*" >> "$LOG"\n', encoding="utf-8")
+    stub.write_text(
+        '#!/bin/bash\necho "$PWD|$UV_PROJECT_ENVIRONMENT|$*" >> "$LOG"\n', encoding="utf-8"
+    )
     stub.chmod(0o755)
     subprocess.run(  # noqa: S603
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", install["run"]],  # noqa: S607
@@ -173,8 +175,9 @@ def test_action_installs_without_settings_from_the_checkout(tmp_path: Path) -> N
         },
     )
     calls = [line.split("|") for line in log.read_text(encoding="utf-8").splitlines()]
-    assert [call[2].split()[0] for call in calls] == ["venv", "pip"]
-    for cwd, venv, _ in calls:
+    assert [call[2].split()[0] for call in calls] == ["sync", "sync"]
+    for cwd, venv, arguments in calls:
+        assert f"--project {action} --frozen" in arguments
         assert Path(cwd).resolve() == action.resolve()
         assert not Path(venv).is_relative_to(checkout)
         assert path_file.read_text(encoding="utf-8").strip() == f"{venv}/bin"
