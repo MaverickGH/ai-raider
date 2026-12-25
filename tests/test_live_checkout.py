@@ -219,6 +219,7 @@ identities:
 """
     for directory in (work, tmp_path):
         (directory / "auth.yaml").write_text(text, encoding="utf-8")
+        (directory / "pw").write_text("password-1", encoding="utf-8")
     command, files = guard_live_checkout(_args(work, auth_profile=str(work / "auth.yaml")))
     assert "commands of user_a" in command
     assert "--protect-checkout" in command
