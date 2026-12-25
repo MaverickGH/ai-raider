@@ -55,10 +55,12 @@ OUTCOME_LABELS: dict[str, str] = {
 }
 
 #: Statuses that mean the agent stopped early rather than finishing its task.
-_INCOMPLETE_AGENT_STATUSES = frozenset({"crashed", "stopped", "running", "waiting"})
+_INCOMPLETE_AGENT_STATUSES = frozenset(
+    {"crashed", "stopped", "running", "waiting", "budget_paused"}
+)
 
 #: Run statuses that mean the scan itself did not run to completion.
-_INCOMPLETE_RUN_STATUSES = frozenset({"failed", "interrupted", "stopped", "running"})
+_INCOMPLETE_RUN_STATUSES = frozenset({"failed", "interrupted", "stopped", "running", "paused"})
 
 #: Only this skill category names a vulnerability class. ``tooling`` and
 #: ``reconnaissance`` skills describe how an agent works, not what it hunts,

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_TERMINAL_STATUSES = {"completed", "stopped", "failed", "interrupted"}
+_TERMINAL_STATUSES = {"completed", "stopped", "failed", "interrupted", "paused"}
 
 _KNOWN_SEVERITIES = ("critical", "high", "medium", "low")
 

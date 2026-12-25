@@ -115,7 +115,7 @@ def _state_label(summary: dict[str, object]) -> str:
     status = summary.get("status")
     if status == "failed":
         return "[#ef4444]failed[/]"
-    if status in {"stopped", "interrupted"}:
+    if status in {"stopped", "interrupted", "paused"}:
         return f"[#eab308]{status}[/]"
     return "[#22c55e]finished[/]"
 

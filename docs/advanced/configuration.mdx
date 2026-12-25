@@ -49,6 +49,10 @@ Configure AiRaider using environment variables or a config file.
   Timeout in seconds for memory compression operations (context summarization).
 </ParamField>
 
+<ParamField path="AIRAIDER_PAUSE_ON_PROVIDER_QUOTA" default="true" type="boolean">
+  Pause the scan when the LLM provider reports that the account has no quota or credits left, instead of letting the scan fail. Findings and agent progress are kept. In the TUI, restore the quota and send a message to continue. A headless run (`-n`) ends with status `paused` and exit code `1`; see [Paused scans](/usage/cli#paused-scans). Rate limits are retried as usual, and an invalid API key still fails the scan. Set to `false` to fail on an exhausted account as before.
+</ParamField>
+
 ### Dedicated deduplication model
 
 Finding deduplication is a cheap, structured classification task. By default it

@@ -61,6 +61,12 @@ class LlmSettings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("AIRAIDER_PROMPT_CACHE"),
     )
+    # Park the scan instead of failing it when the provider account runs out of
+    # quota or credits. A headless run then ends as ``paused`` and can be resumed.
+    pause_on_provider_quota: bool = Field(
+        default=True,
+        alias="AIRAIDER_PAUSE_ON_PROVIDER_QUOTA",
+    )
     disable_streaming: bool = Field(
         default=False,
         alias="LLM_DISABLE_STREAMING",

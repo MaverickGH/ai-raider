@@ -126,6 +126,10 @@ airaider (--target <target> | --target-list <path>) [options]
     counts.
 </ParamField>
 
+<ParamField path="--budget-policy" type="string" default="stop">
+  What happens at `--max-budget`. `stop` warns the agents as the limit approaches and ends the scan at it. `pause` tells them nothing and parks every agent at the limit, so the scan can continue with a higher one. See [Paused scans](#paused-scans).
+</ParamField>
+
 <ParamField path="--max-turns" type="integer" default="500">
   Maximum number of turns (one model response plus its tool round) allotted to
   **each** agent, applied per run. When an agent reaches this limit it is
@@ -180,10 +184,28 @@ airaider --target ./my-project --workspace-file ./wordlist.txt
 airaider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
 ```
 
+## Paused scans
+
+A headless run (`-n`) ends as *paused* instead of failing or hanging when it cannot go on but can be continued later:
+
+- the LLM provider account is out of quota or credits (turn off with `AIRAIDER_PAUSE_ON_PROVIDER_QUOTA=false`),
+- the provider keeps rejecting calls with a rate limit after all retries,
+- the scan reaches `--max-budget` under `--budget-policy pause`.
+
+The run exits `1` (or `2` when it already has findings that fail the build), and `run.json` has `"status": "paused"` with the cause under `pause.reason` (`provider_quota`, `rate_limited`, or `budget`). Findings and agent progress are saved, and the run prints the command that continues it:
+
+```bash
+ai-raider -n --resume <run-name> --max-budget 40 --budget-policy pause
+```
+
+A resume does not restore `--max-budget`, so pass it again. The spend of the earlier run counts toward the limit.
+
+In the TUI the agents stay parked. Send a message to continue; after a budget pause this raises the limit by the original amount.
+
 ## Exit Codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Scan completed successfully (interactive mode always exits `0`; in headless mode, `0` means no vulnerabilities were found, or with `--fail-on`, none at or above the threshold; lower findings are still in the report) |
-| 1 | A fatal error occurred before or during the scan (e.g. missing environment variables, Docker unavailable, invalid config file, diff-scope resolution failure, or an unhandled error) |
+| 1 | A fatal error occurred before or during the scan (e.g. missing environment variables, Docker unavailable, invalid config file, a paused scan, diff-scope resolution failure, or an unhandled error) |
 | 2 | Vulnerabilities found (headless mode only; with `--fail-on`, at least one finding at or above that severity) |

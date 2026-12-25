@@ -203,6 +203,8 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
                     extra_files=read_workspace_files(getattr(args, "workspace_files", None)),
                     interactive=bool(getattr(args, "interactive", False)),
                     max_budget_usd=getattr(args, "max_budget_usd", None),
+                    budget_policy=getattr(args, "budget_policy", "stop"),
+                    exit_when_paused=not bool(getattr(args, "interactive", False)),
                     max_turns=getattr(args, "max_turns", DEFAULT_MAX_TURNS),
                     status_sink=_note_startup_phase,
                 )

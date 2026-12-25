@@ -26,6 +26,7 @@ from airaider.interface.interactive import (
     InteractiveSetupUnavailableError,
     run_tui,
 )
+from airaider.interface.pause_notice import is_paused, pause_notice
 from airaider.interface.scan_setup import (
     ModelConnectionError,
     preflight_model_connection,
@@ -267,10 +268,14 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     scan_completed = False
     if report_state:
         scan_completed = report_state.run_record.get("status") == "completed"
+    paused = bool(report_state and is_paused(report_state.run_record))
 
     completion_text = Text()
     if scan_completed:
         completion_text.append("Penetration test completed", style="bold #22c55e")
+    elif paused and report_state:
+        completion_text.append("SCAN PAUSED", style="bold #eab308")
+        completion_text.append(f"\n\n{pause_notice(args, report_state.run_record)}")
     else:
         completion_text.append("SESSION ENDED", style="bold #eab308")
 
@@ -306,7 +311,7 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     view_text.append(f"ai-raider view {args.run_name}", style="#22c55e")
     panel_parts.extend(["\n", view_text])
 
-    if not scan_completed:
+    if not scan_completed and not paused:
         resume_text = Text()
         resume_text.append("\n")
         resume_text.append("Resume", style="dim")
@@ -544,6 +549,9 @@ def main() -> None:
         report_state = get_global_report_state()
         if report_state and findings_fail_build(report_state.vulnerability_reports, args.fail_on):
             sys.exit(2)
+        if report_state and is_paused(report_state.run_record):
+            # An unfinished scan must never look like a clean one.
+            sys.exit(1)
 
 
 if __name__ == "__main__":

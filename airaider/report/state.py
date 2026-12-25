@@ -624,6 +624,7 @@ class ReportState:
         self.run_record["status"] = "running"
         self.run_record["end_time"] = None
         self.run_record.pop("scan_results", None)
+        self.run_record.pop("pause", None)
         self.end_time = None
         self.scan_results = None
         self.final_scan_result = None
@@ -650,7 +651,7 @@ class ReportState:
             self.run_record["status"] = "completed"
         elif status and self.run_record.get("status") != "completed":
             current_status = self.run_record.get("status")
-            if status == "stopped" and current_status in {"failed", "interrupted"}:
+            if status == "stopped" and current_status in {"failed", "interrupted", "paused"}:
                 status = str(current_status)
             if self.end_time is None:
                 self.end_time = datetime.now(UTC).isoformat()
@@ -659,6 +660,11 @@ class ReportState:
 
         self._sync_llm_usage_record()
         self._save_artifacts()
+
+    def mark_paused(self, reason: str, detail: str) -> None:
+        """Record that the run stopped with work left and can be resumed."""
+        self.run_record["pause"] = {"reason": reason, "detail": detail}
+        self.save_run_data(status="paused")
 
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)

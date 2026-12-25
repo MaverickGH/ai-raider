@@ -19,6 +19,11 @@ All notable changes to this project are documented here. The format follows
   severity. Without the flag any finding still exits `2`. (upstream #1399)
 - `--skills-dir` / `AIRAIDER_SKILLS_DIR` load private skill packs, and `--skills` puts named
   skills in the root agent's prompt from the start. (upstream #1779)
+- `--budget-policy pause` parks every agent at `--max-budget` instead of ending the scan, and
+  a scan whose LLM account runs out of quota or credits pauses instead of failing. Headless
+  runs end with status `paused`, exit code `1` and a resume command.
+  `AIRAIDER_PAUSE_ON_PROVIDER_QUOTA=false` restores the old quota behaviour.
+  (upstream #1387, #1536, #1826)
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config

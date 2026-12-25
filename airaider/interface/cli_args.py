@@ -314,6 +314,18 @@ Examples:
     )
 
     parser.add_argument(
+        "--budget-policy",
+        choices=("stop", "pause"),
+        default="stop",
+        help=(
+            "What happens at --max-budget. 'stop' (default) warns the agents as the limit "
+            "approaches and ends the scan at it. 'pause' tells them nothing and parks every "
+            "agent at the limit: in the TUI, send a message to continue with a higher limit; "
+            "a headless run ends with status 'paused' and exit code 1, ready for --resume."
+        ),
+    )
+
+    parser.add_argument(
         "--max-turns",
         dest="max_turns",
         metavar="N",
@@ -388,6 +400,9 @@ Examples:
 
     if args.fail_on and not args.non_interactive:
         parser.error("--fail-on only applies to headless runs; add -n/--non-interactive.")
+
+    if args.budget_policy == "pause" and args.max_budget_usd is None:
+        parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")
 
     if args.instruction and args.instruction_file:
         parser.error(

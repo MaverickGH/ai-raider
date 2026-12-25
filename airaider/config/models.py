@@ -40,6 +40,7 @@ from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from airaider.config.tool_call_limits import TurnToolCallLimiter
+from airaider.llm.provider_errors import ProviderFailure, classify_provider_failure
 
 
 if TYPE_CHECKING:
@@ -68,10 +69,30 @@ def request_timeout_extra_args(timeout_s: float | None) -> dict[str, float] | No
     return {"timeout": timeout_s}
 
 
+def provider_quota_pause(error: BaseException) -> ProviderFailure | None:
+    """Why ``error`` should pause the scan, or None (also when the user turned this off)."""
+    if not load_settings().llm.pause_on_provider_quota:
+        return None
+    return classify_provider_failure(error)
+
+
+def _unless_out_of_quota(policy: Any) -> Any:
+    """Skip retries for an exhausted provider account when the scan pauses on those."""
+
+    def decide(context: RetryPolicyContext) -> Any:
+        if provider_quota_pause(context.error) is not None:
+            return False
+        return policy(context)
+
+    return decide
+
+
 def _retry_statusless_provider_errors(context: RetryPolicyContext) -> bool:
     """Retry statusless provider errors (e.g. mid-stream quota/billing), but not aborts."""
     normalized = context.normalized
     if normalized.is_abort:
+        return False
+    if provider_quota_pause(context.error) is not None:
         return False
     if codex.is_content_guardrail_error(context.error):
         return False
@@ -553,11 +574,13 @@ DEFAULT_MODEL_RETRY = ModelRetrySettings(
         multiplier=2.0,
         jitter=False,
     ),
-    policy=retry_policies.any(
-        retry_policies.provider_suggested(),
-        retry_policies.network_error(),
-        retry_policies.http_status((429, 500, 502, 503, 504)),
-        _retry_statusless_provider_errors,
+    policy=_unless_out_of_quota(
+        retry_policies.any(
+            retry_policies.provider_suggested(),
+            retry_policies.network_error(),
+            retry_policies.http_status((429, 500, 502, 503, 504)),
+            _retry_statusless_provider_errors,
+        )
     ),
 )
 
