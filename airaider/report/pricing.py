@@ -12,6 +12,11 @@ from typing import Any, cast
 _LOGIN_PROVIDER_PREFIXES = ("github_copilot/", "chatgpt/")
 
 
+# Models known only from LiteLLM's bundled list (see ``model_prices.fill_price_gaps``).
+# A match by bare name prefers a downloaded price, so they are searched last.
+bundled_only_models: set[str] = set()
+
+
 @lru_cache(maxsize=512)
 def resolve_litellm_model(model: str) -> str | None:
     """Return a provider-qualified model name that LiteLLM can price."""
@@ -41,11 +46,13 @@ def resolve_litellm_model(model: str) -> str | None:
         names = [normalized]
         if "/" in normalized:
             names.append(normalized.rsplit("/", 1)[-1])
-        for name in names:
+        for name, bundled in ((name, bundled) for bundled in (False, True) for name in names):
             matches = sorted(
                 key
                 for key in model_cost
-                if key.endswith(f"/{name}") and not key.startswith(_LOGIN_PROVIDER_PREFIXES)
+                if key.endswith(f"/{name}")
+                and not key.startswith(_LOGIN_PROVIDER_PREFIXES)
+                and (bundled or key not in bundled_only_models)
             )
             if not matches:
                 continue

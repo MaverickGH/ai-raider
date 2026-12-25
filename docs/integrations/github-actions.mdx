@@ -40,6 +40,8 @@ Both outputs are set even when the step fails. Runs left in the workspace by ear
 
 `fail-on: high` (or `critical`, `medium`, `low`, `info`) fails the job only on findings at or above that severity. Leave it out to fail on any finding. Lower findings still appear in the report, and a [triage file](/usage/findings-lifecycle) is applied first.
 
+`max-budget` (default `10`) needs to know what the model costs. If it is unknown, the step fails before the scan starts. Set `model-price: "MODEL=INPUT,OUTPUT"` (USD per million tokens), or `allow-unpriced: "true"` to run without an effective cost cap. See [Models without a known price](/usage/cli#models-without-a-known-price).
+
 ## Running the CLI Yourself
 
 ```yaml .github/workflows/security.yml
@@ -82,7 +84,7 @@ The workflow fails when vulnerabilities are found:
 | Code | Result |
 |------|--------|
 | 0 | Pass — No vulnerabilities (with `--fail-on`, none at or above the threshold) |
-| 1 | Fail — The scan could not run, stopped on an error, or paused with work left |
+| 1 | Fail — The scan could not run, stopped on an error, could not enforce its budget, or paused with work left |
 | 2 | Fail — Vulnerabilities found |
 
 Add `--fail-on high` (or `critical`, `medium`, `low`) to fail only on findings at or above that severity. Lower findings still appear in the report, so a passing run is not necessarily finding-free.

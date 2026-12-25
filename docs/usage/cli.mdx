@@ -135,8 +135,8 @@ ai-raider (--target <target> | --target-list <path>) [options]
     slightly overshoot the limit by any calls already in flight when the
     threshold is crossed (most relevant with several child agents running
     concurrently).
-  - Cost is a best-effort estimate derived from token usage and model pricing;
-    providers that do not expose priced usage may under-count.
+  - Cost is what the provider reports for a call, else token usage times the model's
+    price. See [Models without a known price](#models-without-a-known-price).
   - For LiteLLM-routed models, AiRaider enables streaming success callbacks to
     capture provider-reported cost. Message content remains excluded, but
     third-party LiteLLM callbacks configured in the same process can receive
@@ -146,6 +146,14 @@ ai-raider (--target <target> | --target-list <path>) [options]
 
 <ParamField path="--budget-policy" type="string" default="stop">
   What happens at `--max-budget`. `stop` warns the agents as the limit approaches and ends the scan at it. `pause` tells them nothing and parks every agent at the limit, so the scan can continue with a higher one. See [Paused scans](#paused-scans).
+</ParamField>
+
+<ParamField path="--model-price" type="string">
+  Price of a model as `MODEL=INPUT,OUTPUT` in USD per million tokens, for example `--model-price 'openrouter/z-ai/glm-5.3=1.4,4.4'`. Repeat it for several models. It replaces the price list; a cost the provider itself reports still wins. Cached input tokens are charged at the full input price. `AIRAIDER_MODEL_PRICES` sets the same thing permanently.
+</ParamField>
+
+<ParamField path="--allow-unpriced" type="flag">
+  Run with `--max-budget` even though the cost of a model is unknown. Calls without a cost do not count toward the limit, so **the real spend is not capped**.
 </ParamField>
 
 <ParamField path="--max-turns" type="integer" default="500">
@@ -202,15 +210,25 @@ ai-raider --target ./my-project --workspace-file ./wordlist.txt
 ai-raider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
 ```
 
+## Models without a known price
+
+`--max-budget` only works when the cost of a call is known. AiRaider looks for it in this order: the cost the provider reports, your own `--model-price`, LiteLLM's price list. With a budget set, every model the run can call is checked first: the main model, the ones in `AIRAIDER_EFFORT_LLMS`, and `AIRAIDER_DEDUPE_MODEL`.
+
+- If the cost of a model cannot be found, the scan does not start (exit code `1`). Give the price with `--model-price`, or accept an uncapped cost with `--allow-unpriced`.
+- Models on a local endpoint (Ollama, LM Studio, or a loopback address) count as free, and a note says so. If a loopback address is a proxy to a paid provider, give the price. An endpoint elsewhere on your network counts as free only for Ollama and LM Studio.
+- If three calls come back without a cost during the run, the spend is unknown. The scan then stops, or pauses under `--budget-policy pause` and in the TUI. A stopped run exits `1` and has `"stop": {"reason": "budget_unknown"}` in `run.json`.
+
+`run.json` counts both kinds of calls in `llm_usage.priced_requests` and `llm_usage.unpriced_requests`. Any unpriced call means the real spend is higher than `llm_usage.cost`.
+
 ## Paused scans
 
 A headless run (`-n`) ends as *paused* instead of failing or hanging when it cannot go on but can be continued later:
 
 - the LLM provider account is out of quota or credits (turn off with `AIRAIDER_PAUSE_ON_PROVIDER_QUOTA=false`),
 - the provider keeps rejecting calls with a rate limit after all retries,
-- the scan reaches `--max-budget` under `--budget-policy pause`.
+- the scan reaches `--max-budget` under `--budget-policy pause`, or its spend is unknown.
 
-The run exits `1` (or `2` when it already has findings that fail the build), and `run.json` has `"status": "paused"` with the cause under `pause.reason` (`provider_quota`, `rate_limited`, or `budget`). Findings and agent progress are saved, and the run prints the command that continues it:
+The run exits `1` (or `2` when it already has findings that fail the build), and `run.json` has `"status": "paused"` with the cause under `pause.reason` (`provider_quota`, `rate_limited`, `budget`, or `budget_unknown`). Findings and agent progress are saved, and the run prints the command that continues it:
 
 ```bash
 ai-raider -n --resume <run-name> --max-budget 40 --budget-policy pause
@@ -225,7 +243,7 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 | Code | Meaning |
 |------|---------|
 | 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
-| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), or a paused scan with work left |
+| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), a budget that cannot be enforced, or a paused scan with work left |
 | 2 | Headless: at least one finding counts |
 | 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
 

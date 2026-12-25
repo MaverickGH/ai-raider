@@ -10,7 +10,7 @@ from airaider.report.usage import LLMUsageLedger
 
 
 # USD per token, as LiteLLM would estimate it. A model not listed cannot be priced.
-_RATES = {"openai/cheap": 0.0001, "openai/pricey": 0.0009}
+_RATES = {"zai/cheap": 0.0001, "zai/pricey": 0.0009}
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +35,7 @@ def _costs(ledger: LLMUsageLedger) -> dict[str, float]:
 
 
 def test_a_reported_cost_is_split_by_model_price_not_by_tokens() -> None:
-    ledger = _ledger({"low": ("openai/cheap", 1000), "high": ("openai/pricey", 1000)})
+    ledger = _ledger({"low": ("zai/cheap", 1000), "high": ("zai/pricey", 1000)})
     ledger.record_observed_cost(2.0)
 
     costs = _costs(ledger)
@@ -45,7 +45,7 @@ def test_a_reported_cost_is_split_by_model_price_not_by_tokens() -> None:
 
 
 def test_an_estimated_cost_gives_each_agent_its_own_estimate() -> None:
-    ledger = _ledger({"low": ("openai/cheap", 3000), "high": ("openai/pricey", 1000)})
+    ledger = _ledger({"low": ("zai/cheap", 3000), "high": ("zai/pricey", 1000)})
 
     assert _costs(ledger) == {"low": pytest.approx(0.3), "high": pytest.approx(0.9)}
     assert ledger.total_cost == pytest.approx(1.2)
@@ -54,8 +54,8 @@ def test_an_estimated_cost_gives_each_agent_its_own_estimate() -> None:
 def test_an_unpriced_agent_weighs_its_tokens_at_the_priced_agents_average_rate() -> None:
     ledger = _ledger(
         {
-            "low": ("openai/cheap", 1000),
-            "high": ("openai/pricey", 1000),
+            "low": ("zai/cheap", 1000),
+            "high": ("zai/pricey", 1000),
             "unknown": ("gateway/unpriced", 2000),
         }
     )
@@ -77,7 +77,7 @@ def test_with_no_estimate_at_all_the_cost_is_split_by_tokens() -> None:
 
 
 def test_a_resumed_scan_keeps_splitting_by_model_price() -> None:
-    ledger = _ledger({"low": ("openai/cheap", 1000), "high": ("openai/pricey", 1000)})
+    ledger = _ledger({"low": ("zai/cheap", 1000), "high": ("zai/pricey", 1000)})
     ledger.record_observed_cost(2.0)
     resumed = LLMUsageLedger()
     resumed.hydrate(ledger.to_record())
@@ -88,7 +88,7 @@ def test_a_resumed_scan_keeps_splitting_by_model_price() -> None:
         each.record(
             agent_id="low",
             usage=Usage(requests=1, input_tokens=8000, total_tokens=8000),
-            model="openai/cheap",
+            model="zai/cheap",
         )
         each.record_observed_cost(1.6)
 
@@ -98,7 +98,7 @@ def test_a_resumed_scan_keeps_splitting_by_model_price() -> None:
 
 
 def test_a_record_saved_without_estimates_still_loads() -> None:
-    ledger = _ledger({"low": ("openai/cheap", 1000), "high": ("openai/pricey", 1000)})
+    ledger = _ledger({"low": ("zai/cheap", 1000), "high": ("zai/pricey", 1000)})
     record = ledger.to_record()
     for agent in record["agents"]:
         del agent["estimated_cost"]

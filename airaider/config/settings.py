@@ -50,6 +50,8 @@ class LlmSettings(BaseSettings):
             "OLLAMA_API_BASE",
         ),
     )
+    # ``MODEL=INPUT,OUTPUT`` in USD per million tokens, several separated by ``;``.
+    model_prices: str | None = Field(default=None, alias="AIRAIDER_MODEL_PRICES")
     extra_headers: dict[str, str] | None = Field(
         default=None,
         alias="LLM_EXTRA_HEADERS",

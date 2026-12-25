@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import NoReturn, cast
 
-from airaider.config import apply_config_override
+from airaider.config import apply_config_override, load_settings
 from airaider.config.settings import DEFAULT_MAX_TURNS
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.interface.change_trust import (
@@ -361,6 +361,28 @@ Examples:
     )
 
     parser.add_argument(
+        "--model-price",
+        dest="model_price",
+        metavar="MODEL=IN,OUT",
+        action="append",
+        help=(
+            "Price of a model in USD per million input and output tokens, for example "
+            "'openrouter/z-ai/glm-5.3=1.4,4.4' (repeatable). Used by --max-budget unless the "
+            "provider reports the real cost of a call."
+        ),
+    )
+
+    parser.add_argument(
+        "--allow-unpriced",
+        dest="allow_unpriced",
+        action="store_true",
+        help=(
+            "Run with --max-budget even when the cost of a model is unknown. Calls without a "
+            "cost do not count toward the limit, so the real spend is not capped."
+        ),
+    )
+
+    parser.add_argument(
         "--max-turns",
         dest="max_turns",
         metavar="N",
@@ -435,6 +457,14 @@ Examples:
 
     if args.fail_on and not args.non_interactive:
         parser.error("--fail-on only applies to headless runs; add -n/--non-interactive.")
+
+    from airaider.report.model_prices import parse_model_prices, run_prices
+
+    try:
+        run_prices.operator = parse_model_prices(";".join(args.model_price or []))
+        parse_model_prices(load_settings().llm.model_prices or "")
+    except ValueError as error:
+        parser.error(f"model price: {error}")
 
     if args.budget_policy == "pause" and args.max_budget_usd is None:
         parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")

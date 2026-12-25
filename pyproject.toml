@@ -320,6 +320,7 @@ ignore = [
 # (or, for Docker, unless the Docker runtime backend is in use).
 "airaider/core/execution.py" = ["PLC0415"]
 "airaider/report/pricing.py" = ["PLC0415"]
+"airaider/report/model_prices.py" = ["PLC0415"]
 "airaider/llm/compaction.py" = ["PLC0415"]
 "airaider/llm/context_budget.py" = ["PLC0415"]
 # Lazy import of airaider.config.models avoids a circular dependency between the

@@ -12,6 +12,9 @@ import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any, Literal
 
+from airaider.core.hooks import UNPRICED_REQUEST_LIMIT
+from airaider.report.state import get_global_report_state
+
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -19,7 +22,7 @@ if TYPE_CHECKING:
     from airaider.core.agents import AgentCoordinator
 
 
-PauseReason = Literal["budget", "provider_quota", "rate_limited"]
+PauseReason = Literal["budget", "budget_unknown", "provider_quota", "rate_limited"]
 
 _POLL_S = 0.5
 
@@ -53,7 +56,12 @@ async def _wait_until_parked(coordinator: AgentCoordinator) -> None:
         seen = seen + 1 if await _fully_parked(coordinator) else 0
 
 
-async def run_until_paused(coordinator: AgentCoordinator, loop: Coroutine[Any, Any, Any]) -> Any:
+async def run_until_paused(
+    coordinator: AgentCoordinator,
+    loop: Coroutine[Any, Any, Any],
+    *,
+    allow_unpriced: bool = False,
+) -> Any:
     """Run the root loop, raising :class:`ScanPausedError` if the whole scan parks."""
     loop_task = asyncio.ensure_future(loop)
     watcher = asyncio.ensure_future(_wait_until_parked(coordinator))
@@ -64,6 +72,11 @@ async def run_until_paused(coordinator: AgentCoordinator, loop: Coroutine[Any, A
         watcher.result()
         reason: PauseReason = "budget"
         detail = "The scan reached its budget limit."
+        report_state = get_global_report_state()
+        unpriced = report_state.unpriced_llm_requests() if report_state is not None else 0
+        if unpriced >= UNPRICED_REQUEST_LIMIT and not allow_unpriced:
+            reason = "budget_unknown"
+            detail = f"{unpriced} LLM calls came back without a cost."
         if coordinator.pause_reason is not None:
             reason = "provider_quota"
             detail = (coordinator.pause_detail or "The provider gave no details.")[:500]

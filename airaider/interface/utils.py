@@ -360,12 +360,15 @@ def _build_llm_usage_stats(
     if subscription:
         stats_text.append("  ·  ", style="dim white")
         stats_text.append("Cost ", style="dim")
-        stats_text.append("$0.00", style="#22c55e")
+        stats_text.append(f"${cost:.2f}", style="#22c55e")
         stats_text.append(" (subscription)", style="dim")
     elif live or cost > 0:
         stats_text.append("  ·  ", style="dim white")
         stats_text.append("Cost ", style="dim")
         stats_text.append(f"${cost:.4f}", style="#fbbf24")
+
+    if unpriced := _int_stat(usage, "unpriced_requests"):
+        stats_text.append(f" (+ {unpriced} calls of unknown cost)", style="#fbbf24")
 
 
 def build_final_stats_text(report_state: Any) -> Text:
@@ -445,10 +448,7 @@ def build_tui_stats_text(report_state: Any) -> Text:
             style="white",
         )
         cost = _float_stat(usage, "cost")
-        if subscription:
-            stats_text.append(" · ", style="white")
-            stats_text.append("$0.00", style="white")
-        elif cost > 0:
+        if subscription or cost > 0:
             stats_text.append(" · ", style="white")
             stats_text.append(f"${cost:.2f}", style="white")
 

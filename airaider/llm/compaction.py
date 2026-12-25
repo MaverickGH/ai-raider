@@ -22,6 +22,7 @@ from airaider.config.models import AiRaiderProvider
 from airaider.core.inputs import make_model_settings
 from airaider.core.sessions import replace_session_items, session_write_lock
 from airaider.llm.context_budget import context_window, count_tokens, output_limit
+from airaider.report.state import get_global_report_state
 
 
 if TYPE_CHECKING:
@@ -329,6 +330,11 @@ async def _summarize(model: str, prompt: str, max_tokens: int) -> str | None:
     except Exception:
         logger.exception("compaction summary call failed for model %s", model)
         return None
+    report_state = get_global_report_state()
+    if report_state is not None:
+        report_state.record_sdk_usage(
+            agent_id="compaction", agent_name="compaction", model=model, usage=response.usage
+        )
     content = _extract_text(response).strip()
     if not content:
         logger.warning("compaction summary returned no content")
