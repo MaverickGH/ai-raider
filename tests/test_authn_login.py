@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import time
@@ -14,6 +15,7 @@ import pytest
 from airaider.authn import totp
 from airaider.authn.cli import run_auth_check
 from airaider.authn.client import _proxies, retry_after
+from airaider.authn.login import jwt_expiry
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
 from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets, redact
@@ -565,3 +567,9 @@ def test_local_login_does_not_use_a_proxy(
     assert manager(FORM).check_all()[0].status == "ok"
     assert other.requests == []
     assert _proxies("http://app.example.com/")["http"] == other.url
+
+
+@pytest.mark.parametrize("claims", ['{"exp": 1' + "0" * 400 + "}", '{"exp": ' + "[" * 100_000])
+def test_strange_token_does_not_stop_the_login(claims: str) -> None:
+    payload = base64.urlsafe_b64encode(claims.encode()).decode().rstrip("=")
+    assert jwt_expiry(f"aaaa.{payload}.cccc") is None

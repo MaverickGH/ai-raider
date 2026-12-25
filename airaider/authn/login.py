@@ -44,6 +44,10 @@ _OTP_HINT = re.compile(r"otp|2fa|mfa|two.?factor|passcode|verif|one.?time|^code$
 _ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 _JWT = re.compile(r"[\w-]{8,}\.[\w-]{8,}\.[\w-]*")
 
+#: What data chosen by the target can raise: a number too large for a float and very deep
+#: nesting are not a ``ValueError``.
+_BAD_JSON = (ValueError, KeyError, TypeError, OverflowError, RecursionError)
+
 
 class LoginError(RuntimeError):
     """A login did not work. The message is safe to show and to store."""
@@ -255,7 +259,7 @@ def _next_form(
 def _json(page: Page) -> Any:
     try:
         return json.loads(page.text)
-    except ValueError:
+    except _BAD_JSON:
         return None
 
 
@@ -274,7 +278,7 @@ def jwt_expiry(token: str) -> float | None:
     try:
         claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
         return float(claims["exp"])
-    except (ValueError, KeyError, TypeError):
+    except _BAD_JSON:
         return None
 
 
@@ -338,7 +342,7 @@ def _oauth_login(client: OriginClient, identity: Identity) -> Session:
     lifetime = answer.get("expires_in")
     try:
         expires_at = time.time() + float(lifetime) if lifetime is not None else jwt_expiry(token)
-    except (TypeError, ValueError):
+    except _BAD_JSON:
         expires_at = None
     return Session(headers={"Authorization": f"Bearer {token}"}, expires_at=expires_at)
 
@@ -398,7 +402,7 @@ def parse_storage_state(identity: Identity, text: str) -> Session:
             for entry in state.get("origins") or []
             if scope.host_side(scope.parse_origin(str(entry["origin"]))) == identity.origin
         ]
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (*_BAD_JSON, AttributeError):
         raise LoginError("the storage state is not in the Playwright format") from None
     if not cookies and not storage:
         raise LoginError(f"the storage state has nothing for {identity.origin}")
