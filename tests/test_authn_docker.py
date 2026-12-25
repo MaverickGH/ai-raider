@@ -8,6 +8,7 @@ Desktop) and the sandbox image, so it only runs when asked for:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import shlex
@@ -20,6 +21,7 @@ from agents.tool_context import ToolContext
 
 from airaider.agents import factory
 from airaider.authn import active_auth, sandbox_auth, set_active_auth
+from airaider.authn.manager import IdentityUnavailableError
 from airaider.authn.redaction import clear_secrets
 from airaider.authn.run import activate_auth
 from airaider.config import load_settings
@@ -177,3 +179,134 @@ async def test_sessions_and_browser_login_in_a_real_sandbox(
     for file in files:
         content = file.read_bytes()
         assert not [s for s in secrets if s.encode() in content], file.name
+
+
+BROWSERS = """
+version: 1
+origin: {url}
+check: {{url: /me, text: Signed in, user: "{{username}}"}}
+max_login_attempts: 5
+identities:
+  admin:
+    role: administrator
+    auth: {{method: browser, login_url: /login, username: root, password: "env:PW_ROOT"}}
+  user_a:
+    role: customer
+    auth: {{method: browser, login_url: /login, username: alice, password: "env:PW_ALICE"}}
+"""
+SELECTORS = {
+    "username": "input[name=email]",
+    "password": "input[name=pw]",
+    "submit": "button[name=go]",
+}
+
+
+async def test_browser_logins_do_not_mix_identities_in_a_real_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(factory, "_EXTRA_TOOLS", [])
+    monkeypatch.setenv("AIRAIDER_LLM", "openai/gpt-4o")  # never called
+    for name in ("alice", "root"):
+        monkeypatch.setenv(f"PW_{name.upper()}", PASSWORDS[name])
+    clean: list[str] = []
+    leftovers: list[str] = []
+    finished: list[bool] = []
+
+    with AuthApp() as app:
+        profile = tmp_path / "auth.yaml"
+        profile.write_text(BROWSERS.format(url=app.url), encoding="utf-8")
+        site = app.url.replace("127.0.0.1", "host.docker.internal")
+        details = {"target_url": site}
+        target = {"type": "web_application", "details": details, "original": app.url}
+        activate_auth(
+            argparse.Namespace(
+                auth_profile=str(profile), resume=None, instruction="", targets_info=[target]
+            )
+        )
+
+        async def loop(**_kwargs: Any) -> None:
+            sandbox = sandbox_auth()
+            assert sandbox is not None
+            manager, browser, check_page = (
+                sandbox.manager, sandbox._browser, sandbox._require_login_page
+            )  # fmt: skip
+
+            def owners(name: str) -> set[str]:
+                session = manager.state(name).session
+                cookies = session.cookies if session is not None else []
+                return {app.sessions[c["value"]] for c in cookies if c["name"] == "sid"}
+
+            async def note_leftovers() -> None:
+                # A closed session stays in the list for a moment, until its process ends.
+                await asyncio.sleep(3)
+                result = await sandbox._session.exec(
+                    f"agent-browser session list; ls {DIR}; {PROCESSES}", timeout=60
+                )
+                leftovers.append(bytes(result.stdout).decode("utf-8", "replace"))
+
+            async def look_first(name: str) -> None:
+                await check_page(name)
+                clean.append(await browser("cookies"))
+
+            async def lose_the_state(*arguments: str) -> str:
+                if arguments[:2] == ("state", "save"):
+                    clean.append("control " + await browser("cookies"))
+                    raise TimeoutError
+                return await browser(*arguments)
+
+            monkeypatch.setattr(sandbox, "_require_login_page", look_first)
+            # alice logs in, then the login breaks off before its session is saved.
+            monkeypatch.setattr(sandbox, "_browser", lose_the_state)
+            with pytest.raises(TimeoutError):
+                await sandbox.browser_login("user_a", SELECTORS)
+            monkeypatch.setattr(sandbox, "_browser", browser)
+            assert "alice" in app.sessions.values()
+            await note_leftovers()
+
+            secrets = manager.state("admin").identity.secrets
+            monkeypatch.setitem(secrets, "password", "wrong-password")
+            with pytest.raises(IdentityUnavailableError):
+                await sandbox.browser_login("admin", SELECTORS)
+            assert owners("admin") == set()
+            secrets["password"] = PASSWORDS["root"]
+            await sandbox.browser_login("admin", SELECTORS)
+            assert owners("admin") == {"root"}
+
+            await asyncio.gather(
+                sandbox.browser_login("user_a", SELECTORS),
+                sandbox.browser_login("admin", SELECTORS),
+            )
+            assert (owners("user_a"), owners("admin")) == ({"alice"}, {"root"})
+            await note_leftovers()
+            finished.append(True)
+
+        monkeypatch.setattr(runner, "run_agent_loop", loop)
+        config = {"targets": [target], "user_instructions": "", "scan_mode": "quick"}
+        name = f"authn-live-{uuid.uuid4().hex[:8]}"
+        state = ReportState(name)
+        state.set_scan_config(config)
+        set_global_report_state(state)
+        try:
+            await runner.run_airaider_scan(
+                scan_config=config, scan_id=name, image=load_settings().runtime.image
+            )
+        finally:
+            set_global_report_state(None)
+            set_active_auth(None)
+            clear_secrets()
+
+    assert finished == [True]
+    # The cookie is visible while alice is logged in, and gone at the start of every login.
+    control = [text for text in clean if text.startswith("control ")]
+    assert len(control) == 1
+    assert "sid" in control[0]
+    starts = [text for text in clean if not text.startswith("control ")]
+    assert len(starts) == 5
+    assert not [text for text in starts if "sid" in text]
+    for text in leftovers:
+        assert "visible-argument" in text
+        assert "ai-raider-login" not in text
+        assert ".fill" not in text
+        assert ".browser.json" not in text
+        assert not [p for p in PASSWORDS.values() if p in text]
