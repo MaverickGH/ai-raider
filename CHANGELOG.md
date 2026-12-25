@@ -28,6 +28,8 @@ All notable changes to this project are documented here. The format follows
 - GitHub Action: the `sarif` and `run-dir` outputs are written when the scan exits non-zero,
   `fail-on-findings: "false"` works, and only the run created by the step is reported.
 - The test suite no longer writes run directories into the repository's `ai-raider_runs/`.
+- TUI: loading or resuming a long history no longer stalls the interface on text clean-up; each
+  event is also processed once instead of twice.
 
 ### Security
 - GitHub Action: inputs reach the scripts through `env:` instead of being pasted into shell code.
