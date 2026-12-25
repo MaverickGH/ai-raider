@@ -83,6 +83,11 @@ class BrowserSandbox(FakeSandbox):
         #: Types of the fields that are not what they should be, and buttons elsewhere.
         self.types: dict[str, str] = {}
         self.other_form: set[str] = set()
+        #: Fields that are hidden or disabled, until this time.
+        self.closed: set[str] = set()
+        self.opens_at = float("inf")
+        #: The first page asks for the code as well.
+        self.code_first = False
         self.posts_to = ""
         #: The page goes to another site when this was typed, or at this time.
         self.leaves_after = ""
@@ -156,7 +161,7 @@ class BrowserSandbox(FakeSandbox):
         text = json.dumps({"success": True, "data": {"result": result}})
         return ExecResult(stdout=text.encode(), stderr=b"", exit_code=0)
 
-    def _step(self, session: str, script: str) -> tuple[str, str]:
+    def _step(self, session: str, script: str) -> tuple[str, str]:  # noqa: PLR0911
         """What ``_SCRIPT`` of ``page.py`` does; that itself runs in the live tests."""
         a = json.loads(re.search(r"const a = (.*);\n", script)[1])  # type: ignore[index]
         page = self.pages[session]
@@ -177,6 +182,9 @@ class BrowserSandbox(FakeSandbox):
             return "form", "-"
         if self.posts_to and self.posts_to not in a["origins"]:
             return "target", self.posts_to
+        for kind in [a["type"]] if a["type"] else a.get("takes", []):
+            if fields[kind] in self.closed and time.monotonic() < self.opens_at:
+                return "closed", kind
         if a["type"]:
             page["fields"][fields[a["type"]]] = a["value"]
             self.typed.append((a["type"], a["value"]))
@@ -190,7 +198,9 @@ class BrowserSandbox(FakeSandbox):
             if closed is not None and (timer := closed["at"].get("timer")) is not None:
                 timer.cancel()
             return ""
-        start = {"document": 1, "form": True, "code": False, "requests": [], "token": ""}
+        start = {
+            "document": 1, "form": True, "code": self.code_first, "requests": [], "token": ""
+        }  # fmt: skip
         page = self.pages.setdefault(session, {"fields": {}, "cookies": {}, "at": start})
         match arguments:
             case ["open", url]:
@@ -617,3 +627,57 @@ async def test_archive_of_an_upload_that_broke_off_is_removed(
     archive.write_text(PASSWORDS["alice"], encoding="utf-8")
     await sandbox.remove_files()
     assert not archive.exists()
+
+
+# --- a field that cannot take what is typed --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("closed", "typed"), [("#u", []), ("#p", ["username"]), ("#code", ["username"])]
+)
+async def test_hidden_or_disabled_field_stops_the_login_before_the_attempt(
+    tmp_path: Path, app: AuthApp, closed: str, typed: list[str]
+) -> None:
+    sandbox, browser = _sandbox(app, tmp_path, ', totp: {secret: "env:SEED"}')
+    browser.closed, browser.code_first = {closed}, True
+    with pytest.raises(IdentityUnavailableError, match="hidden, disabled or gives") as failed:
+        await sandbox.browser_login("user_a", {**SELECTORS, "otp": "#code"})
+    assert [kind for kind, _ in browser.typed] == typed
+    assert ("a button such as Next is not supported" in str(failed.value)) is (closed == "#p")
+    assert sandbox.manager.state("user_a").failed_attempts == 0
+    assert browser.sent == []
+
+
+@pytest.mark.parametrize("closed", ["#u", "#p"])
+async def test_field_that_opens_late_is_waited_for(
+    tmp_path: Path, app: AuthApp, closed: str
+) -> None:
+    sandbox, browser = _sandbox(app, tmp_path)
+    browser.closed, browser.opens_at = {closed}, time.monotonic() + 0.3
+    await sandbox.browser_login("user_a", SELECTORS)
+    assert _owner(app, sandbox, "user_a") == ["alice"]
+
+
+async def test_no_code_is_made_for_a_field_that_stays_disabled(
+    tmp_path: Path, app: AuthApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.totp_users.add("alice")
+    sandbox, browser = _sandbox(app, tmp_path, ', totp: {secret: "env:SEED"}')
+    browser.closed = {"#code"}
+    made: list[str] = []
+    monkeypatch.setattr(sandbox_module, "one_time_code", lambda *_args: made.append("x") or "4242")
+    with pytest.raises(IdentityUnavailableError, match="one-time code was not typed"):
+        await sandbox.browser_login("user_a", {**SELECTORS, "otp": "#code"})
+    assert made == []
+    assert [path for path, _ in browser.sent] == ["/login"]
+
+
+async def test_check_and_click_use_the_same_form_of_a_selector(
+    tmp_path: Path, app: AuthApp
+) -> None:
+    sandbox, browser = _sandbox(app, tmp_path)
+    await sandbox.browser_login("user_a", {**SELECTORS, "submit": "//button[1]"})
+    lines = [line for line in browser.lines if "//button[1]" in line]
+    [click] = [line for line in lines if '"click"' in line]
+    assert '["click", "xpath=//button[1]"]' in click
+    assert all(line.count("//button[1]") == line.count("xpath=//button[1]") for line in lines)
