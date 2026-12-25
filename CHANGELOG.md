@@ -46,6 +46,8 @@ All notable changes to this project are documented here. The format follows
   (upstream #1634, #1912)
 - Tool calls with blank ids or malformed JSON arguments no longer break every later request;
   a tool error is returned to the agent on the Responses API too.
+- Estimating the cost of a model LiteLLM has no price for no longer starts a GitHub Copilot
+  login and freezes the scan while it waits.
 - Models on OpenRouter get their earlier reasoning back on the next step instead of starting
   each one without it. (upstream #2022)
 - Images are stripped from an agent's history only when the provider rejects images, not on
