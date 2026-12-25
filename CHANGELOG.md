@@ -155,6 +155,10 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- In the `--tools` image the Azure CLI no longer downloads and runs the newest version of an extension
+  for a command it does not know, which it does without asking when there is no terminal. It and
+  `prowler --version` no longer ask for newer versions of themselves. The network page lists what the
+  cloud tools still contact.
 - An image name that the project's build scripts produce is never pulled, in any spelling and with any
   tag. `scripts/install.sh` ran `docker pull` for `ai-raider-sandbox:0.1.0-tools` and other own tags,
   and the CLI did so for `docker.io/library/ai-raider-sandbox`. Nobody publishes these names, so

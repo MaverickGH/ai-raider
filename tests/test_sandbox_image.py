@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import importlib
+import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -221,6 +224,51 @@ def test_every_lock_file_has_its_source_and_is_installed() -> None:
     # The tools that build the packages without a wheel.
     assert "BUILD_LOCK=/req/build.txt" in dockerfile
     assert locks - {"build"} == set(re.findall(r"install-env\.sh (\S+) /req/\1\.txt", dockerfile))
+
+
+@needs_bash
+def test_prowler_answers_for_its_version_without_starting(tmp_path: Path) -> None:
+    for name in ("python", "prowler"):
+        (tmp_path / name).write_text(f'#!/bin/sh\necho {name} "$@"\n', encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    wrapper = _read("containers/tools/prowler.sh")
+    assert "/opt/tools/prowler/bin" in wrapper
+    script = tmp_path / "wrapper.sh"
+    script.write_text(wrapper.replace("/opt/tools/prowler/bin", str(tmp_path)), encoding="utf-8")
+
+    def run(*arguments: str) -> str:
+        return subprocess.run(  # noqa: S603
+            ["/bin/sh", str(script), *arguments], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    assert run("--version").startswith("python -c ")
+    assert run("-v").startswith("python -c ")
+    assert run() == "prowler"
+    assert run("aws", "--version") == "prowler aws --version"
+    assert run("aws", "--check", "a b") == "prowler aws --check a b"
+
+
+def test_the_azure_cli_finds_a_version_check_that_is_never_due(tmp_path: Path) -> None:
+    packages = tmp_path / "packages"
+    for name in ("azure_cli", "azure_cli_core", "azure_cli_telemetry"):
+        info = packages / f"{name}-1.2.3.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.2.3\n", encoding="utf-8")
+
+    subprocess.run(  # noqa: S603
+        [sys.executable, str(ROOT / "containers/tools/az-version-check.py")],
+        env={**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(packages)},
+        check=True,
+    )
+
+    state = json.loads((tmp_path / ".azure/versionCheck.json").read_text(encoding="utf-8"))
+    local = {"local": "1.2.3"}
+    assert state["versions"] == {"azure-cli": local, "core": local, "telemetry": local}
+    # The format that the CLI parses.
+    for key in ("update_time", "check_time"):
+        due = datetime.strptime(state[key], "%Y-%m-%d %H:%M:%S.%f")  # noqa: DTZ007
+        assert due.year > 2900
+    assert "AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no" in _read("containers/Dockerfile.tools")
 
 
 def test_the_kali_image_installs_no_floating_versions() -> None:

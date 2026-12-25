@@ -22,7 +22,8 @@ case "${1:-}" in
     ;;
   sandbox-tools)
     files=(containers/Dockerfile.tools containers/tools/install-env.sh
-      containers/tools/check-tools.sh containers/tools/*.txt)
+      containers/tools/check-tools.sh containers/tools/az-version-check.py
+      containers/tools/prowler.sh containers/tools/*.txt)
     ;;
   "" | */* | .*)
     sed -n '2,11p' "$0" >&2

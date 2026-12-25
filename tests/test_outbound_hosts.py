@@ -36,6 +36,15 @@ CONTACTED_HOSTS = {
     "github.com": "release download on --update, and links to this project",
 }
 
+# Hosts that tools of the --tools image contact besides the account under test. They are not
+# written in this package, so nothing finds a new one by itself: look again when a tool is updated.
+IMAGE_TOOL_HOSTS = {
+    "azcliprod.blob.core.windows.net": "az --version",
+    "ip-ranges.amazonaws.com": "one AWS check of Prowler",
+    "metadata.google.internal": "gcloud asks whether it runs on Google Cloud",
+    "semgrep.dev": "opengrep with rules from the registry",
+}
+
 # Hosts that are only text: identifiers, link targets a person clicks, comments.
 TEXT_ONLY_HOSTS = {
     "api-docs.deepseek.com": "source of a price in reference_prices.py",
@@ -127,7 +136,7 @@ def test_package_never_names_upstream_or_analytics_hosts() -> None:
 
 def test_network_page_lists_every_contacted_host() -> None:
     page = NETWORK_DOC.read_text(encoding="utf-8")
-    assert [host for host in CONTACTED_HOSTS if host not in page] == []
+    assert [host for host in [*CONTACTED_HOSTS, *IMAGE_TOOL_HOSTS] if host not in page] == []
 
 
 def test_url_host_pattern_sees_a_planted_host() -> None:

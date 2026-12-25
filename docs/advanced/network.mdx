@@ -50,7 +50,22 @@ The agents choose and run scanners in the sandbox, and some of them use the inte
 - Agents can install packages and open public pages.
 
 Usage reporting of Semgrep and Trivy is turned off in the sandbox, and that of the Azure and Google
-Cloud CLIs in the `--tools` image. To block the rest, limit the
+Cloud CLIs in the `--tools` image.
+
+The cloud tools of the `--tools` image talk to the cloud account you test. What else they contact:
+
+| Tool | Connection | When |
+|------|------------|------|
+| Azure CLI | `azcliprod.blob.core.windows.net`: the newest version of the CLI, and names of common VM images | For `az --version`, `az upgrade`, `az feedback`, `az vm image list` and creating a VM, and at the first command with another `AZURE_CONFIG_DIR`. The check at the first command is turned off, and so is the automatic download of extensions; `az extension add` still works |
+| Google Cloud CLI | `metadata.google.internal`: whether it runs on a Google Cloud machine | At the first command. `CLOUDSDK_CORE_CHECK_GCE_METADATA=false` turns it off, and with it the login through that machine |
+| Prowler | `ip-ranges.amazonaws.com`: the public list of AWS addresses | In an AWS scan, by the check `route53_dangling_ip_subdomain_takeover`. `--excluded-checks` leaves it out |
+| Opengrep | `semgrep.dev`: rules | Only with `--config auto` or a rule set from the registry. The rules in `/opt/opengrep-rules` need no connection |
+
+`prowler --version` asked `api.github.com` for a newer release; the image answers it locally. An HTML
+report written by Prowler loads scripts and styles from public CDNs when you open it. The AWS CLI and
+`kubectl` contact nothing but the services they are used on.
+
+To block the rest, limit the
 outbound traffic of the Docker network to your targets and your LLM provider.
 
 ## Fully offline

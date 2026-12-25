@@ -101,7 +101,8 @@ alibabacloud-darabonba-signature-util alibabacloud-darabonba-string alibabacloud
 alibabacloud-endpoint-util alibabacloud-gateway-oss-util alibabacloud-oss-util alibabacloud-tea \
 alibabacloud-tea-xml polling shodan zstd" \
         BUILD_LOCK=/req/build.txt \
-        COMPILE=0 /opt/tools/install-env.sh prowler /req/prowler.txt prowler
+        COMPILE=0 /opt/tools/install-env.sh prowler /req/prowler.txt; \
+    install -m 0755 /req/prowler.sh /usr/local/bin/prowler
 
 # Google publishes no signature for this archive; the sums are of the files as first
 # downloaded over TLS, so they catch a later change but not a bad original.
@@ -159,20 +160,29 @@ RUN [ "$WITH_OPENGREP" = 1 ] || exit 0; \
     chmod -R a+rX /opt/opengrep-rules
 
 # No usage reports, no pager waiting for a key, and the sandbox proxy's CA for the AWS CLI,
-# which does not read SSL_CERT_FILE.
+# which does not read SSL_CERT_FILE. Without a terminal the Azure CLI would download and run
+# the newest version of an extension for any command it does not know.
 ENV AZURE_CORE_COLLECT_TELEMETRY=false \
+    AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no \
     CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true \
     AWS_PAGER="" \
     AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 
-COPY tools/check-tools.sh /opt/tools/
+COPY tools/check-tools.sh tools/az-version-check.py /opt/tools/
 USER pentester
 SHELL ["/bin/sh", "-c"]
 # Runs every tool once as the user the agents have; a tool that does not start fails the build.
-RUN /opt/tools/check-tools.sh > /tmp/versions.txt && \
+# Of the files they leave, only the one that az-version-check.py wrote stays.
+RUN if [ -d /opt/tools/azure ]; then \
+        /opt/tools/azure/bin/python -I /opt/tools/az-version-check.py; \
+    fi && \
+    /opt/tools/check-tools.sh > /tmp/versions.txt && \
     cat /tmp/versions.txt && \
     sudo install -m 0644 /tmp/versions.txt /opt/tools/versions.txt && \
-    rm -rf /tmp/versions.txt "$HOME/.azure" "$HOME/.config/gcloud" "$HOME/.nxc" \
+    if [ -d "$HOME/.azure" ]; then \
+        find "$HOME/.azure" -mindepth 1 ! -name versionCheck.json -delete; \
+    fi && \
+    rm -rf /tmp/versions.txt "$HOME/.config/gcloud" "$HOME/.nxc" \
         "$HOME/.opengrep" "$HOME/.cache/opengrep"
 
 LABEL org.opencontainers.image.version="0.1.0-tools"
