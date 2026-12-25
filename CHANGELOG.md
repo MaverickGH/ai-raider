@@ -243,6 +243,9 @@ All notable changes to this project are documented here. The format follows
   through the gateway. The gateway image changes: build `ai-raider-egress-gateway:5`.
 - On a network with NAT64, logins of `--auth-profile` no longer reach a closed or excluded IPv4 address
   through its IPv6 form (`64:ff9b::/96`). Addresses of the local prefix `64:ff9b:1::/48` are always refused.
+- The GitHub Action installs from its own `uv.lock` and checks the hashes, the build backend included.
+  Before, a scan with the caller's secrets took the newest matching version of every dependency.
+- A release build stops when the tag is not `v` and the version in `pyproject.toml`.
 - The title of an API specification reaches the agents as one short quoted line that names the file as
   its source, and a base URL with spaces or line breaks is ignored. Both could pose as instructions.
 - Pull request scans read `--engagement` from the base revision, and refuse a policy that only the

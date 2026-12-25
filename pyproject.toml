@@ -78,6 +78,9 @@ dev = [
   "types-requests>=2.32",
 ]
 
+# What builds this package, so that uv.lock pins it too. action.yml installs with it.
+build = ["hatchling", "editables"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 

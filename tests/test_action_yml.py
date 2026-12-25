@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -289,20 +290,132 @@ def test_every_input_is_wired_to_a_step() -> None:
         assert f"inputs.{name} " in steps, name
 
 
+def _workflow(name: str) -> dict[str, Any]:
+    path = ACTION.parent / ".github" / "workflows" / name
+    loaded: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return loaded
+
+
+def _steps() -> list[tuple[str, dict[str, Any]]]:
+    """Every step of the action and of our workflows, with the name of its file."""
+    names = sorted(path.name for path in (ACTION.parent / ".github" / "workflows").glob("*.yml"))
+    jobs = [("action.yml", _action()["runs"])]
+    jobs += [(name, job) for name in names for job in _workflow(name)["jobs"].values()]
+    return [(name, step) for name, job in jobs for step in job.get("steps", [])]
+
+
 def test_actions_we_run_are_pinned_to_a_commit() -> None:
     """A tag of a third party can be moved to other code that sees the caller's secrets."""
-    root = ACTION.parent
-    files = [ACTION, *sorted((root / ".github" / "workflows").glob("*.yml"))]
-    seen = 0
-    for path in files:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        jobs = [document["runs"]] if path == ACTION else document["jobs"].values()
-        for step in (step for job in jobs for step in job.get("steps", [])):
-            name, _, ref = step.get("uses", "").partition("@")
-            if name != "astral-sh/setup-uv":
-                assert path != ACTION or not name
-                continue
-            seen += 1
-            assert re.fullmatch(r"[0-9a-f]{40}", ref), path
-            assert re.fullmatch(r"\d+\.\d+\.\d+", step["with"]["version"]), path
-    assert seen >= 4
+    used = [(name, step) for name, step in _steps() if step.get("uses", "./") != "./"]
+    assert len(used) >= 12
+    for name, step in used:
+        action, _, ref = step["uses"].partition("@")
+        assert re.fullmatch(r"[0-9a-f]{40}", ref), (name, action)
+        if action == "astral-sh/setup-uv":
+            assert re.fullmatch(r"\d+\.\d+\.\d+", step["with"]["version"]), name
+    for path in [ACTION, *(ACTION.parent / ".github" / "workflows").glob("*.yml")]:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "uses:" in line and "@" in line:
+                assert re.search(r"  # v\d+\.\d+\.\d+$", line), (path.name, line)
+
+
+# --- installing the action ----------------------------------------------------------
+
+
+def test_the_action_installs_only_what_its_own_lock_file_names(tmp_path: Path) -> None:
+    caller, runner, bin_dir = (tmp_path / name for name in ("caller", "runner", "bin"))
+    for directory in (caller, runner, bin_dir):
+        directory.mkdir()
+    log, github_path = tmp_path / "log", tmp_path / "path"
+    stub = bin_dir / "uv"
+    stub.write_text(
+        '#!/bin/bash\necho "$PWD|$UV_NO_CONFIG|$UV_PROJECT_ENVIRONMENT|$*" >> "$STUB_LOG"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    step = _step("Install AI-Raider")
+    context = {"github.action_path": str(ACTION.parent), "inputs.python-version": "3.12"}
+    assert BASH is not None
+    subprocess.run(  # noqa: S603
+        [BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=caller,
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "RUNNER_TEMP": str(runner),
+            "GITHUB_PATH": str(github_path),
+            "STUB_LOG": str(log),
+            **{name: _resolve(value, context) for name, value in step["env"].items()},
+        },
+        timeout=60,
+        check=True,
+    )
+    calls = [line.split("|") for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(calls) == 2
+    for cwd, no_config, venv, arguments in calls:
+        assert (cwd, no_config) == (str(ACTION.parent), "1")
+        assert venv.startswith(str(runner))
+        assert arguments.startswith(f"sync --project {ACTION.parent} --frozen ")
+        assert f"{venv}/bin" == github_path.read_text(encoding="utf-8").strip()
+    # Nothing is built before the locked build backend is there, and never without it.
+    assert calls[0][3].endswith("--no-install-project")
+    assert calls[1][3].endswith("--no-build-isolation")
+
+
+def test_the_lock_file_holds_a_hash_for_every_package() -> None:
+    lock = tomllib.loads((ACTION.parent / "uv.lock").read_text(encoding="utf-8"))
+    packages = {package["name"]: package for package in lock["package"]}
+    ours = packages.pop("ai-raider-agent")
+    build = {item["name"] for item in ours["dev-dependencies"]["build"]}
+    project = tomllib.loads((ACTION.parent / "pyproject.toml").read_text(encoding="utf-8"))
+    assert set(project["build-system"]["requires"]) <= build <= set(packages)
+    for name, package in packages.items():
+        files = [*package.get("wheels", []), *([package["sdist"]] if "sdist" in package else [])]
+        assert files, name
+        assert all(file["hash"].startswith("sha256:") for file in files), name
+
+
+def test_the_self_test_installs_the_way_the_action_does() -> None:
+    steps = _workflow("action-selftest.yml")["jobs"]["smoke"]["steps"]
+    step = next(step for step in steps if step.get("name") == "Install the way the action does")
+    action = _step("Install AI-Raider")
+    assert step["run"] == action["run"]
+    assert step["env"].keys() == action["env"].keys()
+
+
+# --- the release build ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "ref", "code"),
+    [
+        ("tag", "v1.4.0", 0),
+        ("tag", "v1.4", 1),
+        ("tag", "v1.4.01", 1),
+        ("tag", "1.4.0", 1),
+        ("tag", "v1.5.0", 1),
+        ("branch", "main", 0),
+    ],
+)
+def test_a_release_build_stops_when_the_tag_is_not_the_version(
+    tmp_path: Path, kind: str, ref: str, code: int
+) -> None:
+    steps = _workflow("build-release.yml")["jobs"]["build"]["steps"]
+    # Nothing but the checkout comes before it.
+    assert steps[0]["uses"].startswith("actions/checkout@")
+    script = steps[1]["run"]
+    assert steps[1]["shell"] == "bash"
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nversion = "1.4.0"\n[tool.x]\nversion = "9"\n', encoding="utf-8"
+    )
+    assert BASH is not None
+    completed = subprocess.run(  # noqa: S603
+        [BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"], "GITHUB_REF_TYPE": kind, "GITHUB_REF_NAME": ref},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == code
+    assert ("::error::" in completed.stdout) == bool(code)

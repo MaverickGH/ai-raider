@@ -79,12 +79,15 @@ runs:
       # is refused on the runner. Install into a venv of our own, outside of the
       # checkout, and put its bin on PATH so `ai-raider` resolves below.
       run: |
-        VIRTUAL_ENV="$(mktemp -d "${RUNNER_TEMP}/ai-raider.XXXXXX")/venv"
-        export VIRTUAL_ENV
+        UV_PROJECT_ENVIRONMENT="$(mktemp -d "${RUNNER_TEMP}/ai-raider.XXXXXX")/venv"
+        export UV_PROJECT_ENVIRONMENT
         cd "$ACTION_PATH"
-        uv venv --python "$PYTHON_VERSION" "$VIRTUAL_ENV"
-        uv pip install -e "$ACTION_PATH"
-        echo "${VIRTUAL_ENV}/bin" >> "$GITHUB_PATH"
+        # Only what this version's own uv.lock names, checked against its hashes. The build
+        # backend comes first, because a build of its own environment has no lock.
+        locked=(--project "$ACTION_PATH" --frozen --no-dev --group build --python "$PYTHON_VERSION")
+        uv sync "${locked[@]}" --no-install-project
+        uv sync "${locked[@]}" --no-build-isolation
+        echo "${UV_PROJECT_ENVIRONMENT}/bin" >> "$GITHUB_PATH"
 
     - name: Build the sandbox image
       shell: bash
