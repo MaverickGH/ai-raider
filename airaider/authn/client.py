@@ -11,13 +11,18 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
 from requests.cookies import RequestsCookieJar
 from requests.utils import get_environ_proxies
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.util.connection import create_connection
 
 from airaider.authn import scope
 
 
 if TYPE_CHECKING:
+    import socket
     from collections.abc import Callable
     from http.cookiejar import Cookie
 
@@ -132,6 +137,46 @@ def merge_cookies(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[
     return list(merged.values())
 
 
+class _PinnedAdapter(HTTPAdapter):
+    """Connects to addresses that were checked, instead of looking the name up again."""
+
+    def __init__(self) -> None:
+        self.addresses: list[str] = []
+        super().__init__()
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        adapter = self
+
+        def connect(connection: HTTPConnection) -> socket.socket:
+            problem: OSError = OSError("no address was allowed")
+            for address in adapter.addresses:
+                try:
+                    return create_connection(
+                        (address, connection.port),
+                        connection.timeout,
+                        source_address=connection.source_address,
+                        socket_options=connection.socket_options,
+                    )
+                except OSError as exc:
+                    problem = exc
+            raise problem
+
+        class Plain(HTTPConnection):
+            _new_conn = connect
+
+        class Tls(HTTPSConnection):
+            _new_conn = connect
+
+        class PlainPool(HTTPConnectionPool):
+            ConnectionCls = Plain
+
+        class TlsPool(HTTPSConnectionPool):
+            ConnectionCls = Tls
+
+        self.poolmanager.pool_classes_by_scheme = {"http": PlainPool, "https": TlsPool}
+
+
 class OriginClient:
     """HTTP limited to ``origins``. Every request and every redirect is checked."""
 
@@ -152,6 +197,11 @@ class OriginClient:
             self._verify = (
                 os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or True
             )
+        self._pinned: _PinnedAdapter | None = None
+        if scope.has_policy():
+            self._pinned = _PinnedAdapter()
+            for scheme in ("http://", "https://"):
+                self._http.mount(scheme, self._pinned)
         self.cookies: list[dict[str, Any]] = []
         self._on_credentials = on_credentials
         #: Seconds the server asked to wait with its last 429, else 0.
@@ -180,8 +230,14 @@ class OriginClient:
                 f"the server pointed to {origin}, which is not a declared origin; "
                 "nothing was sent there"
             )
-        if not scope.policy_allows(url):
-            raise LeftOriginError(f"the engagement policy does not allow {origin}")
+        # Login hosts count here: the origins themselves were checked when they were declared.
+        if problem := scope.refusal(url, login=True):
+            raise LeftOriginError(f"{problem}; nothing was sent there")
+        if self._pinned is not None:
+            try:
+                self._pinned.addresses = scope.pinned_addresses(url) or []
+            except scope.ScopeError as exc:
+                raise LeftOriginError(f"{exc}; nothing was sent there") from None
 
     def request(
         self,
@@ -207,7 +263,8 @@ class OriginClient:
                 json=json_body,
                 timeout=_TIMEOUT,
                 verify=self._verify,
-                proxies=_proxies(url),
+                # A proxy would look the name up itself, so under a policy there is none.
+                proxies={} if self._pinned is not None else _proxies(url),
                 allow_redirects=False,
                 stream=True,
             ) as response:

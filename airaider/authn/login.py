@@ -172,6 +172,8 @@ def _stop_group(process: subprocess.Popen[bytes]) -> None:
 
 def run_hook(hook: Hook, identity: Identity, base_dir: Path) -> str:
     """Run an operator command and return the first line it prints."""
+    if problem := scope.window_refusal():
+        raise LoginError(problem)
     output = bytearray()
 
     def read(stream: IO[bytes]) -> None:

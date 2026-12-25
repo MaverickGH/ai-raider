@@ -214,30 +214,6 @@ def test_origins() -> None:
     assert not scope.is_covered_by("https://notexample.com", targets)
 
 
-def test_policy_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Without the package there is no policy.
-    monkeypatch.setattr(scope, "_POLICY_PACKAGE", "airaider.no_such_package")
-    assert scope.policy_allows("https://a.example/")
-    with pytest.raises(scope.ScopeError, match="no engagement policies"):
-        scope.activate_policy("x.yaml")
-    # With it, its answer counts.
-    package = types.ModuleType("airaider.fake_policy")
-    package.is_url_allowed = lambda url: "allowed" in url  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "airaider.fake_policy", package)
-    monkeypatch.setattr(scope, "_POLICY_PACKAGE", "airaider.fake_policy")
-    assert scope.policy_allows("https://allowed.example/")
-    assert not scope.policy_allows("https://other.example/")
-
-
-def test_broken_policy_package_does_not_mean_no_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(_name: str) -> Any:
-        raise ModuleNotFoundError("No module named 'yaml2'", name="yaml2")
-
-    monkeypatch.setattr(scope.importlib, "import_module", fail)
-    with pytest.raises(ModuleNotFoundError):
-        scope.policy_allows("https://a.example/")
-
-
 # --- profile --------------------------------------------------------------
 
 GOOD = """

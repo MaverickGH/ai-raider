@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import importlib
 import ipaddress
-from typing import Any
 from urllib.parse import urlsplit
+
+from airaider.engagement import EngagementError, get_active_policy
+from airaider.engagement.host_requests import allowed_addresses, require_allowed
 
 
 #: How the sandbox reaches services on this machine (see ``scan_setup``).
 HOST_GATEWAY = "host.docker.internal"
 
-_POLICY_PACKAGE = "airaider.engagement"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -19,28 +19,58 @@ class ScopeError(ValueError):
     """A request would leave the declared origin or the engagement policy."""
 
 
-def _policy_package() -> Any | None:
+def refusal(url: str, *, login: bool = False) -> str:
+    """Why the active engagement policy forbids a request to ``url`` now, or "".
+
+    With ``login`` the policy's ``network.login_hosts`` are allowed too.
+    """
+    policy = get_active_policy()
+    if policy is not None:
+        try:
+            require_allowed(policy, url, login=login)
+        except EngagementError as exc:
+            return str(exc)
+    return ""
+
+
+def window_refusal() -> str:
+    """Why nothing may be sent at this time, or ""."""
+    policy = get_active_policy()
+    if policy is not None:
+        try:
+            policy.window_closes_at()
+        except EngagementError as exc:
+            return str(exc)
+    return ""
+
+
+def pinned_addresses(url: str) -> list[str] | None:
+    """The only addresses a request to ``url`` may connect to; ``None`` without a policy."""
+    policy = get_active_policy()
+    if policy is None:
+        return None
+    parts = urlsplit(url)
+    port = parts.port or _DEFAULT_PORTS[parts.scheme.lower()]
     try:
-        return importlib.import_module(_POLICY_PACKAGE)
-    except ModuleNotFoundError as exc:
-        # Only a build without the package means "no policy". A broken one must not.
-        if exc.name == _POLICY_PACKAGE:
-            return None
-        raise
+        return allowed_addresses(policy, parts.hostname or "", port)
+    except ValueError as exc:
+        raise ScopeError(str(exc)) from None
 
 
-def policy_allows(url: str) -> bool:
-    """Whether the active engagement policy lets us contact ``url``."""
-    package = _policy_package()
-    return package is None or bool(package.is_url_allowed(url))
+def undeclared_hosts(hosts: list[str]) -> list[str]:
+    """Those of an operator command's hosts that neither the scope nor login_hosts lists."""
+    policy = get_active_policy()
+    if policy is None:
+        return []
+    return [
+        host
+        for host in hosts
+        if not (policy.is_url_allowed(url := f"https://{host}/") or policy.is_login_url(url))
+    ]
 
 
-def activate_policy(path: str) -> None:
-    """Load an engagement policy for a command that does not start a scan."""
-    package = _policy_package()
-    if package is None:
-        raise ScopeError("this version has no engagement policies, so --engagement cannot be used")
-    package.set_active_policy(package.load_policy(path))
+def has_policy() -> bool:
+    return get_active_policy() is not None
 
 
 def parse_origin(url: str) -> str:

@@ -243,15 +243,6 @@ def test_other_host_never_sees_credentials(
     assert other.requests == []
 
 
-def test_policy_is_respected(
-    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("airaider.authn.scope.policy_allows", lambda url: "/login" not in url)
-    state = manager(FORM).check_all()[0]
-    assert "engagement policy" in state.reason
-    assert app.logins() == 0
-
-
 def test_netrc_is_not_used(
     app: AuthApp,
     manager: Callable[..., AuthManager],

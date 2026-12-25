@@ -70,11 +70,12 @@ forbidden_actions: [destructive, dos, brute_force, data_exfiltration, persistenc
 contacts:
   - {name: Jane Doe, role: Client security lead, phone: "+44 20 0000 0000"}
 
-network:                             # all false unless you set them
+network:                             # all false or empty unless you set them
   allow_host_gateway: false
   allow_shared_excluded_ips: false
   allow_mcp: false
   allow_page_fetch: false
+  login_hosts: [login.idp.example]   # test identities may log in here; nothing is tested here
 ```
 
 Write ports as plain decimal numbers. YAML would read `20:25` as 1225 and `010` as 8, so both are refused; a range is `"20-25"`. Dates and times need the forms shown above.
@@ -87,6 +88,8 @@ Write ports as plain decimal numbers. YAML would read `20:25` as 1225 and `010` 
 | `allow_shared_excluded_ips` | Keeps an address open even if an excluded host name resolves to it as well. |
 | `allow_mcp` | Keeps your MCP connections. They run outside the sandbox, so the gateway does not confine them. |
 | `allow_page_fetch` | Lets agents have the search provider (Exa) fetch a page they name with `web_get_contents`. The request comes from the provider, so the gateway does not see it. In-scope and excluded hosts are refused either way. |
+
+`login_hosts` lists exact host names, with port 443 unless you write `{host: ..., ports: [...]}`. See [Logins of test identities](#logins-of-test-identities).
 
 ## What is enforced
 
@@ -145,6 +148,17 @@ Three things end the scan when the window closes: AI-Raider stops the agents, th
 - **Clock set back:** does not extend the window. AI-Raider and the gateway also measure elapsed time.
 - **Clock set forward:** ends the scan early.
 - **Sleep:** the window is checked again within seconds of waking up. On Docker Desktop the virtual machine's clock can lag for a moment after sleep, so a few packets may leave before the limit applies.
+
+### Logins of test identities
+
+With [`--auth-profile`](/usage/authenticated-testing), AI-Raider logs the test identities in from your machine, so these requests do not pass the gateway. AI-Raider applies the policy to them itself, before each request and each redirect:
+
+- **Hosts, ports and paths.** The `origin` of an identity must be in scope. A login that lives elsewhere (`auth_origin`) must be in scope or in `network.login_hosts`. Exclusions win over both. The sandbox cannot reach a login host, so `browser` logins, which run there, need theirs in scope.
+- **Addresses.** Every address behind the name is checked by the gateway's rules, and the connection goes to a checked address. The name is not looked up again. A login host may have a private address, because you named it.
+- **Testing window.** Outside of it nothing is sent: no login, no renewal, no session check, and no `otp_command` or `magic_link_command`.
+- **Commands.** AI-Raider cannot see what an `otp_command` or `magic_link_command` contacts. Under a policy the profile must therefore name it, for example `hosts: ["mail.example.com:993"]`, or `hosts: []` for none, and each host must be in scope or in `login_hosts`. This checks your declaration, not the command.
+
+A proxy from your environment is not used for these requests. `max_requests_per_second` does not count them. `ai-raider auth-check --engagement` applies the same rules.
 
 ### When enforcement is lost
 

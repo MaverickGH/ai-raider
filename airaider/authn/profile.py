@@ -83,6 +83,17 @@ class Hook(_Strict):
 
     command: list[Line] = Field(min_length=1)
     timeout: int = Field(default=120, ge=1, le=900)
+    #: What it contacts, as host or host:port. Needed under an engagement policy, which can
+    #: check the names but not what the command does.
+    hosts: list[Line] | None = Field(default=None, max_length=20)
+
+    @field_validator("hosts")
+    @classmethod
+    def _plain_hosts(cls, value: list[str] | None) -> list[str] | None:
+        for host in value or []:
+            if re.search(r"[/@?#\\\s]", host):
+                raise ValueError("write each host as host or host:port")
+        return value
 
 
 class _WithOtp(_Strict):

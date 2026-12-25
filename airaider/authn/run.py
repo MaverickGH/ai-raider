@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from agents.sandbox.session import BaseSandboxSession
 
+    from airaider.authn.profile import Identity
     from airaider.authn.sandbox import SandboxAuth
 
 
@@ -86,12 +87,42 @@ def build_manager(path: str, targets: list[str]) -> AuthManager:
                 f"identity {identity.name}: {identity.origin} is not one of the targets; "
                 "add it with --target if you are authorized to test it"
             )
-        for origin in (identity.origin, identity.login_origin):
-            if not scope.policy_allows(f"{origin}/"):
-                raise ProfileError(
-                    f"identity {identity.name}: the engagement policy does not allow {origin}"
-                )
+        _require_policy(identity)
     return AuthManager(profile)
+
+
+def _require_policy(identity: Identity) -> None:
+    """Hold the hosts an identity names to the engagement policy, before anything is sent.
+
+    Sessions are used for testing, so their origin must be in scope. A login elsewhere may
+    also be in ``network.login_hosts``, but not one that runs in the sandbox: the gateway
+    opens the scope only.
+    """
+    if problem := scope.refusal(f"{identity.origin}/"):
+        raise ProfileError(f"identity {identity.name}: {problem}")
+    in_sandbox = identity.method == "browser"
+    if problem := scope.refusal(f"{identity.login_origin}/", login=not in_sandbox):
+        hint = (
+            "the browser login runs in the sandbox, so its host must be in scope"
+            if in_sandbox
+            else "list the login host in scope.hosts or network.login_hosts"
+        )
+        raise ProfileError(f"identity {identity.name}: {problem}; {hint}")
+    for field in ("otp_command", "magic_link_command"):
+        hook = getattr(identity.auth, field, None)
+        if hook is None or not scope.has_policy():
+            continue
+        if hook.hosts is None:
+            raise ProfileError(
+                f"identity {identity.name}: under an engagement policy {field} must name the "
+                "hosts it contacts, such as the mail server: hosts: [mail.example.com], or "
+                "hosts: [] for none"
+            )
+        if outside := scope.undeclared_hosts(hook.hosts):
+            raise ProfileError(
+                f"identity {identity.name}: {field} contacts {', '.join(outside)}, which is "
+                "neither in scope nor in network.login_hosts of the engagement policy"
+            )
 
 
 def _stop(message: str) -> None:

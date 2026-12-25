@@ -32,10 +32,12 @@ from airaider.engagement.matching import (
     HOST_GATEWAY_NAME,
     NEVER_ALLOWED,
     HostRule,
+    MatchError,
     NetworkRule,
     Ports,
     ScopeRules,
     has_port,
+    merge_ports,
     normalize_host,
     normalize_pattern,
     parse_ip,
@@ -319,6 +321,8 @@ class NetworkOptions(_Model):
     allow_shared_excluded_ips: bool = False
     allow_mcp: bool = False
     allow_page_fetch: bool = False
+    # Where test identities may log in although nothing may be tested there.
+    login_hosts: list[Text | HostEntry] = []
 
 
 class PolicyDocument(_Model):
@@ -358,6 +362,7 @@ class EngagementPolicy:
     accepted_unresolved: tuple[str, ...] = ()
     # Excluded names whose addresses the policy lists itself.
     with_addresses: tuple[str, ...] = ()
+    login_hosts: tuple[HostRule, ...] = ()
 
     def allowed_ports(self, host: str) -> Ports:
         return self.rules.allowed_ports(host)
@@ -378,6 +383,22 @@ class EngagementPolicy:
             return False
         host, port, path = parsed
         return self.is_host_allowed(host, port) and not self._path_excluded(host, path)
+
+    def is_login_host(self, host: str) -> bool:
+        return any(rule.pattern == str(normalize_host(host)) for rule in self.login_hosts)
+
+    def is_login_url(self, url: str) -> bool:
+        """Whether ``network.login_hosts`` lists the URL. Agents still may not go there."""
+        parsed = _split_url(url)
+        if parsed is None or self.is_url_excluded(url):
+            return False
+        host, port, path = parsed
+        try:
+            name = str(normalize_host(host))
+        except MatchError:
+            return False
+        ports = merge_ports(*(rule.ports for rule in self.login_hosts if rule.pattern == name))
+        return has_port(ports, port) and not self._path_excluded(host, path)
 
     def is_url_excluded(self, url: str) -> bool:
         """Whether an exclusion names this URL, as opposed to it merely not being listed."""
@@ -615,6 +636,7 @@ def parse_policy(text: str, *, source: str | None = None) -> EngagementPolicy:
         rules = _compile_rules(document)
         accepted, with_addresses = _check_unresolved_options(document)
         paths = _compile_paths(document)
+        login_hosts = _compile_login_hosts(document)
     except ValidationError as exc:
         problems = "\n".join(
             f"  - {'.'.join(str(part) for part in error['loc']) or 'policy'}: {error['msg']}"
@@ -632,6 +654,7 @@ def parse_policy(text: str, *, source: str | None = None) -> EngagementPolicy:
         source=source,
         accepted_unresolved=accepted,
         with_addresses=with_addresses,
+        login_hosts=login_hosts,
     )
 
 
@@ -661,6 +684,16 @@ def _compile_entries(
         ports = parse_ports(cidr.ports) if cidr.ports else default_ports
         network_rules.append(NetworkRule(parse_network(cidr.cidr), ports))
     return tuple(host_rules), tuple(network_rules)
+
+
+def _compile_login_hosts(document: PolicyDocument) -> tuple[HostRule, ...]:
+    listed = document.network.login_hosts
+    hosts, networks = _compile_entries(listed, [], ((443, 443),))
+    if networks or any(rule.pattern.startswith("*.") for rule in hosts):
+        raise ValueError("network.login_hosts takes exact host names, no addresses or wildcards")
+    if any(rule.pattern == HOST_GATEWAY_NAME for rule in hosts):
+        raise ValueError("network.login_hosts must not name this machine; list it in scope.hosts")
+    return hosts
 
 
 def _single_address(host: str, value: str) -> IPNetwork:

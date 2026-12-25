@@ -10,7 +10,8 @@ from airaider.authn import scope
 from airaider.authn.profile import ProfileError
 from airaider.authn.redaction import redact
 from airaider.authn.run import build_manager, status_line, warning_lines
-from airaider.interface.change_trust import OVERRIDE_FLAG, check_auth_profile
+from airaider.engagement.run import activate_policy
+from airaider.interface.change_trust import OVERRIDE_FLAG, check_auth_profile, pin_engagement
 from airaider.interface.terminal_text import sanitize_terminal_text
 
 
@@ -41,16 +42,20 @@ def run_auth_check(argv: list[str]) -> int:
         OVERRIDE_FLAG,
         dest="trust_config_from_change",
         action="store_true",
-        help="Use a profile or secret file from the pull request under test, and OTP commands",
+        help="Use a profile, secret file or engagement policy from the pull request under test, "
+        "and OTP commands",
     )
     parser.add_argument("--json", action="store_true", help="Machine-readable result")
+    parser.set_defaults(change_trust_notes=None)
     args = parser.parse_args(argv)
 
     try:
         for message in check_auth_profile(args):
             sys.stderr.write(f"{sanitize_terminal_text(message)}\n")
-        if args.engagement:
-            scope.activate_policy(args.engagement)
+        # The same rule as for a scan: a change must not bring its own policy.
+        activate_policy(args.engagement, pin_engagement(args))
+        for message in args.change_trust_notes or []:
+            sys.stderr.write(f"{sanitize_terminal_text(message)}\n")
         targets = [url if "://" in url else f"https://{url}" for url in args.target]
         for target in targets:
             scope.parse_origin(target)

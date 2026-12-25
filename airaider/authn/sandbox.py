@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin
 
+from airaider.audit.calls import POLICY, note_decision
 from airaider.authn import scope
 from airaider.authn.login import LoginError, one_time_code
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
@@ -208,10 +209,9 @@ class SandboxAuth:
             if missing:
                 raise IdentityUnavailableError(f"selectors needed for: {', '.join(missing)}")
             url = urljoin(f"{scope.sandbox_side(identity.login_origin)}/", identity.auth.login_url)
-            if not scope.policy_allows(url):
-                raise IdentityUnavailableError(
-                    "the engagement policy does not allow the login page"
-                )
+            if problem := scope.refusal(url):
+                note_decision("refused", POLICY, problem)
+                raise IdentityUnavailableError(problem)
             self._browser_session = f"ai-raider-login-{secrets.token_hex(6)}"
             try:
                 text = await self._log_in_through_page(name, url, chosen)
