@@ -249,6 +249,7 @@ ignore = [
 # Scripts run by path, not imported as package modules (INP001). export-html's
 # lazy import keeps --help cheap and matches the repo's other lazy-import gates.
 "scripts/tui_sidecar_hook.py" = ["INP001"]
+"containers/tools/az-version-check.py" = ["INP001"]
 "scripts/notify.py" = ["INP001"]
 "scripts/export-html.py" = ["INP001", "PLC0415"]
 # Bilingual (Russian) label table: the process-wide report language uses a

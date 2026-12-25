@@ -126,7 +126,7 @@ def _sources(dockerfile: str) -> set[str]:
             words = [word for word in line.split() if not word.startswith("--")]
             found.update(words[:-1])
     if "--mount=type=bind,source=tools" in text:
-        found.update(f"tools/{name}" for name in re.findall(r"/req/(\S+\.txt)", text))
+        found.update(f"tools/{name}" for name in re.findall(r"/req/(\S+\.(?:txt|sh))", text))
     return found
 
 

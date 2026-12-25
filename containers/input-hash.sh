@@ -23,7 +23,8 @@ case "${1:-}" in
     ;;
   sandbox-tools)
     files=(containers/Dockerfile.tools containers/tools/install-env.sh
-      containers/tools/check-tools.sh containers/tools/*.txt)
+      containers/tools/check-tools.sh containers/tools/az-version-check.py
+      containers/tools/prowler.sh containers/tools/*.txt)
     ;;
   egress-gateway)
     files=(containers/egress-gateway/Dockerfile containers/egress-gateway/gateway.py
