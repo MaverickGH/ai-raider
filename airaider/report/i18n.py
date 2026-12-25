@@ -84,6 +84,14 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "marked as fixed, but observed again",
         "ru": "отмечена как исправленная, но обнаружена снова",
     },
+    "triage_note_severity_raised": {
+        "en": "decided for a lower severity, so the finding is active again",
+        "ru": "решение принято для меньшей критичности, находка снова активна",
+    },
+    "triage_note_severity_unknown": {
+        "en": "the decision does not record a severity, so the finding stays active",
+        "ru": "в решении не указана критичность, находка остаётся активной",
+    },
     "triage_possible": {
         "en": "Possible match with an earlier decision (not applied)",
         "ru": "Возможное совпадение с прежним решением (не применено)",

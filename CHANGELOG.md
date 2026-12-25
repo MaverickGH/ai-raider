@@ -56,6 +56,9 @@ All notable changes to this project are documented here. The format follows
   stopped at `--max-budget`, was refused by the model, failed or ended early now exits `1` (`2` with
   findings that count). Before, a budget stop or a refusal exited `0`. The console and the report
   give the cause in one line.
+- **Triage:** only a certain match inherits a decision, and only up to the severity it was made for.
+  Part of a snippet, a bare line number, or a broad CWE on the same endpoint is now a possible match
+  and stays active. Some existing entries need to be confirmed again.
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
   `~/.ai-raider`, env `AIRAIDER_*`.
 - Documentation is English-first with Russian kept as `*.ru.md` and a language switcher.

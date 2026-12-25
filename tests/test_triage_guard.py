@@ -69,6 +69,7 @@ def triage(directory: Path, *reports: dict[str, Any], reason: str = "checked") -
                 decided=date(2026, 1, 2),
                 identity=identity,
                 title=str(report["title"]),
+                severity=str(report["severity"]),
             )
         )
     store = TriageStore(directory / ".ai-raider" / "triage.yaml", entries)
@@ -398,6 +399,7 @@ def test_fail_on_counts_what_is_left_after_base_triage(
     load_configured_triage(args)
     pin_triage(args, GITHUB_PR)
     state = ReportState("run")
+    state.save_run_data(mark_complete=True)
     exit_code = importlib.import_module("airaider.interface.main")._scan_exit_code
 
     state.vulnerability_reports = [old]

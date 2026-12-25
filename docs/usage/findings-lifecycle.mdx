@@ -33,6 +33,9 @@ Decisions are saved in `.ai-raider/triage.yaml`. Commit it. To use another path,
 | `accepted_risk` | Does not cause exit code `2` through the `expires` day (UTC), then active again |
 | `fixed` | Active: a finding marked as fixed that shows up again is a regression |
 
+- A decision holds up to the severity it was made for. If the finding comes back with a higher
+  severity, it is active again. An entry without a `severity` is not applied until you repeat it.
+- A decision only applies to a certain match, see [Fingerprints](#fingerprints).
 - Findings are never dropped. The JSON, CSV, Markdown, HTML and PDF reports show the state and the
   reason, and SARIF uses the standard `suppressions` property.
 - Without a triage file, reports and exit codes work as before.
@@ -40,6 +43,12 @@ Decisions are saved in `.ai-raider/triage.yaml`. Commit it. To use another path,
 - `run.json` records which copy was used in `triage_source`.
 - `findings triage` also updates the reports of the run you name. It rewrites the triage file, so
   comments in it are lost; put explanations in `reason`.
+
+<Note>
+  Matching became stricter: decisions made earlier for a broad weakness on an endpoint (such as
+  CWE-200), for a finding without a code snippet, or for a single line that has moved may now show as
+  a possible match. Check the finding and triage it again.
+</Note>
 
 ### Triage in pull requests
 
@@ -122,14 +131,22 @@ A fingerprint identifies a finding by what and where it is, not by its title:
 |---------|---------------------------|
 | Dependency | CVE, ecosystem, package, manifest path |
 | Code | CWE, file, vulnerable lines of code (not line numbers, when a snippet is recorded) |
-| Endpoint | CWE, host, method, path with ids replaced (`/users/{}`), parameter |
+| Endpoint | CWE, host, method, path with ids replaced (`/users/{}`), parameter; for a broad CWE also the title |
 | No location | CWE, host, title |
 
 SARIF carries it as `partialFingerprints["airaiderFinding/v1"]`. The existing
 `primaryLocationLineHash` does not change.
 
 Findings that are close but not certain to be the same are a **possible match**. They stay active,
-and a triage decision is not applied to them. Known limits:
+and a triage decision is not applied to them. This includes:
+
+- a snippet that is only part of the other one,
+- a finding that names a line but no code, or no weakness; triaging it covers its own run only,
+- a single line of code that moved to another line, because the same line can stand in several
+  functions,
+- a broad CWE such as CWE-200 or CWE-284 on the same endpoint under another title.
+
+Known limits:
 
 - The affected parameter is not a separate field, so it is read from the text of the finding. If it
   cannot be found for an injection-type weakness, the title becomes part of the identity.

@@ -147,6 +147,7 @@ def _build(specs: list[str], prefix: str) -> tuple[list[dict[str, Any]], list[Tr
                     decided=date(2020, 1, 1),
                     identity=identity,
                     expires=expires,
+                    severity=finding["severity"],
                 )
             )
     return findings, entries, withdrawn

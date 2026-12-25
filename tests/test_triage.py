@@ -9,6 +9,7 @@ import pytest
 
 from airaider.interface.findings_cli import run_findings
 from airaider.report.fingerprint import identify
+from airaider.report.i18n import LABELS
 from airaider.report.lifecycle import (
     annotate,
     findings_counting_for_exit,
@@ -46,6 +47,7 @@ def _entry(report: dict[str, Any], state: str = "false_positive", **extra: Any) 
         "reason": "checked by hand",
         "author": "Dana",
         "decided": date(2026, 1, 2),
+        "severity": report["severity"],
         **extra,
     }
     return TriageEntry(fingerprint=identity.fingerprint, state=state, identity=identity, **values)
@@ -270,3 +272,95 @@ def test_cli_list_neutralizes_terminal_escapes(
     make_run(tmp_path, "scan", [route(title="\x1b]52;c;x\x07 title")])
     assert run_findings(["list", "scan"]) == 0
     assert "\x1b" not in capsys.readouterr().out
+
+
+# --- a decision must not hide another vulnerability ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("decided", "found"),
+    [
+        pytest.param(
+            code(location={"snippet": "cursor.execute(query)"}),
+            code(line=300, location={"snippet": "def login(user):\n  cursor.execute(query)"}),
+            id="snippet that contains the triaged line",
+        ),
+        pytest.param(
+            code(location={"snippet": "cursor.execute(query)"}),
+            code(line=300, location={"snippet": "cursor.execute(query)"}),
+            id="the same single line elsewhere in the file",
+        ),
+        pytest.param(
+            code(location={"snippet": None}),
+            code(title="SQL injection in the new login()", location={"snippet": None}),
+            id="other code at the same line",
+        ),
+        pytest.param(
+            code(cwe="", title="Thing", location={"snippet": None}),
+            code(cwe="", title="Admin backdoor", location={"snippet": None}),
+            id="same line, no weakness",
+        ),
+        pytest.param(
+            route(cwe="CWE-200", title="Version header disclosed"),
+            route(cwe="CWE-200", title="Password hashes returned without login"),
+            id="broad weakness on the same route",
+        ),
+    ],
+)
+def test_a_weak_match_never_inherits_a_decision(
+    tmp_path: Path, decided: dict[str, Any], found: dict[str, Any]
+) -> None:
+    store = _store(tmp_path, _entry(decided, reason="harmless"))
+
+    assert findings_counting_for_exit([found], store) == [found]
+    [view] = annotate([found], store)
+    assert view["triage"]["active"] is True
+    assert view["triage"]["state"] == "open"
+    assert view["triage"]["possible_matches"][0]["reason"] == "harmless"
+
+
+@pytest.mark.parametrize(
+    ("decided", "found", "note"),
+    [
+        ("low", "critical", "severity_raised"),
+        ("medium", "high", "severity_raised"),
+        ("high", "surprising", "severity_raised"),
+        ("", "low", "severity_unknown"),
+        ("surprising", "low", "severity_unknown"),
+        ("high", "high", None),
+        ("HIGH", "Low", None),
+    ],
+)
+@pytest.mark.parametrize("state", ["false_positive", "accepted_risk"])
+def test_a_decision_holds_up_to_its_own_severity(
+    tmp_path: Path, state: str, decided: str, found: str, note: str | None
+) -> None:
+    expires = date(2999, 1, 1) if state == "accepted_risk" else None
+    store = _store(tmp_path, _entry(route(), state, severity=decided, expires=expires))
+
+    [view] = annotate([route(severity=found)], store)
+
+    assert view["triage"]["state"] == state
+    assert view["triage"]["active"] is (note is not None)
+    assert view["triage"].get("note") == note
+    if note:
+        assert LABELS[f"triage_note_{note}"]["ru"]
+
+
+def test_a_finding_without_code_can_be_triaged_for_its_own_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    finding = code(location={"snippet": None})
+    run_dir = make_run(tmp_path, "app", [finding])
+    make_run(tmp_path, "later", [finding])
+
+    argv = ["triage", "vuln-0002", "--run", "app", "--state", "false_positive"]
+    assert run_findings([*argv, "--reason", "test data", "--author", "Dana"]) == 0
+    assert "applies to this run only" in capsys.readouterr().out
+    [saved] = json.loads((run_dir / "vulnerabilities.json").read_text("utf-8"))
+    assert saved["triage"]["active"] is False
+
+    assert run_findings(["list", "later", "--format", "json"]) == 0
+    [listed] = json.loads(capsys.readouterr().out)["findings"]
+    assert listed["triage"]["active"] is True
+    assert listed["triage"]["possible_matches"]

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from airaider.core.paths import latest_run_dir
 from airaider.interface.retest_cli import resolve_run
 from airaider.interface.terminal_text import sanitize_terminal_text
-from airaider.report.fingerprint import FINGERPRINT_RE, identify_all
+from airaider.report.fingerprint import FINGERPRINT_RE, SAME, compare_identities, identify_all
 from airaider.report.html import write_html_report_from_dir
 from airaider.report.i18n import REPORT_LANGS, set_report_lang, t
 from airaider.report.lifecycle import (
@@ -136,7 +136,7 @@ def _state_text(finding: dict[str, Any]) -> str:
 
 def _list(args: argparse.Namespace) -> int:
     run = load_run(_run_dir(args.run))
-    findings = annotate(run.findings, find_triage(args.triage_file))
+    findings = annotate(run.findings, find_triage(args.triage_file), run=run.name)
     if args.state:
         findings = [
             f for f in findings if (f.get("triage") or {}).get("state", "open") == args.state
@@ -245,6 +245,11 @@ def _triage(args: argparse.Namespace) -> int:
         )
         store.put(entry)
         _out(f"{finding['id']} is now {args.state}: {entry.fingerprint}")
+        if compare_identities(entry.identity, entry.identity) != SAME:
+            _out(
+                "  This finding records a line number but no code or no weakness, so the "
+                "decision applies to this run only. Later runs show it as a possible match."
+            )
     store.save()
     load_triage(path)
     _out(f"Saved {_safe(path)}")
@@ -257,7 +262,7 @@ def _refresh_artifacts(run: RunFiles, store: TriageStore) -> None:
     if run.record.get("status") == "running":
         _out("The run has not finished, so its reports were not updated.")
         return
-    findings = annotate(run.findings, store)
+    findings = annotate(run.findings, store, run=run.name)
     set_report_lang(str(run.record.get("report_lang") or "en"))
     try:
         write_vulnerabilities(run.path, findings, set())
