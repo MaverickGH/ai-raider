@@ -6,7 +6,8 @@
 # A group can be left out:  ./containers/build-sandbox.sh --tools --build-arg WITH_GCLOUD=0
 #
 # Python tools come from lock files with hashes (containers/tools/*.txt), each in its own
-# environment because their dependencies conflict. Direct downloads are checked against the
+# environment because their dependencies conflict. The packages that have no wheel are named in
+# SOURCE_BUILDS and are built with the tools of build.txt, which has hashes as well. Direct downloads are checked against the
 # SHA-256 below. Kali packages are signed by the archive; a rolling archive keeps no old
 # versions, so theirs are recorded in /opt/tools/versions.txt instead of pinned.
 ARG BASE_IMAGE=ai-raider-sandbox:0.1.0
@@ -27,13 +28,16 @@ RUN [ "$WITH_AD" = 1 ] || exit 0; \
         snmp nfs-common rsync tcpdump faketime lsof; \
     rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
 
-# One dependency (aardwolf) has no arm64 wheel and is compiled with Rust.
+# aardwolf and arc4 have no arm64 wheel. aardwolf is compiled with Rust; its crates come with the
+# checksums of the Cargo.lock in its source archive.
 RUN --mount=type=bind,source=tools,target=/req \
     [ "$WITH_AD" = 1 ] || exit 0; \
     apt-get update -q; \
     DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends cargo; \
     export POETRY_DYNAMIC_VERSIONING_BYPASS=1.6.0 CARGO_HOME=/tmp/cargo; \
-    /opt/tools/install-env.sh netexec /req/netexec.txt netexec nxc; \
+    SOURCE_BUILDS="aardwolf arc4 impacket netexec netifaces pynfsclient python-libnmap" \
+        BUILD_LOCK=/req/build.txt \
+        /opt/tools/install-env.sh netexec /req/netexec.txt netexec nxc; \
     apt-get purge -yq --auto-remove cargo; \
     rm -rf /tmp/cargo /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
 
@@ -92,7 +96,12 @@ RUN --mount=type=bind,source=tools,target=/req \
 ARG WITH_PROWLER=1
 RUN --mount=type=bind,source=tools,target=/req \
     [ "$WITH_PROWLER" = 1 ] || exit 0; \
-    COMPILE=0 /opt/tools/install-env.sh prowler /req/prowler.txt prowler
+    SOURCE_BUILDS="alibabacloud-darabonba-array alibabacloud-darabonba-map \
+alibabacloud-darabonba-signature-util alibabacloud-darabonba-string alibabacloud-darabonba-time \
+alibabacloud-endpoint-util alibabacloud-gateway-oss-util alibabacloud-oss-util alibabacloud-tea \
+alibabacloud-tea-xml polling shodan zstd" \
+        BUILD_LOCK=/req/build.txt \
+        COMPILE=0 /opt/tools/install-env.sh prowler /req/prowler.txt prowler
 
 # Google publishes no signature for this archive; the sums are of the files as first
 # downloaded over TLS, so they catch a later change but not a bad original.

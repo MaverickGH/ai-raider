@@ -211,7 +211,9 @@ def test_every_lock_file_has_its_source_and_is_installed() -> None:
 
     locks = {path.stem for path in folder.glob("*.txt")}
     assert locks == {path.stem for path in folder.glob("*.in")}
-    assert locks == set(re.findall(r"install-env\.sh (\S+) /req/\1\.txt", dockerfile))
+    # The tools that build the packages without a wheel.
+    assert "BUILD_LOCK=/req/build.txt" in dockerfile
+    assert locks - {"build"} == set(re.findall(r"install-env\.sh (\S+) /req/\1\.txt", dockerfile))
 
 
 def test_the_kali_image_installs_no_floating_versions() -> None:

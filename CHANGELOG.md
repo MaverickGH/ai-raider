@@ -155,6 +155,9 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- The `--tools` image builds Python packages from source only when `containers/Dockerfile.tools` names
+  them, and only with build tools that have a checksum in `containers/tools/build.txt`. The build
+  tools came from PyPI in their newest version, unchecked, and ran as root.
 - `scripts/install.sh` and the update of the standalone binary compare the archive with the sha256
   checksum GitHub publishes, and install nothing when it differs or is missing. The installer
   downloads over HTTPS only, and lists the files a release does have when the expected one is
