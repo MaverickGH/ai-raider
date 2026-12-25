@@ -41,6 +41,19 @@ All notable changes to this project are documented here. The format follows
 - A finding is suppressed as a duplicate only when the judge's answer is well-formed and
   names a report that exists; reports filed at the same time are checked against each other.
   (upstream #1634, #1912)
+- Tool calls with blank ids or malformed JSON arguments no longer break every later request;
+  a tool error is returned to the agent on the Responses API too.
+- Images are stripped from an agent's history only when the provider rejects images, not on
+  any 400, 404 or 422.
+- HTTP exchange evidence stays on a finding when the proxy is slow to confirm it, and Caido
+  errors are logged as warnings without a traceback.
+- Token usage no longer rewrites every artifact after each model reply; saves are spaced out.
+- `exec_command` tells agents about the 30-second output wait and refuses a runaway `workdir`.
+- An API key or extra header with a non-ASCII character is named before the scan starts.
+- MCP connection failures say what failed, target lists may start with a byte-order mark, and
+  SARIF code regions keep their indentation.
 
 ### Security
+- LiteLLM no longer loads a `.env` file from the scanned directory at import.
+- Other web pages can no longer frame the local run viewer.
 - Reports keep provider keys out of the tool (entered via env/Keychain, never printed).
