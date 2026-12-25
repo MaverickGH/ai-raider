@@ -165,6 +165,7 @@ class SandboxAuth:
             await self._browser("open", url)
             await self._require_login_page(name)
             await self._browser("fill", chosen["username"], identity.username)
+            self.manager.browser_credentials_leave(name)
             await self._fill(name, chosen["password"], identity.secrets["password"])
             await self._browser("click", chosen["submit"])
             await self._settle()

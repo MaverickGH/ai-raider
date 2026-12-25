@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -45,20 +46,47 @@ class IdentityUnavailableError(RuntimeError):
 
 
 @dataclass
+class Account:
+    """What the server counts per account, shared by the identities that log in to it."""
+
+    failed_attempts: int = 0
+    #: No login and no check before this time, because the server answered 429.
+    wait_until: float = 0.0
+    lock: threading.RLock = field(default_factory=threading.RLock)
+
+
+def _account_key(identity: Identity) -> tuple[str, ...]:
+    user = identity.username or getattr(identity.auth, "client_id", None)
+    # Without a user name there is nothing to compare, so the identity stands for itself.
+    return (identity.login_origin, user.casefold()) if user else ("identity", identity.name)
+
+
+@dataclass
 class IdentityState:
     identity: Identity
+    account: Account = field(default_factory=Account)
     status: Status = "not_checked"
     reason: str = ""
     session: Session | None = None
     #: Changes whenever the session does, so copies of it can be kept current.
     version: int = 0
     logins: int = 0
-    failed_attempts: int = 0
     interruptions: int = 0
     issued: int = 0
     outage: bool = False
     verified_at: float = 0.0
-    lock: threading.RLock = field(default_factory=threading.RLock)
+
+    @property
+    def failed_attempts(self) -> int:
+        return self.account.failed_attempts
+
+    @property
+    def lock(self) -> threading.RLock:
+        return self.account.lock
+
+    @property
+    def exhausted(self) -> bool:
+        return self.failed_attempts >= self.identity.max_login_attempts
 
     @property
     def problem(self) -> str | None:
@@ -80,8 +108,10 @@ class AuthManager:
 
     def __init__(self, profile: AuthProfile) -> None:
         self.profile = profile
+        accounts: dict[tuple[str, ...], Account] = {}
         self.states = {
-            name: IdentityState(identity) for name, identity in profile.identities.items()
+            name: IdentityState(identity, accounts.setdefault(_account_key(identity), Account()))
+            for name, identity in profile.identities.items()
         }
         #: Problems recorded before this run was resumed.
         self.earlier_problems: list[dict[str, str]] = []
@@ -98,14 +128,11 @@ class AuthManager:
             )
         return state
 
-    def _client(self, identity: Identity, *, login: bool = False) -> OriginClient:
-        origins = {identity.origin, identity.login_origin} if login else {identity.origin}
-        return OriginClient(origins, verify_tls=self.profile.verify_tls)
-
-    def _probe(self, identity: Identity, session: Session) -> tuple[Health, str]:
+    def _probe(self, state: IdentityState, session: Session) -> tuple[Health, str]:
         """Ask the logged-in indicator. Redirects are not followed: they mean 'log in'."""
+        identity = state.identity
         check = identity.check
-        client = self._client(identity)
+        client = OriginClient({identity.origin}, verify_tls=self.profile.verify_tls)
         client.cookies = list(session.cookies)
         try:
             page = client.request("GET", identity.check_url, headers=session.headers)
@@ -113,6 +140,7 @@ class AuthManager:
             return "error", f"the check request failed: {exc}"
         finally:
             client.close()
+            self._respect_wait(state, client)
         if (
             page.status == check.status
             and (check.text is None or check.text in page.text)
@@ -128,58 +156,82 @@ class AuthManager:
             return "expired", f"the check answered HTTP {page.status}, expected {check.status}"
         return "expired", "the check page does not show the expected text"
 
-    def _require_meaningful_check(self, identity: Identity) -> None:
+    def _respect_wait(self, state: IdentityState, client: OriginClient) -> None:
+        if client.wait:
+            state.account.wait_until = max(state.account.wait_until, time.time() + client.wait)
+
+    def _require_meaningful_check(self, state: IdentityState) -> None:
         """An indicator that also passes without a login would hide every failure."""
+        identity = state.identity
         key = (identity.check_url, repr(identity.check))
         if key in self._indicator_ok:
             return
-        health, reason = self._probe(identity, Session())
+        health, reason = self._probe(state, Session())
         if health == "ok":
             raise LoginError(
                 "the check also passes without a login, so it proves nothing; "
-                "point it to a page only logged-in users can see",
-                submitted=False,
+                "point it to a page only logged-in users can see"
             )
         if health == "error":
-            raise LoginError(reason, submitted=False)
+            raise LoginError(reason)
         self._indicator_ok.add(key)
 
     def _log_in(self, state: IdentityState) -> None:
         """One attempt, with the result recorded in ``state``."""
         identity = state.identity
-        had_session = state.logins > 0
-        client = self._client(identity, login=True)
+        client = OriginClient(
+            {identity.origin, identity.login_origin},
+            verify_tls=self.profile.verify_tls,
+            on_credentials=lambda: self._count_attempt(state),
+        )
         try:
-            self._require_meaningful_check(identity)
+            self._require_attempt_left(state)
+            self._require_meaningful_check(state)
             session = log_in(identity, client, self.profile.path.parent)
+            # Basic, bearer and imported sessions send their credentials here for the first
+            # time. A wrong Basic password locks an account out like any other.
+            client.credentials_leave()
             self._accept(state, session)
         except LoginError as exc:
-            if exc.submitted:
-                state.failed_attempts += 1
             state.session = None
-            state.reason = str(exc)
-            state.outage = state.outage or had_session
-            if state.failed_attempts >= identity.max_login_attempts:
-                state.status = "locked"
-                state.reason += (
-                    f"; stopped after {state.failed_attempts} failed attempt(s) "
-                    "to protect the account from a lockout"
-                )
-            else:
-                state.status = "lost" if had_session else "failed"
-            logger.warning("Login of identity %s: %s (%s)", identity.name, state.status, exc)
+            state.outage = state.outage or state.logins > 0
+            self._attempt_failed(state, str(exc))
         finally:
             client.close()
+            self._respect_wait(state, client)
+
+    def _count_attempt(self, state: IdentityState) -> None:
+        with state.lock:
+            state.account.failed_attempts += 1
+
+    def _require_attempt_left(self, state: IdentityState) -> None:
+        if state.exhausted:
+            raise LoginError("no login attempt is left for this account")
+        wait = state.account.wait_until - time.time()
+        if wait > 0:
+            raise LoginError(
+                f"the server asked to slow down (HTTP 429); try again in {math.ceil(wait)} s"
+            )
+
+    def _attempt_failed(self, state: IdentityState, reason: str) -> None:
+        state.reason = reason
+        state.status = "lost" if state.logins else "failed"
+        if state.exhausted:
+            state.status = "locked"
+            state.reason += (
+                f"; stopped after {state.failed_attempts} failed attempt(s) "
+                "to protect the account from a lockout"
+            )
+        logger.warning("Login of identity %s: %s (%s)", state.identity.name, state.status, reason)
 
     def _accept(self, state: IdentityState, session: Session) -> None:
         """Store a new session if the indicator confirms it, else raise ``LoginError``."""
-        health, reason = self._probe(state.identity, session)
+        health, reason = self._probe(state, session)
         if health != "ok":
-            # Any method counts: a wrong Basic password locks an account out as well.
-            raise LoginError(f"logged in, but {reason}", submitted=health == "expired")
+            raise LoginError(f"logged in, but {reason}")
         self._store(state, session)
         state.logins += 1
-        state.failed_attempts = 0
+        state.account.failed_attempts = 0
         logger.info("Identity %s is logged in", state.identity.name)
 
     def _store(self, state: IdentityState, session: Session) -> None:
@@ -196,7 +248,14 @@ class AuthManager:
         if session is None:
             return "expired"
         cookies = session.cookies
-        health, reason = self._probe(state.identity, session)
+        if state.account.wait_until > time.time():
+            # The server asked for a pause, so nothing new can be learned now.
+            state.status, state.reason = "unverified", "the server asked to slow down (HTTP 429)"
+            return "error"
+        health, reason = self._probe(state, session)
+        if health == "expired" and state.identity.method == "basic":
+            # Every request carries the password, so this was a failed login as well.
+            self._count_attempt(state)
         if health == "ok":
             state.status, state.reason, state.verified_at = "ok", "", time.time()
             if session.cookies is not cookies:
@@ -234,9 +293,9 @@ class AuthManager:
                     state.reason = "the browser session expired"
                 return state
             self._log_in(state)
-            limit = state.identity.max_login_attempts
             first_failure = state.logins == 0 and state.failed_attempts == 1
-            if first_failure and state.identity.totp and state.failed_attempts < limit:
+            waiting = state.account.wait_until > time.time()
+            if first_failure and state.identity.totp and not state.exhausted and not waiting:
                 # The first code may have been used moments ago, by auth-check or by a
                 # person. Servers accept a code once, so try the next one before failing.
                 self._log_in(state)
@@ -262,7 +321,7 @@ class AuthManager:
         state = self.state(name)
         with state.lock:
             try:
-                self._require_meaningful_check(state.identity)
+                self._require_meaningful_check(state)
                 self._accept(state, parse_storage_state(state.identity, storage_state))
             except LoginError as exc:
                 self.browser_attempt_failed(name, str(exc))
@@ -274,19 +333,24 @@ class AuthManager:
             raise IdentityUnavailableError(
                 "this identity logs in on its own; use get_session instead"
             )
-        if state.status == "locked":
-            raise IdentityUnavailableError(state.reason)
+        with state.lock:
+            if state.status == "locked":
+                raise IdentityUnavailableError(state.reason)
+            try:
+                self._require_attempt_left(state)
+            except LoginError as exc:
+                self._attempt_failed(state, str(exc))
+                raise IdentityUnavailableError(state.reason) from None
         return state
+
+    def browser_credentials_leave(self, name: str) -> None:
+        """Count a browser login right before its password is typed."""
+        self._count_attempt(self.state(name))
 
     def browser_attempt_failed(self, name: str, reason: str) -> None:
         state = self.state(name)
         with state.lock:
-            state.failed_attempts += 1
-            state.reason = reason
-            state.status = "lost" if state.logins else "failed"
-            if state.failed_attempts >= state.identity.max_login_attempts:
-                state.status = "locked"
-                state.reason += "; no login attempts are left for this identity"
+            self._attempt_failed(state, reason)
 
     def check_all(self) -> list[IdentityState]:
         """Try every identity once. Browser logins need the sandbox and stay unchecked."""

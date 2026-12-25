@@ -36,6 +36,8 @@ class AuthApp:
         self.requests: list[tuple[str, str, str]] = []
         self.token_lifetime = 3600
         self.status_override: int | None = None
+        #: Like ``status_override``, but only for requests that carry a password.
+        self.status_with_password: int | None = None
         self.used_codes: set[tuple[str, str]] = set()
         app = self
 
@@ -147,6 +149,8 @@ class AuthApp:
         user = self._user(handler)
         if self.status_override and path == "/me":
             reply(self.status_override)
+        elif self.status_with_password and path == "/me" and "Authorization" in handler.headers:
+            reply(self.status_with_password)
         elif method == "GET" and path == "/login":
             reply(200, page.format(action="/login"))
         elif method == "GET" and path == "/login-foreign-form":

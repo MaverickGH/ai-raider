@@ -220,7 +220,7 @@ class ProfileFile(_Strict):
     origin: Line | None = None
     check: Check | None = None
     verify_tls: bool = True
-    max_login_attempts: int = Field(default=3, ge=1, le=10)
+    max_login_attempts: int = Field(default=2, ge=1, le=10)
     health_interval: int = Field(default=120, ge=15, le=3600)
     allow_plaintext_secrets: bool = False
     identities: dict[str, IdentityEntry] = Field(min_length=1, max_length=20)

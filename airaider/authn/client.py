@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
@@ -16,6 +18,7 @@ from airaider.authn import scope
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from http.cookiejar import Cookie
 
 
@@ -24,6 +27,10 @@ _MAX_BODY = 2_000_000
 _MAX_REDIRECTS = 10
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _USER_AGENT = "Mozilla/5.0 (ai-raider auth helper)"
+#: Wait after "429 Too Many Requests" without a usable Retry-After, and the longest wait
+#: a server can ask for: the target controls the header and must not stop the scan.
+_DEFAULT_RETRY_AFTER = 30.0
+_MAX_RETRY_AFTER = 300.0
 
 
 class RequestFailedError(RuntimeError):
@@ -81,6 +88,21 @@ def cookies_for(cookies: list[dict[str, Any]], url: str) -> dict[str, str]:
     return chosen
 
 
+def retry_after(value: str | None) -> float:
+    """Seconds to wait after a 429, from a ``Retry-After`` header in either format."""
+    text = (value or "").strip()
+    try:
+        if text.isascii() and text.isdigit():
+            seconds = float(text)
+        else:
+            moment = parsedate_to_datetime(text)
+            moment = moment.replace(tzinfo=moment.tzinfo or UTC)
+            seconds = (moment - datetime.now(UTC)).total_seconds()
+    except (ValueError, TypeError, OverflowError):
+        seconds = _DEFAULT_RETRY_AFTER
+    return min(max(seconds, 1.0), _MAX_RETRY_AFTER)
+
+
 def _as_dict(cookie: Cookie, host: str) -> dict[str, Any]:
     domain = cookie.domain if cookie.domain_specified else host
     return {
@@ -104,7 +126,13 @@ def merge_cookies(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[
 class OriginClient:
     """HTTP limited to ``origins``. Every request and every redirect is checked."""
 
-    def __init__(self, origins: set[str], *, verify_tls: bool = True) -> None:
+    def __init__(
+        self,
+        origins: set[str],
+        *,
+        verify_tls: bool = True,
+        on_credentials: Callable[[], None] | None = None,
+    ) -> None:
         self._origins = origins
         self._http = requests.Session()
         # No .netrc: it would add credentials the operator did not declare for this run.
@@ -116,11 +144,22 @@ class OriginClient:
                 os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or True
             )
         self.cookies: list[dict[str, Any]] = []
-        #: Set as soon as credentials leave, so a lost answer still counts as an attempt.
-        self.submitted = False
+        self._on_credentials = on_credentials
+        #: Seconds the server asked to wait with its last 429, else 0.
+        self.wait = 0.0
 
     def close(self) -> None:
         self._http.close()
+
+    def credentials_leave(self) -> None:
+        """To be called right before credentials are sent.
+
+        The attempt counts from here on, so a lost answer, an error of the server or a
+        failed second step cannot hide it.
+        """
+        if self._on_credentials is not None:
+            callback, self._on_credentials = self._on_credentials, None
+            callback()
 
     def _check(self, url: str) -> None:
         try:
@@ -168,6 +207,8 @@ class OriginClient:
                     body += chunk
                     if len(body) > _MAX_BODY:
                         break
+                if response.status_code == 429:
+                    self.wait = retry_after(response.headers.get("Retry-After"))
                 host = scope.host_of(url)
                 self.cookies = merge_cookies(
                     self.cookies, [_as_dict(cookie, host) for cookie in response.cookies]

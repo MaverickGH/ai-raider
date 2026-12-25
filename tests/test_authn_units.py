@@ -262,7 +262,7 @@ def test_profile_loads_and_registers_secrets(
     profile = _load(tmp_path, GOOD)
     identity = profile.identities["user_a"]
     assert identity.check_url == "https://app.example.com/me"
-    assert identity.max_login_attempts == 3
+    assert identity.max_login_attempts == 2
     assert "value-12345" not in repr(profile)
     assert redact("got value-12345") == "got [REDACTED:user_a password]"
 

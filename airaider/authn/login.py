@@ -46,11 +46,7 @@ _JWT = re.compile(r"[\w-]{8,}\.[\w-]{8,}\.[\w-]*")
 
 
 class LoginError(RuntimeError):
-    """A login did not work. ``submitted`` tells whether it can count towards a lockout."""
-
-    def __init__(self, reason: str, *, submitted: bool) -> None:
-        super().__init__(reason)
-        self.submitted = submitted
+    """A login did not work. The message is safe to show and to store."""
 
 
 @dataclass
@@ -135,14 +131,10 @@ def run_hook(hook: Hook, identity: Identity, base_dir: Path) -> str:
             timeout=hook.timeout,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise LoginError(
-            f"the OTP command failed ({type(exc).__name__})", submitted=False
-        ) from None
+        raise LoginError(f"the OTP command failed ({type(exc).__name__})") from None
     lines = result.stdout.strip().splitlines()
     if result.returncode != 0 or not lines:
-        raise LoginError(
-            f"the OTP command printed no code (exit {result.returncode})", submitted=False
-        )
+        raise LoginError(f"the OTP command printed no code (exit {result.returncode})")
     return lines[0].strip()
 
 
@@ -154,8 +146,7 @@ def one_time_code(identity: Identity, base_dir: Path) -> str:
         code = run_hook(identity.auth.otp_command, identity, base_dir)
     else:
         raise LoginError(
-            "the site asks for a one-time code, but the identity has neither totp nor otp_command",
-            submitted=True,
+            "the site asks for a one-time code, but the identity has neither totp nor otp_command"
         )
     add_secret(code, f"{identity.name} one-time code", code=code.isdigit())
     return code
@@ -182,8 +173,7 @@ def _submit(
     if form.method != "post":
         raise LoginError(
             "the login form does not use POST, so the password would end up in a URL; "
-            "use method json or browser",
-            submitted=False,
+            "use method json or browser"
         )
     buttons = [item for item in form.fields if item["type"] in ("submit", "image")]
     data = {
@@ -193,7 +183,7 @@ def _submit(
     }
     if buttons:
         data[buttons[0]["name"]] = buttons[0]["value"]
-    client.submitted = True
+    client.credentials_leave()
     return client.follow(client.request("POST", action, data={**data, **values}))
 
 
@@ -224,24 +214,21 @@ def _form_login(client: OriginClient, identity: Identity, base_dir: Path) -> Non
         page = _submit(client, identity, page, form, values)
         sent |= inputs.keys()
 
-    submitted = bool(sent & {"password", "otp"})
     if auth.magic_link_command is not None:
         if "username" not in sent:
-            raise LoginError("no field for the user name on the login page", submitted=False)
+            raise LoginError("no field for the user name on the login page")
         link = run_hook(auth.magic_link_command, identity, base_dir)
         add_secret(link, f"{identity.name} magic link")
         client.follow(client.request("GET", link))
         return
-    if not submitted:
+    if not sent & {"password", "otp"}:
         raise LoginError(
             f"no usable login form (HTTP {page.status}); if the page needs JavaScript, "
-            "use method json or browser",
-            submitted=False,
+            "use method json or browser"
         )
     if any(form.guess("otp") for form in _forms(page)) and "otp" not in sent:
         raise LoginError(
-            "the site asks for a one-time code, but the identity has neither totp nor otp_command",
-            submitted=True,
+            "the site asks for a one-time code, but the identity has neither totp nor otp_command"
         )
 
 
@@ -301,10 +288,10 @@ def _json_login(client: OriginClient, identity: Identity, base_dir: Path) -> Ses
     if _has_otp(identity):
         body[auth.otp_field] = one_time_code(identity, base_dir)
     url = urljoin(f"{identity.login_origin}/", auth.login_url)
-    client.submitted = True
+    client.credentials_leave()
     page = client.request("POST", url, json_body=body)
     if page.status >= 400:
-        raise LoginError(f"the login request was refused (HTTP {page.status})", submitted=True)
+        raise LoginError(f"the login request was refused (HTTP {page.status})")
     if auth.token_path is None:
         client.follow(page)
         return Session()
@@ -312,9 +299,7 @@ def _json_login(client: OriginClient, identity: Identity, base_dir: Path) -> Ses
     for key in auth.token_path.split("."):
         token = token.get(key) if isinstance(token, dict) else None
     if not isinstance(token, str) or not token:
-        raise LoginError(
-            f"the answer (HTTP {page.status}) has no token at token_path", submitted=True
-        )
+        raise LoginError(f"the answer (HTTP {page.status}) has no token at token_path")
     return Session(headers={auth.header: f"{auth.prefix}{token}"}, expires_at=jwt_expiry(token))
 
 
@@ -339,17 +324,14 @@ def _oauth_login(client: OriginClient, identity: Identity) -> Session:
             data["client_id"] = auth.client_id
         if client_secret:
             data["client_secret"] = client_secret
-    client.submitted = True
+    client.credentials_leave()
     page = client.request(
         "POST", urljoin(f"{identity.login_origin}/", auth.token_url), headers=headers, data=data
     )
     answer = _json(page)
     token = answer.get("access_token") if isinstance(answer, dict) else None
     if page.status != 200 or not isinstance(token, str) or not token:
-        raise LoginError(
-            f"the token request was refused (HTTP {page.status}{_error_code(page)})",
-            submitted=True,
-        )
+        raise LoginError(f"the token request was refused (HTTP {page.status}{_error_code(page)})")
     for key in ("refresh_token", "id_token"):
         if isinstance(answer.get(key), str):
             add_secret(answer[key], f"{identity.name} {key}")
@@ -382,7 +364,7 @@ def _imported_cookies(identity: Identity) -> list[dict[str, Any]]:
                 }
             )
     if not cookies:
-        raise LoginError("the cookies reference holds no name=value pairs", submitted=False)
+        raise LoginError("the cookies reference holds no name=value pairs")
     return cookies
 
 
@@ -417,11 +399,9 @@ def parse_storage_state(identity: Identity, text: str) -> Session:
             if scope.host_side(scope.parse_origin(str(entry["origin"]))) == identity.origin
         ]
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise LoginError(
-            "the storage state is not in the Playwright format", submitted=False
-        ) from None
+        raise LoginError("the storage state is not in the Playwright format") from None
     if not cookies and not storage:
-        raise LoginError(f"the storage state has nothing for {identity.origin}", submitted=False)
+        raise LoginError(f"the storage state has nothing for {identity.origin}")
     return Session(cookies=cookies, storage=storage)
 
 
@@ -472,14 +452,14 @@ def log_in(identity: Identity, client: OriginClient, base_dir: Path) -> Session:
         elif method == "storage_state":
             session = parse_storage_state(identity, secrets["file"])
         else:
-            raise LoginError(f"method {method} has no host-side login", submitted=False)
+            raise LoginError(f"method {method} has no host-side login")
     except (LeftOriginError, RequestFailedError) as exc:
-        raise LoginError(str(exc), submitted=client.submitted) from None
+        raise LoginError(str(exc)) from None
     host = scope.host_of(identity.origin)
     session.cookies.extend(
         cookie for cookie in client.cookies if domain_matches(host, str(cookie["domain"]))
     )
     if not session.cookies and not session.headers and not session.storage:
-        raise LoginError("the login gave no cookie or token", submitted=True)
+        raise LoginError("the login gave no cookie or token")
     register_session(identity, session)
     return session

@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import sys
 import time
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from airaider.authn import totp
 from airaider.authn.cli import run_auth_check
+from airaider.authn.client import retry_after
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
 from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets, redact
@@ -162,7 +165,7 @@ def test_totp_retry_happens_once(
     app.totp_users.add("alice")
     monkeypatch.setenv("PW_ALICE", "wrong-password")
     auth_manager = manager(f"{FORM}, totp: {{secret: 'env:SEED'}}")
-    assert auth_manager.check_all()[0].status == "failed"
+    assert auth_manager.check_all()[0].status == "locked"
     assert app.failures["alice"] == 2
 
 
@@ -305,11 +308,11 @@ def test_attempts_stop_before_the_account_is_locked(
     for _ in range(10):
         auth_manager.refresh("user_a")
     state = auth_manager.state("user_a")
-    assert (state.status, state.failed_attempts, app.failures["alice"]) == ("locked", 3, 3)
+    assert (state.status, state.failed_attempts, app.failures["alice"]) == ("locked", 2, 2)
     assert "protect the account" in state.reason
     with pytest.raises(IdentityUnavailableError):
         auth_manager.session("user_a")
-    assert app.failures["alice"] == 3
+    assert app.failures["alice"] == 2
 
 
 def test_wrong_basic_password_counts_as_an_attempt(
@@ -319,7 +322,7 @@ def test_wrong_basic_password_counts_as_an_attempt(
     auth_manager = manager("method: basic, username: alice, password: 'env:PW_ALICE'")
     for _ in range(10):
         auth_manager.refresh("user_a")
-    assert app.failures["alice"] == 3
+    assert app.failures["alice"] == 2
 
 
 def test_server_error_is_not_a_logout(app: AuthApp, manager: Callable[..., AuthManager]) -> None:
@@ -466,3 +469,88 @@ def test_no_answer_is_a_clear_failure(manager: Callable[..., AuthManager], app: 
     assert "no usable answer" in state.reason
     assert state.failed_attempts == 0
     assert time.monotonic() - started < 10
+
+
+# --- what counts as an attempt ----------------------------------------------
+
+
+BASIC = "method: basic, username: alice, password: 'env:PW_ALICE'"
+
+
+def test_attempt_counts_when_the_server_answers_429(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PW_ALICE", "wrong-password")
+    auth_manager = manager(BASIC)
+    state = auth_manager.state("user_a")
+    app.status_with_password = 429
+    for _ in range(8):
+        auth_manager.refresh("user_a")
+        if account := getattr(state, "account", None):
+            account.wait_until = 0.0
+    assert app.failures["alice"] == 2
+    assert (state.status, state.failed_attempts) == ("locked", 2)
+
+
+def test_retry_after_is_respected_with_a_limit(
+    app: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    auth_manager = manager(BASIC)
+    state = auth_manager.state("user_a")
+    app.status_with_password = 429
+    auth_manager.refresh("user_a")
+    sent = len(app.requests)
+    auth_manager.refresh("user_a")
+    assert len(app.requests) == sent
+    assert "asked to slow down" in state.reason
+    assert (state.status, state.failed_attempts) == ("failed", 1)
+    app.status_with_password = None
+    state.account.wait_until = 0.0
+    assert auth_manager.refresh("user_a").status == "ok"
+    assert state.failed_attempts == 0
+
+    soon = format_datetime(datetime.now(UTC) + timedelta(seconds=90), usegmt=True)
+    assert retry_after("7") == 7
+    assert 80 < retry_after(soon) <= 90
+    assert retry_after("999999999") == 300
+    assert retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 1
+    assert retry_after(None) == retry_after("soon") == 30
+
+
+def test_attempt_counts_when_the_code_command_fails(
+    app: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    app.totp_users.add("alice")
+    auth_manager = manager(f"{FORM}, otp_command: {{command: ['./no-such-command']}}")
+    for _ in range(8):
+        auth_manager.refresh("user_a")
+    assert app.logins() == 2
+    assert auth_manager.state("user_a").status == "locked"
+
+
+def test_basic_password_refused_later_counts_every_request(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth_manager = manager(BASIC)
+    auth_manager.check_all()
+    monkeypatch.setitem(PASSWORDS, "alice", "changed-meanwhile")
+    for _ in range(8):
+        auth_manager.refresh("user_a")
+    assert app.failures["alice"] == 2
+
+
+def test_identities_of_one_account_share_the_limit(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PW_ALICE", "wrong-password")
+    auth_manager = manager(FORM, f"  second:\n    role: same person\n    auth: {{{FORM}}}\n")
+    for _ in range(4):
+        auth_manager.check_all()
+    assert app.failures["alice"] == 2
+    assert {state.status for state in auth_manager.states.values()} == {"locked"}
+
+
+# --- whose session is it? ---------------------------------------------------
+
+
+# --- limits of commands and network -----------------------------------------
