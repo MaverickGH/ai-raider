@@ -27,6 +27,7 @@ import time
 import urllib.request
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -50,7 +51,6 @@ from airaider.engagement.run import run_under_policy
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     from airaider.engagement import EngagementPolicy
 
@@ -62,6 +62,10 @@ pytestmark = pytest.mark.skipif(
 
 TEST_LABEL = "airaider.test"
 SANDBOX_IMAGE_ENV = "AIRAIDER_DOCKER_TEST_SANDBOX_IMAGE"
+# Names an existing gateway image. Its containers then run the gateway of this checkout,
+# mounted over the image's own, so a change can be tested before the image is built.
+GATEWAY_BASE_ENV = "AIRAIDER_DOCKER_TEST_GATEWAY_BASE"
+ROOT = Path(__file__).resolve().parents[1]
 
 # Answers TCP on 8000 and 8001 and echoes UDP on 53.
 TARGET_SCRIPT = """
@@ -95,7 +99,34 @@ print(json.dumps([works(kinds[a], b, c) for a, b, c in zip(*[iter(args)] * 3)]))
 """
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _gateway_of_this_checkout() -> Iterator[None]:
+    base = os.environ.get(GATEWAY_BASE_ENV)
+    if not base:
+        yield
+        return
+    from docker.models.containers import ContainerCollection  # noqa: PLC0415
+
+    create = ContainerCollection.create
+
+    def mounted(self: Any, image: str, *args: Any, **settings: Any) -> Any:
+        if "AIRAIDER_GATEWAY_CONFIG" in (settings.get("environment") or {}):
+            sources = ("containers/egress-gateway/gateway.py", "airaider/engagement/matching.py")
+            settings["volumes"] = {
+                str(ROOT / source): {"bind": f"/app/{Path(source).name}", "mode": "ro"}
+                for source in sources
+            }
+        return create(self, image, *args, **settings)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("AIRAIDER_EGRESS_GATEWAY_IMAGE", base)
+        patch.setattr(ContainerCollection, "create", mounted)
+        yield
+
+
 def image() -> str:
+    if base := os.environ.get(GATEWAY_BASE_ENV):
+        return base
     from airaider.runtime.egress import DEFAULT_GATEWAY_IMAGE  # noqa: PLC0415
 
     return DEFAULT_GATEWAY_IMAGE
