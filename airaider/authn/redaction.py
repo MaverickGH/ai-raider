@@ -155,6 +155,22 @@ class Redactor:
             return copy(update={"text": self.redact(text)})
         return value
 
+    def redact_bytes(self, content: bytes) -> bytes | None:
+        """Mask file content; ``None`` for a binary file that holds a secret.
+
+        Replacing text inside a binary file would only damage it, and a patch stores such
+        files compressed, where nobody could see the secret. The caller leaves them out.
+        """
+        if not self._entries:
+            return content
+        text = content.decode("utf-8", "surrogateescape")
+        masked = self.redact(text)
+        if b"\0" not in content:
+            return masked.encode("utf-8", "surrogateescape")
+        # Without the zero bytes, UTF-16 and UTF-32 text reads like ASCII.
+        plain = text.replace("\0", "")
+        return content if masked == text and self.redact(plain) == plain else None
+
     def _redact_key(self, key: Any) -> Any:
         # A password such as "status" must not rename the fields of a report.
         if not isinstance(key, str) or _FIELD_NAME.fullmatch(key):
@@ -189,6 +205,10 @@ def redact(text: str) -> str:
 
 def redact_data(value: Any) -> Any:
     return _active.redact_data(value)
+
+
+def redact_bytes(content: bytes) -> bytes | None:
+    return _active.redact_bytes(content)
 
 
 def redact_file_text(name: str, text: str) -> str:

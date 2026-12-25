@@ -18,6 +18,7 @@ from urllib.parse import quote
 import pytest
 from agents.sandbox.types import ExecResult
 from agents.tool_context import ToolContext
+from pypdf import PdfReader
 
 from airaider.agents import factory
 from airaider.agents.prompt import render_system_prompt
@@ -27,8 +28,12 @@ from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets
 from airaider.authn.run import activate_auth
 from airaider.core import runner
+from airaider.interface import checkout_copy
+from airaider.interface.findings_cli import run_compare
 from airaider.interface.main import _scan_exit_code
+from airaider.interface.report_cli import run_report
 from airaider.report.i18n import set_report_lang
+from airaider.report.retest import RetestSession, set_active_retest
 from airaider.report.state import (
     ReportState,
     get_global_report_state,
@@ -41,6 +46,7 @@ from airaider.tools.coverage.tools import (
     _update_impl,
     hydrate_coverage_from_disk,
 )
+from airaider.tools.retest.tool import record_verdict
 from tests.auth_app import PASSWORDS, SEED, AuthApp
 
 
@@ -141,6 +147,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     yield
     clear_secrets()
     set_active_auth(None)
+    set_active_retest(None)
     set_sandbox_auth(None)
     hydrate_coverage_from_disk(tmp_path / "nothing")
 
@@ -230,6 +237,20 @@ async def test_no_secret_reaches_any_artifact(
     assert PASSWORDS["alice"] not in args.instruction
     results: list[str] = []
     prompts: list[str] = []
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(checkout_copy, "_active", [])
+    source = {
+        "source_path": str(checkout), "workspace_subdir": "checkout", "protect_metadata": True,
+    }  # fmt: skip
+    copied = argparse.Namespace(local_sources=[source], run_name="auth-run")
+    checkout_copy.protect_checkout(copied)
+    copy = Path(copied.local_sources[0]["source_path"])
+    old = {"id": "vuln-0001", "title": "Old", "severity": "high", "endpoint": "/orders/1"}
+    retest = RetestSession(original_run={"run_name": "orig"}, findings=[old], run_name="auth-run")
+    retest.write_findings(tmp_path / "ai-raider_runs" / "auth-run")
+    set_active_retest(retest)
     leaked: dict[str, str] = {"password": PASSWORDS["alice"], "root": PASSWORDS["root"]}
 
     async def work(agent: Any, session: Any) -> None:
@@ -266,13 +287,49 @@ async def test_no_secret_reaches_any_artifact(
         )  # fmt: skip
         state.update_vulnerability_report(report_id, {"impact": text}, update_reason=text)
         results.append(json.dumps(shown))
+        verdict = record_verdict(
+            finding_id="vuln-0001", verdict="still_vulnerable", evidence=text,
+            target_reached=True, authentication="succeeded", control_evidence=text,
+        )  # fmt: skip
+        assert verdict["success"] is True
+        await _call(agent, "save_threat_model", target=app.url, content=text)
+        state.run_record["engagement"] = {
+            "document": json.dumps({"authorization": text, "scope": {"include": [text]}})
+        }
+        # Sessions saved into the project: as text, in a file name, and inside a binary file.
+        (copy / "app.py").write_text(f"x = 2\n# {text}\n", encoding="utf-8")
+        (copy / "headers.txt").write_text(text, encoding="utf-8")
+        (copy / f"{token}.txt").write_text("x", encoding="utf-8")
+        (copy / "dump.bin").write_bytes(b"\0" + text.encode())
+        (copy / "wide.txt").write_bytes(text.encode("utf-16"))
         state.update_scan_final_fields(text, text, text, text)
 
     await _scan(monkeypatch, tmp_path, args, work)
     run_dir = tmp_path / "ai-raider_runs" / "auth-run"
+    assert len(checkout_copy.finish_checkout_copies()) == 1
+    patch = (run_dir / "workspace-changes.patch").read_text(encoding="utf-8")
+    assert "[REDACTED:user_a password]" in patch
+    for name in ("dump.bin", "wide.txt", "[REDACTED:admin session].txt"):
+        assert f'  "{name}"' in patch, patch
+    git = ["git", "-C", str(checkout), "apply", "--check", str(run_dir / "workspace-changes.patch")]
+    subprocess.run(git, check=True)
+
+    # Later commands run in a process that no longer knows any secret.
+    clear_secrets()
+    set_active_retest(None)
+    assert run_report(["sign", "auth-run", "--tester", "Dana Lee"]) == 0
+    assert run_report(["render", "auth-run", "--pdf", str(run_dir / "report.pdf")]) == 0
+    assert run_compare(
+        ["auth-run", "auth-run", "--format", "markdown", "--output", str(run_dir / "diff.md")]
+    ) == 0  # fmt: skip
+    pages = PdfReader(run_dir / "report.pdf").pages
+    pdf_text = "".join("".join((page.extract_text() or "").split()) for page in pages)
+    (run_dir / "report.pdf.txt").write_text(pdf_text, encoding="utf-8")
+
     files = [file for file in run_dir.rglob("*") if file.is_file()]
     names = {file.name for file in files}
     assert {
+        "workspace-changes.patch", "retest.json", "signoff.json", "report.pdf", "diff.md",
         "run.json", "ai-raider.log", "report.html", "findings.sarif", "coverage.json",
         "vulnerabilities.json", "vulnerabilities.csv", "vuln-0001.md",
         "penetration_test_report.md", "agents.db", "notes.json",
@@ -300,7 +357,9 @@ async def test_no_secret_reaches_any_artifact(
     for file in files:
         if file.suffix in (".json", ".sarif"):
             json.loads(file.read_text(encoding="utf-8"))
-    assert "[REDACTED:user_a password]" in (run_dir / "report.html").read_text(encoding="utf-8")
+    for name in ("report.html", "penetration_test_report.md", "retest.json", "run.json"):
+        assert "[REDACTED:user_a password]" in (run_dir / name).read_text(encoding="utf-8"), name
+    assert "[REDACTED:user_apassword]" in pdf_text
 
     coverage = json.loads((run_dir / "coverage.json").read_text(encoding="utf-8"))
     assert coverage["entries"][0]["identities"] == ["user_a", "admin"]

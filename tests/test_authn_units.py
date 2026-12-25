@@ -15,7 +15,13 @@ import pytest
 
 from airaider.authn import scope, secret_refs
 from airaider.authn.profile import ProfileError, load_profile
-from airaider.authn.redaction import Redactor, clear_secrets, redact
+from airaider.authn.redaction import (
+    Redactor,
+    add_secret,
+    clear_secrets,
+    redact,
+    redact_bytes,
+)
 from airaider.authn.secret_refs import SecretError, resolve
 from airaider.authn.totp import TotpGenerator, decode_seed, hotp
 
@@ -306,3 +312,17 @@ def test_password_inside_an_identity_name_is_refused(
     monkeypatch.setenv("APP_PW", "user")
     with pytest.raises(ProfileError, match="rename the identity"):
         _load(tmp_path, GOOD)
+
+
+def test_file_content_is_masked_or_refused() -> None:
+    clear_secrets()
+    add_secret("s3cret-value", "user_a session")
+    text = "ключ=s3cret-value\n".encode()
+    assert redact_bytes(text) == "ключ=[REDACTED:user_a session]\n".encode()
+    # Bytes that are not UTF-8 stay as they are.
+    assert redact_bytes(b"\xff s3cret-value") == b"\xff [REDACTED:user_a session]"
+    assert redact_bytes(b"\xff\x00data") == b"\xff\x00data"
+    # Masking would damage a binary file, and a patch would hide the secret in it.
+    assert redact_bytes(b"\x00s3cret-value") is None
+    assert redact_bytes("s3cret-value".encode("utf-16")) is None
+    clear_secrets()
