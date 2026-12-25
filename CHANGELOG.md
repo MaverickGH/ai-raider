@@ -140,6 +140,7 @@ All notable changes to this project are documented here. The format follows
 - Raw HTML and images in agent text no longer work in the Markdown report and the finding cards.
 - Only the agent that filed a report, or the root agent, can withdraw it if it was high or critical at
   any time. The console summary and the report list these withdrawals with the reason.
+- The management summary says again how many findings its table leaves out.
 - User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including
   the log, databases and patch, are readable only by their owner. `run.json` keeps the real target.

@@ -262,6 +262,8 @@ def management_blocks(context: AuditContext) -> list[Block]:
             Block("heading", t("mgmt_key_findings")),
             Block("table", head=head, rows=rows, widths=(14, 17, 47, 22)),
         ]
+        if len(active) > len(ordered):
+            blocks.append(Block("note", t("mgmt_more_fmt").format(n=len(active) - len(ordered))))
     if withdrawn := serious_withdrawals(context.record):
         columns = ("ID", t("severity"), t("finding"), t("withdrawn_by"), t("withdrawn_reason"))
         gone = tuple(
@@ -279,8 +281,6 @@ def management_blocks(context: AuditContext) -> list[Block]:
             Block("text", t("withdrawn_note")),
             Block("table", head=columns, rows=gone, widths=(13, 13, 27, 15, 32)),
         ]
-        if len(active) > len(ordered):
-            blocks.append(Block("note", t("mgmt_more_fmt").format(n=len(active) - len(ordered))))
     return blocks
 
 
