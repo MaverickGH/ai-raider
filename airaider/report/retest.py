@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import runtime_state_dir
+from airaider.report.authentication import is_incomplete
 from airaider.report.fingerprint import identify_all
 from airaider.report.lifecycle import RunFiles, RunFilesError, _read_json, check_findings
 from airaider.report.writer import atomic_write_text
@@ -59,13 +60,17 @@ def _clean(value: Any, limit: int) -> str:
 
 
 def judge(  # noqa: PLR0911 - one guard per reason
-    recorded: dict[str, Any] | None, *, completed: bool, out_of_scope: bool = False
+    recorded: dict[str, Any] | None,
+    *,
+    completed: bool,
+    out_of_scope: bool = False,
+    login_incomplete: bool = False,
 ) -> tuple[str, str]:
     """Return the publishable ``(verdict, reason code)`` for one finding."""
     if out_of_scope:
         return VERDICT_INCONCLUSIVE, "out_of_scope"
     if not recorded or recorded.get("verdict") not in VERDICTS:
-        return VERDICT_INCONCLUSIVE, "not_retested"
+        return VERDICT_INCONCLUSIVE, "login_failed" if login_incomplete else "not_retested"
     claimed = recorded["verdict"]
     if recorded.get("target_reached") is not True:
         return VERDICT_INCONCLUSIVE, "target_unreachable"
@@ -76,7 +81,8 @@ def judge(  # noqa: PLR0911 - one guard per reason
         return VERDICT_INCONCLUSIVE, "no_proof"
     if claimed == VERDICT_VULNERABLE:
         return VERDICT_VULNERABLE, ""
-    if recorded.get("authentication") not in ("not_required", "succeeded"):
+    # Without its session a request is refused, which looks just like a fix.
+    if login_incomplete or recorded.get("authentication") not in ("not_required", "succeeded"):
         return VERDICT_INCONCLUSIVE, "login_failed"
     if not recorded.get("control_evidence"):
         return VERDICT_INCONCLUSIVE, "no_proof"
@@ -94,6 +100,8 @@ class RetestSession:
     out_of_scope: set[str] = field(default_factory=set)
     recorded: dict[str, dict[str, Any]] = field(default_factory=dict)
     run_name: str = ""
+    #: A test identity of this run did not work for all or a part of it.
+    login_incomplete: bool = False
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -195,7 +203,10 @@ class RetestSession:
             finding_id = finding["id"]
             entry = recorded.get(finding_id)
             verdict, reason = judge(
-                entry, completed=completed, out_of_scope=finding_id in self.out_of_scope
+                entry,
+                completed=completed,
+                out_of_scope=finding_id in self.out_of_scope,
+                login_incomplete=self.login_incomplete,
             )
             result: dict[str, Any] = {
                 "finding_id": finding_id,
@@ -299,6 +310,7 @@ def load_retest_document(run_dir: Path, run_record: dict[str, Any]) -> dict[str,
     session = load_session(run_dir)
     if session is None:
         return None
+    session.login_incomplete = is_incomplete(run_record)
     return session.document(completed=run_record.get("status") == "completed")
 
 

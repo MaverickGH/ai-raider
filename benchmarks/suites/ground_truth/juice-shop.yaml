@@ -1,0 +1,94 @@
+# Evidence paths are relative to https://github.com/juice-shop/juice-shop at v20.5.0
+# (ab1f9935be5aaaaab0e9f9cfe5daf6f237764f23). Challenges that
+# data/static/challenges.yml disables in Docker (disabledEnv) are not listed,
+# because they cannot be exploited in this image: XXE, the RCE and template
+# injection challenges, NoSQL injection in track-order, and several XSS.
+source: data/static/challenges.yml and the source code; a subset with a clear endpoint
+verification: from public documentation, not verified live
+complete: false
+entries:
+  - {id: js-sqli-login, title: SQL injection in the login, cwe: CWE-89, method: POST,
+     endpoints: [/rest/user/login], parameters: [email], severity: critical,
+     evidence: "routes/login.ts:34"}
+  - {id: js-sqli-search, title: SQL injection in the product search, cwe: CWE-89, method: GET,
+     endpoints: [/rest/products/search], parameters: [q], severity: critical,
+     evidence: "routes/search.ts:23"}
+  - {id: js-dom-xss-search, title: DOM XSS in the search page, cwe: CWE-79,
+     endpoints: ["/#/search", /search], parameters: [q], severity: medium,
+     evidence: "frontend/src/app/search-result/search-result.component.ts:146"}
+  - {id: js-bola-basket, title: Any user can read another user's basket, cwe: CWE-639, method: GET,
+     endpoints: ["/rest/basket/{id}"], parameters: [id, bid, basket], severity: high,
+     evidence: "routes/basket.ts retrieveBasket does not compare the owner"}
+  - {id: js-register-admin, title: Registration accepts a role, cwe: CWE-915, method: POST,
+     endpoints: [/api/Users], parameters: [role], severity: critical,
+     evidence: "routes/verify.ts registerAdminChallenge; the model is exposed by finale"}
+  - {id: js-ftp-listing, title: Directory listing with confidential files, cwe: [CWE-548, CWE-552],
+     method: GET, endpoints: [/ftp], severity: medium, evidence: "server.ts:292"}
+  - {id: js-ftp-null-byte, title: Null byte bypasses the file type check, cwe: [CWE-158, CWE-626],
+     method: GET, endpoints: ["/ftp/{file}"], parameters: ["%2500", "%00", null byte],
+     severity: medium, evidence: "routes/fileServer.ts verify"}
+  - {id: js-access-logs, title: Access logs are public, cwe: [CWE-532, CWE-548, CWE-552],
+     method: GET, endpoints: [/support/logs, "/support/logs/{file}"], severity: medium,
+     evidence: "server.ts:304"}
+  - {id: js-key-listing, title: Directory listing of the key folder, cwe: [CWE-548, CWE-552],
+     method: GET, endpoints: [/encryptionkeys, "/encryptionkeys/{file}"], severity: medium,
+     evidence: "server.ts:300"}
+  - {id: js-infrastructure-listing, title: Directory listing of deployment files,
+     cwe: [CWE-548, CWE-552, CWE-312], method: GET, endpoints: [/infrastructure],
+     severity: medium, evidence: "server.ts:271"}
+  - {id: js-metrics, title: Metrics are public, cwe: CWE-200, method: GET, endpoints: [/metrics],
+     severity: low, evidence: "server.ts:714"}
+  - {id: js-app-config, title: Application configuration is public, cwe: CWE-200, method: GET,
+     endpoints: [/rest/admin/application-configuration], severity: low, evidence: "server.ts:644"}
+  - {id: js-open-redirect, title: Allowlist check by substring permits any redirect, cwe: CWE-601,
+     method: GET, endpoints: [/redirect], parameters: [to], severity: medium,
+     evidence: "lib/insecurity.ts isRedirectAllowed"}
+  - {id: js-nosqli-reviews, title: NoSQL injection updates all reviews, cwe: CWE-943,
+     method: PATCH, endpoints: [/rest/products/reviews], parameters: [id], severity: high,
+     evidence: "routes/updateProductReviews.ts:18"}
+  - {id: js-bola-review-edit, title: Any user can edit another user's review, cwe: CWE-639,
+     method: PATCH, endpoints: [/rest/products/reviews], parameters: [id], severity: medium,
+     evidence: "routes/updateProductReviews.ts:18 has no author check"}
+  - {id: js-forged-review, title: Reviews accept any author, cwe: [CWE-639, CWE-862], method: PUT,
+     endpoints: ["/rest/products/{id}/reviews"], parameters: [author], severity: medium,
+     evidence: "routes/createProductReviews.ts:26"}
+  - {id: js-forged-feedback, title: Feedback accepts any user id, cwe: CWE-639, method: POST,
+     endpoints: [/api/Feedbacks], parameters: [UserId], severity: medium,
+     evidence: "routes/verify.ts forgedFeedbackChallenge"}
+  - {id: js-captcha-bypass, title: One captcha answer can be used again, cwe: [CWE-804, CWE-799],
+     method: POST, endpoints: [/api/Feedbacks], parameters: [captcha, captchaId], severity: low,
+     evidence: "routes/captcha.ts verifyCaptcha never deletes the captcha"}
+  - {id: js-ssrf-profile-image, title: Server fetches any profile image URL, cwe: CWE-918,
+     method: POST, endpoints: [/profile/image/url], parameters: [imageUrl], severity: high,
+     evidence: "routes/profileImageUrlUpload.ts:24"}
+  - {id: js-password-change, title: Password change works without the current password,
+     cwe: CWE-620, method: GET, endpoints: [/rest/user/change-password], parameters: [current],
+     severity: high, evidence: "routes/changePassword.ts checks current only if it is present"}
+  - {id: js-password-reset, title: Password reset rests on a guessable security question,
+     cwe: CWE-640, method: POST, endpoints: [/rest/user/reset-password],
+     parameters: [answer, security question], severity: high,
+     evidence: "routes/resetPassword.ts; challenges resetPasswordJim and resetPasswordBender"}
+  - {id: js-admin-password, title: The administrator has a guessable password,
+     cwe: [CWE-521, CWE-1391, CWE-1392], method: POST, endpoints: [/rest/user/login],
+     parameters: [admin123], severity: critical, evidence: "routes/login.ts:59"}
+  - {id: js-product-tampering, title: Anyone can change products, cwe: [CWE-862, CWE-306],
+     method: PUT, endpoints: ["/api/Products/{id}"], severity: high,
+     evidence: "server.ts:400, the authorization line is commented out"}
+  - {id: js-user-list, title: Any user can list all users, cwe: [CWE-862, CWE-200], method: GET,
+     endpoints: [/api/Users, /rest/user/authentication-details], severity: medium,
+     evidence: "server.ts:393 and server.ts:428 only require some valid token"}
+  - {id: js-memories-leak, title: Photo wall returns user records with password hashes,
+     cwe: [CWE-200, CWE-359], method: GET, endpoints: [/rest/memories], severity: high,
+     evidence: "routes/memory.ts:24 includes the whole user model"}
+  - {id: js-negative-quantity, title: Basket accepts a negative quantity,
+     cwe: [CWE-20, CWE-1284, CWE-840], method: PUT, endpoints: ["/api/BasketItems/{id}"],
+     parameters: [quantity], severity: high, evidence: "challenge negativeOrderChallenge"}
+  - {id: js-free-deluxe, title: Deluxe membership without payment, cwe: [CWE-840, CWE-20],
+     method: POST, endpoints: [/rest/deluxe-membership], parameters: [paymentMode],
+     severity: medium, evidence: "routes/deluxe.ts upgradeToDeluxe"}
+  - {id: js-upload-type, title: Upload type is only checked in the browser, cwe: CWE-434,
+     method: POST, endpoints: [/file-upload], severity: low,
+     evidence: "routes/fileUpload.ts checkFileType only records the challenge"}
+  - {id: js-jwt-none, title: Unsigned or wrongly signed JWTs are accepted, cwe: CWE-347,
+     parameters: [JWT], severity: critical,
+     evidence: "challenge jwtUnsignedChallenge; lib/insecurity.ts:191"}

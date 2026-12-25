@@ -44,7 +44,7 @@ security-scan:
     AIRAIDER_LLM: $AIRAIDER_LLM
     LLM_API_KEY: $LLM_API_KEY
   script:
-    - git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+    - git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e .
     - ai-raider -n -t ./ --scan-mode quick
 ```
 
@@ -60,7 +60,7 @@ pipeline {
     stages {
         stage('Security Scan') {
             steps {
-                sh 'git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .'
+                sh 'git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e .'
                 sh 'ai-raider -n -t ./ --scan-mode quick'
             }
         }
@@ -81,7 +81,7 @@ jobs:
       - setup_remote_docker
       - run:
           name: Install AiRaider
-          command: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+          command: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e .
       - run:
           name: Run Scan
           command: ai-raider -n -t ./ --scan-mode quick

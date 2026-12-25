@@ -76,23 +76,28 @@ def authentication_gaps(
     return gaps
 
 
-def authentication_notice(run_record: dict[str, Any]) -> str:
-    """Report section about identities that did not work or were not used; empty if fine."""
-    lines: dict[bool, list[str]] = {True: [], False: []}
+def is_incomplete(run_record: dict[str, Any]) -> bool:
+    """Whether a test identity did not work for all or a part of the scan."""
+    block = run_record.get("authentication")
+    return isinstance(block, dict) and block.get("complete") is not True
+
+
+def problem_lines(run_record: dict[str, Any], *, unused: bool = False) -> list[str]:
+    """One line per identity that did not work, or per identity that no agent used."""
+    lines: list[str] = []
     for item in _problems(run_record, "problems", "earlier_problems"):
         problem = str(item.get("problem"))
-        if problem != "unused" and problem not in _PROBLEM_TEXT:
+        if (problem == "unused") is not unused or not (unused or problem in _PROBLEM_TEXT):
             continue
-        line = f"- **{item.get('identity')}**: {t(f'auth_problem_{problem}')}"
-        if line not in lines[problem == "unused"]:
-            lines[problem == "unused"].append(line)
-    sections: list[str] = []
-    if lines[False]:
-        sections += [
-            f"# {t('auth_incomplete')}",
-            t("auth_incomplete_text"),
-            "\n".join(lines[False]),
-        ]
-    if lines[True]:
-        sections += [f"# {t('auth_unused_title')}", "\n".join(lines[True])]
-    return "\n\n".join(sections)
+        line = f"{item.get('identity')}: {t(f'auth_problem_{problem}')}"
+        if line not in lines:
+            lines.append(line)
+    return lines
+
+
+def authentication_notice(run_record: dict[str, Any]) -> str:
+    """Markdown for the plain report, which has no audit sections; empty if nothing failed."""
+    if not is_incomplete(run_record):
+        return ""
+    lines = "\n".join(f"- {line}" for line in problem_lines(run_record))
+    return f"# {t('auth_incomplete')}\n\n{t('auth_incomplete_text')}\n\n{lines}".rstrip()

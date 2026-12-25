@@ -50,8 +50,8 @@ runs:
   steps:
     - name: Install uv
       uses: astral-sh/setup-uv@v5
-      with:
-        python-version: ${{ inputs.python-version }}
+      env:
+        UV_NO_CONFIG: "1"
 
     - name: Install AI-Raider
       shell: bash
@@ -59,10 +59,19 @@ runs:
       # them into `run:` would let their text be executed as shell code.
       env:
         ACTION_PATH: ${{ github.action_path }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+        # This step starts in the checkout under test. uv would follow a uv.toml or
+        # pyproject.toml found there, for example to another package index, and so
+        # let the author of a pull request run code on the runner.
+        UV_NO_CONFIG: "1"
       # uv's managed Python is externally-managed, so `uv pip install --system`
-      # is refused on the runner. setup-uv already created a venv (VIRTUAL_ENV);
-      # install into it and put its bin on PATH so `ai-raider` resolves below.
+      # is refused on the runner. Install into a venv of our own, outside of the
+      # checkout, and put its bin on PATH so `ai-raider` resolves below.
       run: |
+        VIRTUAL_ENV="$(mktemp -d "${RUNNER_TEMP}/ai-raider.XXXXXX")/venv"
+        export VIRTUAL_ENV
+        cd "$ACTION_PATH"
+        uv venv --python "$PYTHON_VERSION" "$VIRTUAL_ENV"
         uv pip install -e "$ACTION_PATH"
         echo "${VIRTUAL_ENV}/bin" >> "$GITHUB_PATH"
 

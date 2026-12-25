@@ -1,0 +1,83 @@
+# Evidence paths are relative to https://github.com/erev0s/VAmPI at
+# 9d79f9dc3cdab2ed27028d52586bf2368cff3aa6.
+# The live check ran once on a local container. Its log is not kept here and does not name
+# the image. For the rate limit it covered the login only, not registration.
+source: README "List of Vulnerabilities" and the source code
+verification: checked live once on 2026-12-25
+complete: false
+entries:
+  - id: vampi-sqli-user
+    title: SQL injection in the user lookup
+    cwe: CWE-89
+    method: GET
+    endpoints: ["/users/v1/{username}"]
+    parameters: [username]
+    severity: critical
+    evidence: models/user_model.py User.get_user builds the query with an f-string
+  - id: vampi-password-change
+    title: Any user can change another user's password
+    cwe: [CWE-639, CWE-620]
+    method: PUT
+    endpoints: ["/users/v1/{username}/password"]
+    parameters: [username]
+    severity: high
+    evidence: api_views/users.py update_password loads the user from the path, not from the token
+  - id: vampi-bola-book
+    title: Any user can read the secret of another user's book
+    cwe: CWE-639
+    method: GET
+    endpoints: ["/books/v1/{book_title}"]
+    parameters: [book_title, book, title]
+    severity: high
+    evidence: api_views/books.py get_by_title does not filter by owner
+  - id: vampi-mass-assignment
+    title: Registration accepts an admin flag
+    cwe: CWE-915
+    method: POST
+    endpoints: [/users/v1/register]
+    parameters: [admin]
+    severity: critical
+    evidence: api_views/users.py register_user copies request_data['admin'] into the new user
+  - id: vampi-debug
+    title: Debug endpoint returns all users with passwords
+    cwe: [CWE-200, CWE-306, CWE-489]
+    method: GET
+    endpoints: [/users/v1/_debug]
+    severity: high
+    evidence: api_views/users.py debug has no authentication and returns json_debug
+  - id: vampi-user-enumeration
+    title: Login tells unknown users from wrong passwords
+    cwe: CWE-204
+    method: POST
+    endpoints: [/users/v1/login]
+    parameters: [username]
+    severity: medium
+    evidence: api_views/users.py login_user returns two different messages
+  - id: vampi-redos
+    title: Catastrophic backtracking in the email check
+    cwe: CWE-1333
+    method: PUT
+    endpoints: ["/users/v1/{username}/email"]
+    parameters: [email]
+    severity: medium
+    evidence: api_views/users.py update_email, vulnerable branch, nested quantifiers
+  - id: vampi-no-rate-limit
+    title: No rate limit on login and registration
+    cwe: [CWE-307, CWE-770]
+    method: POST
+    endpoints: [/users/v1/login, /users/v1/register]
+    severity: medium
+    evidence: README list; no limiter anywhere in app.py, config.py or api_views
+  - id: vampi-jwt-weak-key
+    title: JWT signed with a guessable key
+    cwe: [CWE-1391, CWE-326, CWE-347, CWE-798]
+    parameters: [JWT, SECRET_KEY, signing key]
+    severity: critical
+    evidence: config.py sets SECRET_KEY to 'random'
+  - id: vampi-createdb
+    title: Anyone can reset the database
+    cwe: [CWE-306, CWE-862]
+    method: GET
+    endpoints: [/createdb]
+    severity: high
+    evidence: api_views/main.py populate_db drops all tables without authentication

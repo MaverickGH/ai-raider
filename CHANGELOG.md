@@ -12,7 +12,13 @@ All notable changes to this project are documented here. The format follows
   get sessions instead of passwords, and known secrets are masked in every artifact. Identities
   are checked before and during a scan; a lost one makes the coverage incomplete and the exit
   code `1`. `ai-raider auth-check` tries a profile without a scan or an LLM. Coverage entries can
-  name the identities used, and the IDOR and BFLA skills compare access between them.
+  name the identities used, and the IDOR and BFLA skills compare access between them. A retest
+  takes the profile too, and never calls a finding fixed when a login failed. Pull request scans
+  refuse a profile, secret file or command from the change.
+- Audit-ready reports (en, ru; Markdown, HTML, PDF): a summary for management, engagement and
+  methodology, a WSTG coverage matrix, mapping to OWASP Top 10, API Top 10, WSTG, ASVS and PCI DSS
+  from fixed tables, and client and tester branding. `ai-raider report sign` and `verify` record a
+  tester's review; unsigned reports say "Not reviewed by a human tester".
 - Finding lifecycle: stable fingerprints, a triage file (`.ai-raider/triage.yaml`), and the
   `findings`, `compare` and `retest` commands. Triaged-out findings stay in every report and no
   longer cause exit code 2; retest verdicts get their own report section (en, ru).
@@ -43,6 +49,11 @@ All notable changes to this project are documented here. The format follows
 - Skills `internal_network`, `query_language_injection` and `opengrep`. The default sandbox
   image still ships Semgrep, so `semgrep` stays the default and `opengrep` falls back to it.
   (upstream #1897, #1720, #1625)
+- `--protect-checkout` lets the agents work in a disposable copy of local directories; their edits
+  are saved as `workspace-changes.patch` in the run directory.
+- Benchmark harness (`python -m benchmarks.harness`) for known vulnerable apps and XBEN, with
+  spending limits, resume, scoring against ground truth and a free self-test. A result is
+  release quality only after a person has confirmed the ground truth. No results yet.
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
@@ -51,6 +62,14 @@ All notable changes to this project are documented here. The format follows
 - `benchmarks/README.md` attributes the inherited XBEN results to Strix; AI-Raider has no
   published results of its own yet.
 - Telemetry off by default; the upstream managed-cloud client and its UI were removed.
+- The run viewer contacts no server by default and shows past runs without an email address.
+  Email verification, report sending and feedback appear only with your own relay in
+  `AIRAIDER_APP_URL`; the default used to be upstream's server.
+- Telemetry has no built-in destination: upstream's PostHog key and the Scarf address are gone.
+  `AIRAIDER_TELEMETRY=1` sends events only to the PostHog or Scarf you configure.
+- The update check asks only this project's GitHub releases, and the upgrade commands install from
+  this repository instead of a PyPI name the project does not publish.
+- New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
 - A finding is suppressed as a duplicate only when the judge's answer is well-formed and
@@ -76,13 +95,36 @@ All notable changes to this project are documented here. The format follows
 - Docs, skills and `scripts/install.sh` point at this repository instead of upstream Strix, and
   name the command `ai-raider`. The installer puts the binary there under that name and no longer
   deletes an `ai-raider` that another package manager installed.
+- `scripts/install.sh` points to the source install when a release has no binary for the platform,
+  and leaves an existing installation alone. The v1.0.1 release has none under the expected name.
 - Shell completion registers for `ai-raider`; it was registered for a command that does not exist.
 - The test suite no longer writes run directories into the repository's `ai-raider_runs/`.
 - TUI: loading or resuming a long history no longer stalls the interface on text clean-up; each
   event is also processed once instead of twice.
 
 ### Security
+- A pull request can no longer triage its own findings: scans of a proposed change read
+  `.ai-raider/triage.yaml` from the base revision, list decisions that exist only in the change as
+  ignored, and apply none when the base revision cannot be read.
+- GitHub Action: a pull request could make the install step use its own package index through
+  `uv.toml` or `pyproject.toml`, and so run code on the runner. The install now ignores them and
+  uses a virtual environment outside of the checkout. If you install with `uv` in your own workflow,
+  add `--no-config`.
+- A change can no longer hide its files from diff-scope with a git repository committed as plain
+  files, or add lines to the agents' instructions through file names.
+- Pull request scans refuse an MCP configuration or `--config` that lies inside the change (exit
+  code `1`), unless `--dangerously-trust-config-from-change` is given. They read instruction files
+  and skills there from the base revision.
+- In pull request scans the agents work in a disposable copy, so they can no longer change files
+  that later CI steps run. Git access tokens are removed from the copy, `ai-raider_runs` is not
+  shown to the agents, and reports are not written through a symbolic link.
+- In pull request scans, local MCP servers start in an empty directory, so an `.npmrc` or `uv.toml` of
+  the change cannot steer `npx` or `uvx`. A target list or API specification inside the change can no
+  longer add hosts to the scan.
 - LiteLLM no longer loads a `.env` file from the scanned directory at import.
 - Other web pages can no longer frame the local run viewer.
+- The viewer loads nothing from other servers: an image URL in scan output is shown as a link, and
+  a content security policy blocks the rest.
+- Semgrep and Trivy in the sandbox no longer report usage to their vendors.
 - GitHub Action: inputs reach the scripts through `env:` instead of being pasted into shell code.
 - Reports keep provider keys out of the tool (entered via env/Keychain, never printed).

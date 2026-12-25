@@ -1,0 +1,68 @@
+{
+  "id": "owasp_api",
+  "name": "OWASP API Security Top 10",
+  "version": "2023",
+  "id_format": "{id}:2023",
+  "source": "https://owasp.org/API-Security/editions/2023/en/0x11-t10/",
+  "verified_against": "https://github.com/OWASP/API-Security/tree/master/editions/2023/en (CWE references of each risk)",
+  "verified_on": "2026-12-25",
+  "license": "CC BY-SA 4.0, OWASP Foundation",
+  "basis": "CWEs referenced by the risk pages. Left out because they are too broad to point at one risk: CWE-2, CWE-16, CWE-20, CWE-200, CWE-388, CWE-1059, and CWE-319 under API10. Applied only to findings on an API endpoint.",
+  "items": {
+    "API1": "Broken Object Level Authorization",
+    "API2": "Broken Authentication",
+    "API3": "Broken Object Property Level Authorization",
+    "API4": "Unrestricted Resource Consumption",
+    "API5": "Broken Function Level Authorization",
+    "API6": "Unrestricted Access to Sensitive Business Flows",
+    "API7": "Server Side Request Forgery",
+    "API8": "Security Misconfiguration",
+    "API9": "Improper Inventory Management",
+    "API10": "Unsafe Consumption of APIs"
+  },
+  "cwe": {
+    "CWE-204": [
+      "API2"
+    ],
+    "CWE-209": [
+      "API8"
+    ],
+    "CWE-213": [
+      "API3"
+    ],
+    "CWE-285": [
+      "API1",
+      "API5"
+    ],
+    "CWE-307": [
+      "API2"
+    ],
+    "CWE-319": [
+      "API8"
+    ],
+    "CWE-400": [
+      "API4"
+    ],
+    "CWE-444": [
+      "API8"
+    ],
+    "CWE-639": [
+      "API1"
+    ],
+    "CWE-770": [
+      "API4"
+    ],
+    "CWE-799": [
+      "API4"
+    ],
+    "CWE-915": [
+      "API3"
+    ],
+    "CWE-918": [
+      "API7"
+    ],
+    "CWE-942": [
+      "API8"
+    ]
+  }
+}

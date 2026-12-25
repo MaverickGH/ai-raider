@@ -37,14 +37,82 @@ Decisions are saved in `.ai-raider/triage.yaml`. Commit it. To use another path,
   reason, and SARIF uses the standard `suppressions` property.
 - Without a triage file, reports and exit codes work as before.
 - The file is read once, before the scan starts. A malformed file stops the scan with exit code `1`.
+- `run.json` records which copy was used in `triage_source`.
 - `findings triage` also updates the reports of the run you name. It rewrites the triage file, so
   comments in it are lost; put explanations in `reason`.
 
+### Triage in pull requests
+
+The author of a pull request can edit `.ai-raider/triage.yaml` in it. To keep them from suppressing
+their own new vulnerability, a scan of a proposed change reads the decisions from the **base
+revision**, not from the working tree.
+
+This applies when CI reports a pull request, when diff-scope is active or was tried and skipped, or
+when you pass `--diff-base`. The scan prints the source, and lists the decisions that exist only in
+the change:
+
+```text
+Triage decisions: 4, read from the base revision refs/remotes/origin/main (1f0c2d9a7b3e), not from the working tree
+Ignored 1 triage decision(s) that exist only in the change under test. They count once they are merged into the base branch:
+  air1-0f3c... false_positive by dev: SQL injection in /search
+```
+
+- The tip of the base branch is used, so a decision that was withdrawn there no longer counts.
+- If the base revision cannot be read (shallow clone, no git metadata, malformed file), **no** decision
+  is applied and the scan says why. Fetch the full history (`fetch-depth: 0` in GitHub Actions).
+- A file named with `--triage-file` or `AIRAIDER_TRIAGE_FILE` is used as it is. You get a warning if
+  it lies inside the change under test.
+
+For a gate you can rely on:
+
+1. Run the check on pull requests and make it required for merging. A push build of a branch has no
+   base revision to compare with when `--scope-mode full` is set, so it reads the working tree.
+2. Require review for `.ai-raider/` and for the workflow file itself, for example with `CODEOWNERS`.
+   On GitHub a `pull_request` job runs the workflow from the pull request, so its author can also
+   change the command line. A required workflow set by the organization avoids this.
+3. Point `--diff-base` at a protected branch, never at a ref the author can push.
+
 <Warning>
-  Anyone who can change the triage file can stop findings from failing a pipeline. Protect it with
-  code review. When you scan a repository you do not trust, run AI-Raider from another directory or
-  name your own file, because the default path is relative to the current directory.
+  Anyone who can change the triage file on the base branch can stop findings from failing a pipeline.
+  When you scan a repository you do not trust outside of a pull request, run AI-Raider from another
+  directory or name your own file, because the default path is relative to the current directory.
 </Warning>
+
+### What else a pull request can influence
+
+A scan reads no project configuration from the checkout by itself. MCP servers, skills and settings
+come from your home directory, from environment variables or from options. When a headless scan tests
+a proposed change (CI reports a pull request, diff-scope applies, or you pass `--diff-base`),
+AI-Raider also does the following:
+
+- **Configuration.** An MCP configuration can start programs on the machine, and `--config` chooses
+  the sandbox image and where the model key is sent. If one lies inside the change, also through a
+  symbolic link, the scan stops with exit code `1`. Keep it outside the checkout.
+  `--dangerously-trust-config-from-change` uses it anyway.
+- **Instructions and skills.** `--instruction-file` and `--skills-dir` inside the change are read
+  from the base revision, like triage decisions. If they do not exist there, the scan stops.
+- **Hosts to test.** A `--target-list` inside the change is read from the base revision. An API
+  specification inside the change still describes the operations, but it only counts for hosts you
+  name with `--target` and hosts it already named in the base revision. The scan lists the others.
+- **MCP servers.** Local servers start in an empty private directory, so that `npx` and `uvx` do not
+  follow an `.npmrc` or `uv.toml` of the change. Paths that start with `./` or `../` are resolved
+  from the directory you started in. A program or relative path inside the change stops the scan.
+- **Your files.** The agents work in a disposable copy, so nothing they do reaches later steps of the
+  job. Access tokens in the copy's git configuration are removed. Fixes are part of each finding, and
+  edits the agents made are saved as `workspace-changes.patch`. Read it before you apply it. A
+  resumed scan starts from a fresh copy. Use `--protect-checkout` for the same copy in a local scan.
+- **Reports.** `ai-raider_runs` must not be a symbolic link. The agents do not see that directory, so
+  a change that adds files to it is refused.
+
+These cases still need care:
+
+- `uv` follows a `uv.toml` or `pyproject.toml` in the current or a parent directory. Install
+  AI-Raider with `uv pip install --no-config`, or the pull request can choose the package index. Do
+  not run `uv run ai-raider` inside the checkout.
+- The host limits above are instructions to the agents, like the scope of every scan. Limit the network
+  of the job if you need them enforced.
+- Text and code in the change reach the AI agents, and scanners in the sandbox follow files such as
+  `.semgrepignore` or `nosemgrep` comments. A clean result is evidence, not proof.
 
 ## Fingerprints
 

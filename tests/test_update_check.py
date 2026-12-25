@@ -134,16 +134,33 @@ def test_write_cache_preserves_existing_fields() -> None:
 
 def test_get_upgrade_command_all_methods() -> None:
     assert update_check.get_upgrade_command("binary") == "ai-raider --update"
-    assert update_check.get_upgrade_command("pipx") == "pipx upgrade ai-raider-agent"
-    assert update_check.get_upgrade_command("uv") == "uv tool upgrade ai-raider-agent"
-    assert update_check.get_upgrade_command("pip") == "pip install --upgrade ai-raider-agent"
+    assert update_check.get_upgrade_command("source") == "git pull && uv pip install -e ."
+    # Never a bare package name: this project does not own one on PyPI.
+    source = "git+https://github.com/MaverickGH/ai-raider"
+    assert update_check.get_upgrade_command("pipx") == f"pipx install --force {source}"
+    assert update_check.get_upgrade_command("uv") == f"uv tool install --force {source}"
+    assert update_check.get_upgrade_command("pip") == f"pip install --upgrade {source}"
+
+
+def test_source_checkout_is_detected(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw: dict[str, str | None] = {"value": None}
+
+    class _Distribution:
+        def read_text(self, _name: str) -> str | None:
+            return raw["value"]
+
+    monkeypatch.setattr(update_check, "distribution", lambda _name: _Distribution())
+    monkeypatch.setattr(update_check, "is_binary_install", lambda: False)
+    assert update_check.get_install_method() != "source"
+    raw["value"] = json.dumps({"url": "file:///src", "dir_info": {"editable": True}})
+    assert update_check.get_install_method() == "source"
 
 
 def test_self_update_non_binary_prints_command(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_check, "is_binary_install", lambda: False)
     buffer = io.StringIO()
     assert update_check.self_update(Console(file=buffer)) is False
-    assert "upgrade" in buffer.getvalue()
+    assert "upgrade it with" in buffer.getvalue()
 
 
 def test_self_update_already_latest(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import cast
 
@@ -36,7 +37,8 @@ from airaider.telemetry._common import get_version
 logger = logging.getLogger(__name__)
 
 GITHUB_REPO = "MaverickGH/ai-raider"
-PYPI_PACKAGE = "ai-raider-agent"
+PACKAGE = "ai-raider-agent"
+_SOURCE_URL = f"git+https://github.com/{GITHUB_REPO}"
 CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 REQUEST_TIMEOUT_SECONDS = 5
 
@@ -56,9 +58,20 @@ def is_binary_install() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _is_source_checkout() -> bool:
+    """True for an editable install, which is updated in its own checkout."""
+    try:
+        raw = distribution(PACKAGE).read_text("direct_url.json")
+        return bool(json.loads(raw or "{}").get("dir_info", {}).get("editable"))
+    except (PackageNotFoundError, json.JSONDecodeError, AttributeError):
+        return False
+
+
 def get_install_method() -> str:
     if is_binary_install():
         return "binary"
+    if _is_source_checkout():
+        return "source"
     prefix = str(Path(sys.prefix)).replace("\\", "/")
     if "/pipx/" in prefix or prefix.endswith("/pipx"):
         return "pipx"
@@ -69,11 +82,14 @@ def get_install_method() -> str:
 
 def get_upgrade_command(method: str | None = None) -> str:
     method = method or get_install_method()
+    # The project publishes to GitHub only. Naming the package here would install
+    # whatever someone else registers under that name on PyPI.
     commands = {
         "binary": "ai-raider --update",
-        "pipx": "pipx upgrade ai-raider-agent",
-        "uv": "uv tool upgrade ai-raider-agent",
-        "pip": "pip install --upgrade ai-raider-agent",
+        "source": "git pull && uv pip install -e .",
+        "pipx": f"pipx install --force {_SOURCE_URL}",
+        "uv": f"uv tool install --force {_SOURCE_URL}",
+        "pip": f"pip install --upgrade {_SOURCE_URL}",
     }
     return commands[method]
 
@@ -96,21 +112,13 @@ def _is_newer(latest: str, current: str) -> bool:
 
 def _fetch_latest_version() -> str | None:
     try:
-        if is_binary_install():
-            with requests.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            ) as response:
-                response.raise_for_status()
-                tag = response.json().get("tag_name", "")
-            return tag.lstrip("v") or None
         with requests.get(
-            f"https://pypi.org/pypi/{PYPI_PACKAGE}/json",
+            f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
             timeout=REQUEST_TIMEOUT_SECONDS,
         ) as response:
             response.raise_for_status()
-            version = response.json().get("info", {}).get("version")
-        return str(version) if version else None
+            tag = str(response.json().get("tag_name") or "")
+        return tag.lstrip("v") or None
     except Exception:  # noqa: BLE001
         logger.debug("update check failed", exc_info=True)
         return None
@@ -261,6 +269,9 @@ def prompt_update_if_available(console: Console) -> bool:
     method = get_install_method()
     if method == "binary":
         return self_update(console, version=latest)
+    if method == "source":
+        console.print(f"Update your checkout: [#60a5fa]{get_upgrade_command(method)}[/]\n")
+        return False
     return run_package_upgrade(console, method)
 
 

@@ -51,20 +51,25 @@ class RunFilesError(ValueError):
 # --- triage state of findings -------------------------------------------------------
 
 _active: TriageStore | None = None
+_active_source: dict[str, Any] | None = None
 
 
-def set_active_triage(store: TriageStore | None) -> None:
-    """Set the decisions this process applies.
+def set_active_triage(store: TriageStore | None, source: dict[str, Any] | None = None) -> None:
+    """Set the decisions this process applies, and where they came from (for run.json).
 
     Loaded once, before the scan starts: the agent may be able to write to the project
     directory, and must not be able to triage its own findings mid-run.
     """
-    global _active  # noqa: PLW0603
-    _active = store
+    global _active, _active_source
+    _active, _active_source = store, source
 
 
 def active_triage() -> TriageStore | None:
     return _active
+
+
+def active_triage_source() -> dict[str, Any] | None:
+    return _active_source
 
 
 def _triage_view(entry: TriageEntry, today: date) -> dict[str, Any]:
@@ -196,6 +201,14 @@ def _withdrawn(record: dict[str, Any]) -> dict[str, str]:
     return withdrawn
 
 
+def without_withdrawn(
+    record: dict[str, Any], findings: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Drop reports an agent withdrew. Ids are never reissued, so a listed one is stale."""
+    withdrawn = _withdrawn(record)
+    return [finding for finding in findings if str(finding.get("id")) not in withdrawn]
+
+
 def load_run(run_dir: Path) -> RunFiles:
     """Read a finished run's record, findings and coverage."""
     record_path = run_record_path(run_dir)
@@ -230,17 +243,14 @@ def load_run(run_dir: Path) -> RunFiles:
         filed = summary.get("findings_filed") if isinstance(summary, dict) else 0
         if filed:
             raise RunFilesError(f"{findings_path} is missing, but the run filed {filed} finding(s)")
-    # Ids are never reissued, so an index that still lists a withdrawn id is a stale one.
-    withdrawn = _withdrawn(record)
-    findings = [finding for finding in findings if finding["id"] not in withdrawn]
     return RunFiles(
         path=run_dir,
         name=str(record.get("run_name") or run_dir.name),
         record=record,
-        findings=findings,
+        findings=without_withdrawn(record, findings),
         coverage=coverage,
         warnings=warnings,
-        withdrawn=withdrawn,
+        withdrawn=_withdrawn(record),
     )
 
 

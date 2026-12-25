@@ -1,0 +1,25 @@
+{
+  "id": "cwe_parents",
+  "name": "CWE primary parents",
+  "version": "Research Concepts view (CWE-1000)",
+  "source": "https://cwe-api.mitre.org/api/v1/",
+  "verified_on": "2026-12-25",
+  "basis": "Primary parents, used only when a standard has no entry for the CWE itself.",
+  "parents": {
+    "CWE-24": "CWE-23",
+    "CWE-35": "CWE-23",
+    "CWE-87": "CWE-79",
+    "CWE-203": "CWE-200",
+    "CWE-204": "CWE-203",
+    "CWE-208": "CWE-203",
+    "CWE-257": "CWE-522",
+    "CWE-367": "CWE-362",
+    "CWE-530": "CWE-552",
+    "CWE-650": "CWE-436",
+    "CWE-943": "CWE-74",
+    "CWE-1321": "CWE-915",
+    "CWE-1336": "CWE-94",
+    "CWE-1385": "CWE-346",
+    "CWE-1427": "CWE-77"
+  }
+}

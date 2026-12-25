@@ -71,12 +71,19 @@ if [ "$os" = "windows" ]; then
 fi
 
 INSTALL_DIR=$HOME/.airaider/bin
-mkdir -p "$INSTALL_DIR"
+
+suggest_source_install() {
+    echo -e "${MUTED}Install from source instead:${NC}"
+    echo ""
+    echo "  git clone https://github.com/$REPO && cd ai-raider && uv pip install -e ."
+    echo ""
+}
 
 if [ -z "$requested_version" ]; then
-    specific_version=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
-    if [[ $? -ne 0 || -z "$specific_version" ]]; then
+    specific_version=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' || true)
+    if [[ -z "$specific_version" ]]; then
         echo -e "${RED}Failed to fetch version information${NC}"
+        suggest_source_install
         exit 1
     fi
 else
@@ -130,8 +137,6 @@ check_existing_installation() {
 }
 
 check_version() {
-    check_existing_installation
-
     if [[ -x "$INSTALL_DIR/ai-raider" ]]; then
         installed_version=$("$INSTALL_DIR/ai-raider" --version 2>/dev/null | awk '{print $2}' || echo "")
         if [[ "$installed_version" == "$specific_version" ]]; then
@@ -151,12 +156,17 @@ download_and_install() {
     cd "$tmp_dir"
 
     echo -e "${MUTED}Downloading...${NC}"
-    curl -# -L -o "$filename" "$url"
-
-    if [ ! -f "$filename" ]; then
-        echo -e "${RED}Download failed${NC}"
+    if ! curl -# -f -L -o "$filename" "$url" || [ ! -s "$filename" ]; then
+        cd - > /dev/null
+        rm -rf "$tmp_dir"
+        echo -e "${RED}Release v$specific_version has no prebuilt binary for $target:${NC} $filename"
+        suggest_source_install
         exit 1
     fi
+
+    # Nothing on this machine is touched before the download succeeded.
+    check_existing_installation
+    mkdir -p "$INSTALL_DIR"
 
     echo -e "${MUTED}Extracting...${NC}"
     if [ "$os" = "windows" ]; then

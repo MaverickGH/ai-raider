@@ -15,8 +15,11 @@ import unicodedata
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from rich.console import Console
+
 from airaider.config import Settings, codex, load_settings
 from airaider.core.paths import run_dir_for
+from airaider.interface.change_trust import pin_target_lists, restrict_api_specs
 from airaider.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -174,6 +177,8 @@ def build_targets_info(args: argparse.Namespace) -> None:
     page).
     """
     args.targets_info = []
+    # First, because recognizing a target can already contact its host.
+    pin_target_lists(args)
     targets = list(args.target or [])
     for target_list_path in args.target_list or []:
         targets.extend(read_target_list_file(target_list_path))
@@ -197,6 +202,7 @@ def build_targets_info(args: argparse.Namespace) -> None:
         )
 
     args.targets_info = dedupe_local_targets(args.targets_info)
+    restrict_api_specs(args)
 
     assign_workspace_subdirs(args.targets_info)
     rewrite_localhost_targets(args.targets_info, HOST_GATEWAY_HOSTNAME)
@@ -240,6 +246,8 @@ def prepare_run(args: argparse.Namespace) -> None:
     args.run_name = args.resume or generate_run_name(args.targets_info)
 
     if args.resume:
+        _pin_triage(args)
+        _protect_checkout(args)
         return
 
     for target_info in args.targets_info:
@@ -263,9 +271,34 @@ def prepare_run(args: argparse.Namespace) -> None:
             args.instruction = f"{diff_scope.instruction_block}\n\n{args.instruction}"
         else:
             args.instruction = diff_scope.instruction_block
+    _pin_triage(args)
 
     attach_workspace_mount(args)
+    _protect_checkout(args)
     _persist_run_record(args)
+
+
+def _pin_triage(args: argparse.Namespace) -> None:
+    """Drop triage decisions the change under test could have written itself."""
+    from airaider.interface.triage_guard import pin_triage
+
+    _tell(args, pin_triage(args))
+
+
+def _protect_checkout(args: argparse.Namespace) -> None:
+    """Keep the agents away from the checkout when they test a proposed change."""
+    from airaider.interface.change_trust import is_change_scan
+    from airaider.interface.checkout_copy import protect_checkout
+
+    if getattr(args, "protect_checkout", False) or is_change_scan(args):
+        _tell(args, protect_checkout(args))
+
+
+def _tell(args: argparse.Namespace, messages: list[str]) -> None:
+    for message in messages:
+        logger.info("%s", message)
+        if args.non_interactive:
+            Console().print(message, markup=False, highlight=False, soft_wrap=True)
 
 
 def attach_workspace_mount(args: argparse.Namespace) -> None:
@@ -330,6 +363,8 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         # Persisted so --resume can remount the workspace: it is not a target,
         # so it cannot be rebuilt from targets_info.
         "workspace_mount": getattr(args, "workspace_mount", None),
+        # Persisted so --resume keeps the agents in a copy as well.
+        "protect_checkout": bool(getattr(args, "protect_checkout", False)),
         "diff_scope": getattr(args, "diff_scope", {"active": False}),
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,

@@ -32,6 +32,7 @@ from agents import RunContextWrapper, function_tool
 
 from airaider.authn.redaction import redact_file_text
 from airaider.core.agents import AgentCoordinator
+from airaider.utils.git_command import GIT
 
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ _REQUIRED_SECTIONS = (
 def _git(repo: Path, args: list[str]) -> str | None:
     try:
         result = subprocess.run(  # noqa: S603
-            ["git", "-C", str(repo), *args],  # noqa: S607
+            [*GIT, "-C", str(repo), *args],
             capture_output=True,
             text=True,
             check=False,

@@ -61,7 +61,8 @@ AiRaider reads this file at the start of each run. There is no default file, so 
 </ParamField>
 
 <ParamField path="args" type="array">
-  For `stdio` servers: the arguments passed to `command`.
+  For `stdio` servers: the arguments passed to `command`. Prefer absolute paths: in a scan of a pull
+  request the server [starts in an empty directory](/usage/findings-lifecycle#what-else-a-pull-request-can-influence).
 </ParamField>
 
 <ParamField path="url" type="string">

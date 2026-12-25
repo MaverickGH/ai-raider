@@ -43,7 +43,7 @@ ACCEPTED_RISK = "accepted_risk"
 FIXED = "fixed"
 STATES = (OPEN, FALSE_POSITIVE, ACCEPTED_RISK, FIXED)
 
-_MAX_FILE_BYTES = 5_000_000
+MAX_FILE_BYTES = 5_000_000
 _REQUIRED = ("fingerprint", "state", "reason", "author", "date", "match")
 _OPTIONAL = ("expires", "title", "severity", "run")
 
@@ -201,12 +201,19 @@ def _parse_entry(raw: Any) -> TriageEntry:
 def load_triage(path: Path) -> TriageStore:
     """Read and fully validate a triage file."""
     try:
-        if path.stat().st_size > _MAX_FILE_BYTES:
+        if path.stat().st_size > MAX_FILE_BYTES:
             raise TriageError(f"Triage file {path} is too large")
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError, ValueError) as exc:
-        if isinstance(exc, TriageError):
-            raise
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TriageError(f"Cannot read triage file {path}: {exc}") from exc
+    return parse_triage(text, path)
+
+
+def parse_triage(text: str, path: Path) -> TriageStore:
+    """Fully validate the text of a triage file; *path* names it in messages."""
+    try:
+        document = yaml.safe_load(text)
+    except (yaml.YAMLError, RecursionError, ValueError) as exc:
         raise TriageError(f"Cannot read triage file {path}: {exc}") from exc
     if not isinstance(document, dict) or set(document) - {"version", "findings"}:
         raise TriageError(f"Triage file {path} must contain only 'version' and 'findings'")
@@ -248,6 +255,7 @@ __all__ = [
     "ACCEPTED_RISK",
     "FALSE_POSITIVE",
     "FIXED",
+    "MAX_FILE_BYTES",
     "OPEN",
     "STATES",
     "TriageEntry",
@@ -256,6 +264,7 @@ __all__ = [
     "find_triage",
     "load_triage",
     "parse_date",
+    "parse_triage",
     "resolve_triage_path",
     "utc_today",
 ]

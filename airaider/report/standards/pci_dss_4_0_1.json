@@ -1,0 +1,225 @@
+{
+  "id": "pci_dss",
+  "name": "PCI DSS",
+  "version": "4.0.1",
+  "id_format": "Req. {id}",
+  "source": "https://www.pcisecuritystandards.org/document_library/",
+  "verified_against": "PCI DSS v4.0.1 Requirements and Testing Procedures, June 2024 (requirement numbers and content; titles are short paraphrases)",
+  "verified_on": "2026-12-25",
+  "license": "Copyright PCI Security Standards Council; only requirement numbers are used",
+  "basis": "PCI DSS publishes no CWE list. The table is maintained by this project. A reference means the finding is relevant to the requirement if the system is in PCI DSS scope; it is not an assessment of the requirement.",
+  "items": {
+    "2.2.2": "Vendor default accounts are managed",
+    "2.2.6": "System security parameters prevent misuse",
+    "4.2.1": "Strong cryptography protects PAN sent over open, public networks",
+    "6.2.4": "Software engineering techniques prevent common attacks (injection, data, cryptography, business logic, access control)",
+    "6.3.3": "Known vulnerabilities are patched in all system components",
+    "8.3.2": "Authentication factors are unreadable in storage and transmission",
+    "8.3.4": "Invalid authentication attempts are limited",
+    "8.3.6": "Minimum password complexity",
+    "8.6.2": "No hard-coded passwords for accounts that allow interactive login"
+  },
+  "cwe": {
+    "CWE-16": [
+      "2.2.6"
+    ],
+    "CWE-20": [
+      "6.2.4"
+    ],
+    "CWE-22": [
+      "6.2.4"
+    ],
+    "CWE-23": [
+      "6.2.4"
+    ],
+    "CWE-24": [
+      "6.2.4"
+    ],
+    "CWE-35": [
+      "6.2.4"
+    ],
+    "CWE-36": [
+      "6.2.4"
+    ],
+    "CWE-73": [
+      "6.2.4"
+    ],
+    "CWE-74": [
+      "6.2.4"
+    ],
+    "CWE-77": [
+      "6.2.4"
+    ],
+    "CWE-78": [
+      "6.2.4"
+    ],
+    "CWE-79": [
+      "6.2.4"
+    ],
+    "CWE-80": [
+      "6.2.4"
+    ],
+    "CWE-87": [
+      "6.2.4"
+    ],
+    "CWE-88": [
+      "6.2.4"
+    ],
+    "CWE-89": [
+      "6.2.4"
+    ],
+    "CWE-90": [
+      "6.2.4"
+    ],
+    "CWE-91": [
+      "6.2.4"
+    ],
+    "CWE-94": [
+      "6.2.4"
+    ],
+    "CWE-95": [
+      "6.2.4"
+    ],
+    "CWE-98": [
+      "6.2.4"
+    ],
+    "CWE-113": [
+      "6.2.4"
+    ],
+    "CWE-256": [
+      "8.3.2"
+    ],
+    "CWE-257": [
+      "8.3.2"
+    ],
+    "CWE-259": [
+      "8.6.2"
+    ],
+    "CWE-269": [
+      "6.2.4"
+    ],
+    "CWE-284": [
+      "6.2.4"
+    ],
+    "CWE-285": [
+      "6.2.4"
+    ],
+    "CWE-287": [
+      "6.2.4"
+    ],
+    "CWE-288": [
+      "6.2.4"
+    ],
+    "CWE-290": [
+      "6.2.4"
+    ],
+    "CWE-306": [
+      "6.2.4"
+    ],
+    "CWE-307": [
+      "8.3.4"
+    ],
+    "CWE-319": [
+      "4.2.1"
+    ],
+    "CWE-326": [
+      "6.2.4"
+    ],
+    "CWE-327": [
+      "6.2.4"
+    ],
+    "CWE-328": [
+      "6.2.4"
+    ],
+    "CWE-352": [
+      "6.2.4"
+    ],
+    "CWE-384": [
+      "6.2.4"
+    ],
+    "CWE-425": [
+      "6.2.4"
+    ],
+    "CWE-434": [
+      "6.2.4"
+    ],
+    "CWE-502": [
+      "6.2.4"
+    ],
+    "CWE-521": [
+      "8.3.6"
+    ],
+    "CWE-564": [
+      "6.2.4"
+    ],
+    "CWE-566": [
+      "6.2.4"
+    ],
+    "CWE-611": [
+      "6.2.4"
+    ],
+    "CWE-639": [
+      "6.2.4"
+    ],
+    "CWE-640": [
+      "6.2.4"
+    ],
+    "CWE-643": [
+      "6.2.4"
+    ],
+    "CWE-759": [
+      "8.3.2"
+    ],
+    "CWE-760": [
+      "8.3.2"
+    ],
+    "CWE-798": [
+      "8.6.2"
+    ],
+    "CWE-841": [
+      "6.2.4"
+    ],
+    "CWE-862": [
+      "6.2.4"
+    ],
+    "CWE-863": [
+      "6.2.4"
+    ],
+    "CWE-915": [
+      "6.2.4"
+    ],
+    "CWE-916": [
+      "8.3.2"
+    ],
+    "CWE-917": [
+      "6.2.4"
+    ],
+    "CWE-918": [
+      "6.2.4"
+    ],
+    "CWE-943": [
+      "6.2.4"
+    ],
+    "CWE-1035": [
+      "6.3.3"
+    ],
+    "CWE-1104": [
+      "6.3.3"
+    ],
+    "CWE-1321": [
+      "6.2.4"
+    ],
+    "CWE-1336": [
+      "6.2.4"
+    ],
+    "CWE-1392": [
+      "2.2.2"
+    ],
+    "CWE-1393": [
+      "2.2.2"
+    ],
+    "CWE-1395": [
+      "6.3.3"
+    ]
+  }
+}

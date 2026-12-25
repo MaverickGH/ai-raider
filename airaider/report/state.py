@@ -17,14 +17,22 @@ from airaider.authn.redaction import redact_data
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
-from airaider.report.authentication import authentication_notice
+from airaider.report.audit import AuditContext, load_context
+from airaider.report.authentication import authentication_notice, is_incomplete
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
 from airaider.report.i18n import get_report_lang
-from airaider.report.lifecycle import DERIVED_KEYS, active_triage, annotate
+from airaider.report.lifecycle import (
+    DERIVED_KEYS,
+    active_triage,
+    active_triage_source,
+    annotate,
+)
+from airaider.report.markdown import write_markdown_report
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
+from airaider.report.signoff import CHANGED, SIGNED
 from airaider.report.writer import (
     is_safe_id,
     read_run_record,
@@ -33,6 +41,7 @@ from airaider.report.writer import (
     write_vulnerabilities,
 )
 from airaider.telemetry import posthog, scarf
+from airaider.utils.git_command import GIT
 
 
 if TYPE_CHECKING:
@@ -178,7 +187,7 @@ def _git_head(repo_path: str) -> tuple[str | None, str | None]:
     def _run(args: list[str]) -> str | None:
         try:
             result = subprocess.run(  # noqa: S603
-                ["git", "-C", str(path), *args],  # noqa: S607
+                [*GIT, "-C", str(path), *args],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -826,6 +835,8 @@ class ReportState:
                 "diff_base": config.get("diff_base"),
                 # Persist the report language so the viewer PDF matches this run.
                 "report_lang": get_report_lang(),
+                # Which decisions applied, and which were ignored as untrusted.
+                "triage_source": active_triage_source(),
                 "skills": list(config.get("skills") or []),
             }
         )
@@ -845,6 +856,7 @@ class ReportState:
             self.run_record["status"] = status
 
         self._sync_llm_usage_record()
+        self._record_tool_version()
         self._save_artifacts()
 
     def mark_paused(self, reason: str, detail: str) -> None:
@@ -914,9 +926,35 @@ class ReportState:
         session = active_retest(self.run_name)
         if session is None:
             return None
+        session.login_incomplete = is_incomplete(self.run_record)
         document = session.document(completed=self.run_record.get("status") == "completed")
         write_retest(run_dir, document)
         return document
+
+    def _record_tool_version(self) -> None:
+        """Note every version that worked on the run; a resume may use a newer one."""
+        recorded = self.run_record.get("tool_versions")
+        versions = list(recorded) if isinstance(recorded, list) else []
+        current = _airaider_version()
+        if current and current not in versions:
+            self.run_record["tool_versions"] = [*versions, current]
+
+    def _audit_context(
+        self,
+        run_dir: Path,
+        run_record: dict[str, Any],
+        reports: list[dict[str, Any]],
+        coverage: dict[str, Any] | None,
+    ) -> AuditContext:
+        try:
+            context = load_context(run_dir, run_record, reports, coverage)
+        except Exception:
+            logger.exception("audit context failed; the report counts as not reviewed")
+            return AuditContext(run_record, reports, coverage)
+        if context.signoff_state == SIGNED:
+            # The run is being written again, so what the tester reviewed is not final.
+            context.signoff_state = CHANGED
+        return context
 
     def _save_artifacts(self) -> None:
         """Write scan artifacts under ``run_dir``; a write failure is logged."""
@@ -947,10 +985,7 @@ class ReportState:
         run_record = redact_data(self.run_record)
         reports = redact_data(self._annotated_reports())
         retest = redact_data(self._retest_document(run_dir))
-        notice = authentication_notice(run_record)
         final_text = redact_data(self.final_scan_result)
-        if notice:
-            final_text = f"{notice}\n\n{final_text or ''}"
 
         coverage = redact_data(self._coverage_document())
         if coverage is not None:
@@ -959,8 +994,15 @@ class ReportState:
             except OSError:
                 logger.exception("coverage.json write failed (non-fatal)")
 
+        audit = self._audit_context(run_dir, run_record, reports, coverage)
         if self.final_scan_result or retest is not None:
-            write_executive_report(run_dir, final_text or "", retest)
+            try:
+                write_markdown_report(run_dir, audit, final_text or "", retest)
+            except Exception:
+                logger.exception("audit sections failed; writing the plain report")
+                notice = authentication_notice(run_record)
+                plain = "\n\n".join(part for part in (notice, final_text) if part)
+                write_executive_report(run_dir, plain, retest)
 
         # An index is written for an empty list too once a report was
         # deleted, or the CSV/JSON on disk would still list it.
@@ -978,7 +1020,7 @@ class ReportState:
                 run_dir,
                 reports,
                 tool_version=_airaider_version(),
-                repository_context=self._sarif_repository_context(),
+                repository_context=redact_data(self._sarif_repository_context()),
                 coverage=coverage,
             )
         except Exception:
@@ -996,6 +1038,7 @@ class ReportState:
                 reports,
                 final_text,
                 retest,
+                audit,
             )
         except Exception:
             logger.exception("HTML report write failed (non-fatal)")

@@ -73,6 +73,7 @@ Additional commands:
   ai-raider findings ...       List findings and record triage decisions
   ai-raider compare OLD NEW    Compare the findings of two runs
   ai-raider retest RUN         Verify the findings of a run again
+  ai-raider report ...         Sign, verify or render the report of a run
   ai-raider completions SHELL  Generate zsh, bash, or fish tab completion
 """
 
@@ -449,19 +450,14 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
 
 def _load_triage(args: argparse.Namespace) -> None:
     """Load triage decisions before anything runs; a bad file stops the scan."""
-    from airaider.report.lifecycle import set_active_triage
-    from airaider.report.triage import TriageError, find_triage
+    from airaider.interface.triage_guard import load_configured_triage
+    from airaider.report.triage import TriageError
 
     try:
-        store = find_triage(getattr(args, "triage_file", None))
+        load_configured_triage(args)
     except TriageError as exc:
         _print_error_panel("TRIAGE FILE NOT USABLE", str(exc))
         sys.exit(1)
-    set_active_triage(store)
-    if store is not None and args.non_interactive:
-        Console().print(
-            f"Using triage file {store.path} ({len(store.entries)} decision(s))", markup=False
-        )
 
 
 def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
@@ -538,6 +534,11 @@ def main() -> None:
         command = run_findings if sys.argv[1] == "findings" else run_compare
         sys.exit(command(sys.argv[2:]))
 
+    if len(sys.argv) > 1 and sys.argv[1] == "report":
+        from airaider.interface.report_cli import run_report
+
+        sys.exit(run_report(sys.argv[2:]))
+
     # Generate native shell completion scripts before scan argument parsing.
     if len(sys.argv) > 1 and sys.argv[1] in ("completion", "completions"):
         from airaider.interface.completions import run_completions
@@ -584,6 +585,7 @@ def main() -> None:
     if args.non_interactive:
         _bootstrap_scan(args)
 
+    from airaider.interface.checkout_copy import finish_checkout_copies
     from airaider.report.state import get_global_report_state
 
     exit_reason = "user_exit"
@@ -609,6 +611,10 @@ def main() -> None:
         report_error("unhandled_exception", exc)
         raise
     finally:
+        # The sandbox is gone by now, so its copy of the checkout can be read and removed.
+        with contextlib.suppress(KeyboardInterrupt):
+            for message in finish_checkout_copies():
+                Console().print(message, markup=False, highlight=False, soft_wrap=True)
         report_state = get_global_report_state()
         if report_state:
             status = {"interrupted": "interrupted", "error": "failed"}.get(
