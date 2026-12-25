@@ -7,6 +7,8 @@ configuration files. Change scans are stricter, see :mod:`airaider.interface.cha
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import os
 import re
 import shutil
@@ -40,6 +42,21 @@ class _Watched(NamedTuple):
 
 _watched: list[_Watched] = []
 
+#: Programs that take what to run from a file in the current directory.
+_RECIPE_RUNNERS = frozenset({"make", "gmake", "just", "rake"})
+#: Their arguments name entries, not files, even if a directory has the same name.
+_SECRET_MANAGERS = frozenset(
+    {
+        "op", "pass", "gopass", "bw", "bws", "rbw", "lpass", "dcli", "keepassxc-cli",
+        "secret-tool", "security", "aws", "gcloud", "az", "vault", "doppler", "infisical",
+        "chamber",
+    }
+)  # fmt: skip
+#: With one of these words they start another program: ``op run -- ./otp.sh``.
+_STARTS_ANOTHER = frozenset({"run", "exec", "--"})
+_VARIABLE = re.compile(r"\$(?:\{(\w+)([^}]*)\}|([A-Za-z_]\w*))")
+_BETWEEN_WORDS = re.compile(r"[\s=:,;|&<>()'\"`$]+")
+
 
 def guard_live_checkout(args: argparse.Namespace) -> list[str]:
     """Prepare for agents that write to the user's files; returns what to tell the user."""
@@ -56,7 +73,8 @@ def guard_live_checkout(args: argparse.Namespace) -> list[str]:
     _refuse_commands(args, roots)
     for root in roots:
         _watch_metadata(root)
-    messages = _warn_named_files(args, roots)
+    messages = _warn_unknown_variables(_auth_profile_uses(getattr(args, "auth_profile", None)))
+    messages += _warn_named_files(args, roots)
     try:
         messages += [*_copy_skills(roots), *_isolate_launchers(roots)]
     except ChangeTrustError as exc:
@@ -82,17 +100,96 @@ def _refuse_commands(args: argparse.Namespace, roots: list[Path]) -> None:
     found = [
         f"the command of identity {name} uses {path}"
         for name, command in uses.commands
-        for path in _files_of_command(command, uses.directory, roots)
+        for path in _files_of_command(command, uses.directory, roots, _variables(name, uses))
     ]
     if found:
         raise ChangeTrustError(
             f"{'; '.join(dict.fromkeys(found))}. The agents can change files there during the "
             "scan, and an otp_command or magic_link_command runs on this machine at every new "
-            "login. Move the script outside the target, or use --protect-checkout."
+            f"login. {_way_out(uses.directory, roots)}, or use --protect-checkout."
         )
 
 
-def _files_of_command(command: list[str], directory: Path, roots: list[Path]) -> list[str]:
+def _way_out(directory: Path, roots: list[Path]) -> str:
+    if inside(roots, directory):
+        return "Move the profile, and the script if there is one, outside the target"
+    return "Move the script outside the target"
+
+
+def _variables(name: str, uses: HostUses) -> dict[str, str]:
+    return {**os.environ, "AIRAIDER_IDENTITY": name, "PWD": str(uses.directory)}
+
+
+def _expand(word: str, variables: dict[str, str]) -> tuple[str, set[str]]:
+    """``word`` as a shell would see it, and the variables whose value is not known.
+
+    Only to decide about the command. What runs is what the profile says.
+    """
+    unknown: set[str] = set()
+
+    def value(match: re.Match[str]) -> str:
+        name, change = match[1] or match[3], match[2] or ""
+        known = variables.get(name)
+        if change.startswith((":-", "-")):
+            return known or change.partition("-")[2]
+        if known is None or change:
+            unknown.add(name)
+        return known if known is not None else match[0]
+
+    return _VARIABLE.sub(value, word), unknown
+
+
+def _name(program: str) -> str:
+    return re.split(r"[/\\]", program)[-1].lower().removesuffix(".exe").removesuffix(".cmd")
+
+
+def _only_reads_a_secret(command: list[str]) -> bool:
+    return _name(command[0]) in _SECRET_MANAGERS and not _STARTS_ANOTHER & set(command)
+
+
+def _warn_unknown_variables(uses: HostUses) -> list[str]:
+    messages = []
+    for name, command in uses.commands:
+        if _only_reads_a_secret(command):
+            continue
+        variables = _variables(name, uses)
+        unknown = set().union(*(_expand(word, variables)[1] for word in command))
+        if unknown:
+            names = ", ".join(f"${item}" for item in sorted(unknown))
+            messages.append(
+                f"WARNING: the command of identity {name} uses {names}, whose value is not known "
+                "before it runs. AI-Raider cannot tell whether it leads to a file that the agents "
+                "can change. Write the path out, or use --protect-checkout."
+            )
+    return messages
+
+
+def _parts(word: str, variables: dict[str, str]) -> set[str]:
+    """What may be a file name in a word, also in "--config=x" and in a script of "sh -c"."""
+    expanded, _ = _expand(word, variables)
+    # "$HOME"/x is one name for a shell, although a quote stands in it.
+    joined = re.sub(r"['\"\\]", "", expanded)
+    return {
+        word,
+        *(part for text in (word, expanded, joined) for part in _BETWEEN_WORDS.split(text)),
+    }
+
+
+def _option_values(part: str) -> set[str]:
+    """What follows the letters of an option: ``-C/target``, ``-sC.``, ``-r./helper``."""
+    if not part.startswith("-") or part.startswith("--"):
+        return set()
+    return {part[2:], *(part[at:] for at in range(2, len(part)) if part[at] in "/.~")}
+
+
+def _module_files(module: str) -> list[str]:
+    path = module.replace(".", "/")
+    return [path, f"{path}.py"]
+
+
+def _files_of_command(
+    command: list[str], directory: Path, roots: list[Path], variables: dict[str, str]
+) -> list[str]:
     """What a command names in the target: its program, files in its arguments, modules."""
     program = command[0]
     if "/" not in program:
@@ -100,18 +197,43 @@ def _files_of_command(command: list[str], directory: Path, roots: list[Path]) ->
         found = [path] if path and inside(roots, directory / path) else []
     else:
         found = []
-    if inside(roots, directory) and is_launcher_name(program):
-        found.append(f"{directory}, where {program} looks for what to run")
-    for index, word in enumerate(command):
-        # Also "--config=x", "NAME=x" and the words of a script given to "sh -c".
-        for part in {word, *re.split(r"[\s=:,;|&<>()'\"`$]+", word)}:
+    words = command[:1] if _only_reads_a_secret(command) else command
+    parts = [sorted(_parts(word, variables)) for word in words]
+    if inside(roots, directory):
+        # The program, or a word of a script given to "sh -c".
+        scripts = [part for word, group in zip(words, parts, strict=True) for part in group
+                   if word is words[0] or " " in word]  # fmt: skip
+        found += [
+            f"{directory}, where {part} looks for what to run"
+            for part in scripts
+            if is_launcher_name(part) or _name(part) in _RECIPE_RUNNERS
+        ]
+    # "cd x && ./y" names x/y.
+    starts = [directory]
+    for before, part in itertools.pairwise(
+        part for word in words for part in _BETWEEN_WORDS.split(_expand(word, variables)[0]) if part
+    ):
+        if before == "cd":
+            with contextlib.suppress(RuntimeError):
+                starts.append(directory / Path(part).expanduser())
+    for index, group in enumerate(parts):
+        for part in group:
             if not part or (index == 0 and "/" not in part):
                 continue
-            names = [part]
+            names = [part, *_option_values(part)]
             if index and command[index - 1] == "-m":
-                module = part.replace(".", "/")
-                names = [module, f"{module}.py"]
-            found += [str(file) for name in names if (file := _in_target(directory, name, roots))]
+                names = _module_files(part)
+            elif part.startswith("-m"):
+                names += _module_files(part[2:])
+            elif _name(program) == "node":
+                names += [f"{part}{suffix}" for suffix in (".js", ".cjs", ".mjs")]
+            found += [
+                str(file)
+                for name in names
+                if name
+                for start in starts
+                if (file := _in_target(start, name, roots))
+            ]
     return found
 
 
@@ -149,9 +271,10 @@ def _warn_named_files(args: argparse.Namespace, roots: list[Path]) -> list[str]:
         names = ", ".join(dict.fromkeys(name for name, _ in uses.commands))
         messages.append(
             f"WARNING: the commands of {names} (otp_command or magic_link_command) start in "
-            f"{uses.directory}, where the agents can change files during the scan. They name no "
-            "file there, but a program can also read the current directory. Move the profile "
-            "outside the target, or use --protect-checkout."
+            f"{uses.directory}, where the agents can change files during the scan. AI-Raider "
+            "found no such file in the commands, but a program can also load one from the current "
+            "directory without naming it, as an import of Python does. Move the profile outside "
+            "the target, or use --protect-checkout."
         )
     return [
         *messages,

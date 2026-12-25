@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from airaider.authn.profile import load_profile
 from airaider.interface import scan_setup, utils
 from airaider.interface.change_trust import ChangeTrustError
 from airaider.interface.live_checkout import find_new_metadata, guard_live_checkout
@@ -289,3 +290,104 @@ def test_a_script_outside_the_target_is_accepted(work: Path, tmp_path: Path) -> 
     (tmp_path / "code.sh").write_text("x", encoding="utf-8")
     command = [str(tmp_path / "code.sh"), "user_a", "~nobody-has-this-name/x", "a/" * 3000]
     assert guard_live_checkout(_args(work, auth_profile=_profile(tmp_path, command))) == []
+
+
+@pytest.fixture
+def programs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The target has ordinary directories, and nothing outside of it is a program."""
+    work = tmp_path / "home" / "work"
+    for name in ("api", "app", "web", "tools"):
+        (work / name).mkdir(parents=True)
+    for name in ("otp.sh", "helper.py", "helper.js", "Makefile", "tools/code.py"):
+        (work / name).write_text("x", encoding="utf-8")
+    (tmp_path / "home" / "cfg").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.delenv("CODE_DIR", raising=False)
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(launch, "_isolation", None)
+    return work
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["sh", "-c", "$HOME/work/otp.sh"],
+        ["sh", "-c", '"$HOME"/work/otp.sh'],
+        ["sh", "-c", '"${HOME}/work/otp.sh"'],
+        ["sh", "-c", "cd $HOME/work && ./otp.sh"],
+        ["sh", "-c", "cd ~/work; exec ./otp.sh"],
+        ["make", "-C{work}", "otp"],
+        ["make", "-sC{work}", "otp"],
+        ["node", "-r{work}/helper.js"],
+        ["ssh", "-F{work}/config", "host"],
+        ["op", "run", "--", "{work}/otp.sh"],
+        ["{work}/op", "read", "x"],
+    ],
+)
+def test_a_script_behind_a_variable_or_a_joined_option_is_refused(
+    programs: Path, command: list[str]
+) -> None:
+    (programs / "op").write_text("x", encoding="utf-8")
+    words = [word.replace("{work}", str(programs)) for word in command]
+    profile = _profile(programs.parent / "cfg", words)
+    with pytest.raises(ChangeTrustError, match="identity user_a uses") as refusal:
+        guard_live_checkout(_args(programs, auth_profile=profile))
+    assert "Move the script outside the target" in str(refusal.value)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["make", "otp"], ["just", "otp"], ["rake", "otp"], ["sh", "-c", "make otp"],
+        ["python3", "-mhelper"], ["python3", "-m", "tools.code"], ["node", "helper"],
+        ["ruby", "-r./helper.py", "-e", "x"],
+    ],
+)  # fmt: skip
+def test_a_program_that_reads_its_recipe_from_the_target_is_refused(
+    programs: Path, command: list[str]
+) -> None:
+    with pytest.raises(ChangeTrustError, match="identity user_a uses") as refusal:
+        guard_live_checkout(_args(programs, auth_profile=_profile(programs, command)))
+    # There may be no script at all, so the profile is what has to move.
+    assert "Move the profile, and the script if there is one, outside" in str(refusal.value)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["op", "item", "get", "app", "--otp"],
+        ["pass", "otp", "api/staging"],
+        ["pass", "otp", "app"],
+        ["gopass", "otp", "web/admin"],
+        ["bw", "get", "totp", "web"],
+        ["aws", "secretsmanager", "get-secret-value", "--secret-id", "api/otp"],
+        ["gcloud", "secrets", "versions", "access", "latest", "--secret=app"],
+    ],
+)
+def test_an_entry_of_a_password_manager_is_not_a_file(programs: Path, command: list[str]) -> None:
+    command_message, _ = guard_live_checkout(
+        _args(programs, auth_profile=_profile(programs, command))
+    )
+    assert "found no such file in the commands, but" in command_message
+    assert "name no file there" not in command_message
+    outside = _profile(programs.parent / "cfg", command)
+    assert guard_live_checkout(_args(programs, auth_profile=outside)) == []
+
+
+def test_a_variable_without_a_known_value_is_a_warning(
+    programs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command = ["sh", "-c", "$CODE_DIR/otp.sh"]
+    profile = _profile(programs.parent / "cfg", command)
+    [message] = guard_live_checkout(_args(programs, auth_profile=profile))
+    assert "identity user_a uses $CODE_DIR, whose value is not known" in message
+    monkeypatch.setenv("CODE_DIR", "/opt/codes")
+    assert guard_live_checkout(_args(programs, auth_profile=profile)) == []
+    monkeypatch.setenv("CODE_DIR", str(programs))
+    with pytest.raises(ChangeTrustError, match="identity user_a uses"):
+        guard_live_checkout(_args(programs, auth_profile=profile))
+    # Only the decision knows the value; what runs is what the profile says.
+    Path(profile).with_name("pw").chmod(0o600)
+    identity = load_profile(Path(profile)).identities["user_a"]
+    assert identity.auth.otp_command.command == command
