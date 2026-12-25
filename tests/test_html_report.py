@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -11,6 +12,10 @@ from airaider.report.html import (
     write_html_report_from_dir,
 )
 from airaider.report.i18n import set_report_lang
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 RUN_RECORD = {
@@ -38,7 +43,9 @@ VULNS = [
 
 
 @pytest.fixture(autouse=True)
-def _default_lang() -> None:
+def _default_lang() -> Iterator[None]:
+    set_report_lang("en")
+    yield
     set_report_lang("en")
 
 
