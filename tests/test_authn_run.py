@@ -193,7 +193,8 @@ async def _call(agent: Any, name: str, **arguments: Any) -> str:
     context = ToolContext(
         context={"agent_id": "root"}, tool_name=name, tool_call_id="1", tool_arguments=raw
     )
-    return str(unwrap(await tool.on_invoke_tool(context, raw)))
+    # AI-Raider's own instructions follow the block.
+    return str(unwrap(await tool.on_invoke_tool(context, raw))).split("\n\nNote from AI-Raider")[0]
 
 
 async def _scan(

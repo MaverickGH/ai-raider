@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
+from airaider.audit.calls import record_login
 from airaider.authn import scope
 from airaider.authn.client import (
     LeftOriginError,
@@ -269,6 +270,30 @@ class AuthManager:
     def _count_attempt(self, state: IdentityState) -> None:
         with state.lock:
             state.account.failed_attempts += 1
+            # Under an engagement policy this raises when the log cannot be written.
+            self._record(state, "credentials_sent", required=True)
+
+    def _record(
+        self, state: IdentityState, event: str, reason: str = "", *, required: bool = False
+    ) -> None:
+        identity = state.identity
+        record_login(event, identity.name, identity.login_origin, reason, required=required)
+
+    def record_states(self) -> None:
+        """Note in a new audit log what happened to the identities before it was opened."""
+        for state in self.states.values():
+            if not state.identity.is_anonymous:
+                record_login(
+                    "state_at_start",
+                    state.identity.name,
+                    state.identity.login_origin,
+                    state.reason,
+                    required=True,
+                    method=state.identity.method,
+                    status=state.status,
+                    logins=state.logins,
+                    failed_attempts=state.failed_attempts,
+                )
 
     def _require_attempt_left(self, state: IdentityState) -> None:
         if state.exhausted:
@@ -289,6 +314,7 @@ class AuthManager:
                 "to protect the account from a lockout"
             )
         logger.warning("Login of identity %s: %s (%s)", state.identity.name, state.status, reason)
+        self._record(state, state.status, state.reason)
 
     def _accept(self, state: IdentityState, session: Session) -> None:
         """Store a new session if the indicator confirms it, else raise ``LoginError``."""
@@ -299,6 +325,7 @@ class AuthManager:
         state.logins += 1
         state.account.failed_attempts = 0
         logger.info("Identity %s is logged in", state.identity.name)
+        self._record(state, "logged_in")
 
     def _store(self, state: IdentityState, session: Session) -> None:
         register_session(state.identity, session)

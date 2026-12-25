@@ -14,6 +14,7 @@ from agents import RunContextWrapper, function_tool
 from airaider.authn import active_auth, sandbox_auth
 from airaider.authn.manager import IdentityUnavailableError
 from airaider.authn.sandbox import HELPER_NAME, SANDBOX_DIR
+from airaider.core.untrusted import add_notice
 
 
 _UNAVAILABLE_ADVICE = (
@@ -26,25 +27,37 @@ def _dump(data: dict[str, Any]) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
+def _answer(data: dict[str, Any], own: dict[str, Any]) -> str:
+    """The result, with AI-Raider's ``own`` instructions outside of the untrusted block.
+
+    The rest can quote the application: cookie names, error pages, reasons of a failure.
+    """
+    if add_notice(f"Note from AI-Raider: {_dump(own)}"):
+        return _dump(data)
+    return _dump({**data, **own})
+
+
 def _failure(name: str, reason: str) -> str:
-    return _dump(
-        {"success": False, "identity": name, "error": reason, "advice": _UNAVAILABLE_ADVICE}
+    return _answer(
+        {"success": False, "identity": name, "error": reason}, {"advice": _UNAVAILABLE_ADVICE}
     )
 
 
-def _description(name: str, data: dict[str, Any]) -> dict[str, Any]:
+def _description(name: str, data: dict[str, Any]) -> str:
     helper = f"python3 {SANDBOX_DIR}/{HELPER_NAME}"
     files = {
         "headers": f"{SANDBOX_DIR}/{name}.headers",
         "browser_state": f"{SANDBOX_DIR}/{name}.state.json",
     }
-    return {
+    found = {
         "success": True,
         "identity": name,
         "origin": data["origin"],
         "carries": sorted(data["headers"]),
         "cookie_names": sorted({c["name"] for c in data["storage_state"]["cookies"]}),
         "files": files,
+    }
+    own = {
         "usage": {
             "one request": f"{helper} request -i {name} -X GET {data['origin']}/path",
             "same request as several identities": (
@@ -61,6 +74,7 @@ def _description(name: str, data: dict[str, Any]) -> dict[str, Any]:
             "print them. If requests start to answer as logged out, call get_session again."
         ),
     }
+    return _answer(found, own)
 
 
 @function_tool(timeout=30)
@@ -106,7 +120,7 @@ async def get_session(ctx: RunContextWrapper, identity: str) -> str:
         sandbox.manager.note_use(str(inner.get("agent_id") or ""), identity)
     except IdentityUnavailableError as exc:
         return _failure(identity, str(exc))
-    return _dump(_description(identity, data))
+    return _description(identity, data)
 
 
 @function_tool(timeout=600)
@@ -149,4 +163,4 @@ async def browser_login(
         )
     except IdentityUnavailableError as exc:
         return _failure(identity, str(exc))
-    return _dump(_description(identity, data))
+    return _description(identity, data)

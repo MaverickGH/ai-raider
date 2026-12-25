@@ -231,7 +231,11 @@ def _open_audit_log(
                 **about,
             },
         )
+        if manager := active_auth():
+            set_active_audit_log(audit)
+            manager.record_states()
     except AuditLogError:
+        set_active_audit_log(None)
         audit.close()
         raise
     set_active_audit_log(audit)

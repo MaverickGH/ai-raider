@@ -18,6 +18,7 @@ ai-raider audit export <run> --format json -o audit.json
 | `run_started`, `run_ended` | Targets, approval mode, whether the run was resumed, how it ended |
 | `action` | Time (UTC), agent, tool, target URLs and hosts, the command or a summary of the request, the decision and who made it |
 | `result` | The number of its `action` and the result: exit code, HTTP status, `ok`, `error`, `not run` or `cancelled` |
+| `login` | With [`--auth-profile`](/usage/authenticated-testing): the state of each test identity when the log was opened, and each time credentials were sent, a login worked, or it failed with its reason |
 | `gateway` | What the [engagement gateway](/usage/engagement) opened, refused and blocked, with the gateway's own time |
 
 Every entry carries the SHA-256 of the engagement policy, or `null` without one.
@@ -60,6 +61,8 @@ ai-raider audit verify ./received-run --final-hash <sha256>
 - The gateway records hosts, addresses and dropped packets. It does not see URLs, and it does not log every connection.
 - The log starts with the first tool call of a sandbox. Requests AI-Raider makes before that, such as cloning a repository, are not in it.
 
+- Checks and renewals that do not send a password are not recorded for test identities. Logins before the sandbox starts are summed up in the `state_at_start` entries.
+
 ## Secrets
 
-Passwords, tokens, cookies and `Authorization` headers in the usual forms are replaced before an entry is written, and the bodies of replayed requests are left out except for their length. This is best effort. Read the log before you send it.
+The secrets of an auth profile, its sessions included, are masked in every usual encoding. Beyond those, passwords, tokens, cookies and `Authorization` headers in the usual forms are replaced before an entry is written, and the bodies of replayed requests are left out except for their length. This is best effort. Read the log before you send it.

@@ -108,6 +108,25 @@ def note_decision(decision: str, decided_by: str, reason: str = "") -> None:
         }
 
 
+def record_login(
+    event: str, identity: str, origin: str, reason: str = "", *, required: bool = False, **more: Any
+) -> None:
+    """Record what happened to the login of a test identity. Never pass a secret here.
+
+    Only a ``required`` entry raises :class:`AuditLogError`. For what already happened the
+    log's own check stops the run.
+    """
+    log = get_active_audit_log()
+    if log is None:
+        return
+    fields = {"event": event, "identity": identity, "targets": [origin], "reason": reason, **more}
+    try:
+        log.append("login", fields)
+    except AuditLogError:
+        if required:
+            raise
+
+
 def note_start(args: dict[str, Any]) -> None:
     """Record the call in progress with its final arguments, now that its fate is known.
 
