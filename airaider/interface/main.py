@@ -569,11 +569,12 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     1 when network enforcement was lost, whatever else happened: the targets were out of
     reach, so neither the findings nor their absence describe them. Otherwise
     2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
-    scan did not finish for any reason or a test identity did not work, 0 only for a
-    finished scan; the first that applies wins. Triage decides which findings count at all,
-    and ``--fail-on`` then asks how severe they are.
+    scan did not finish for any reason, a test identity did not work or the approval judge
+    failed, 0 only for a finished scan; the first that applies wins. Triage decides which
+    findings count at all, and ``--fail-on`` then asks how severe they are.
     A withdrawn report is no longer among the findings, so it never counts.
     """
+    from airaider.engagement.restrictions import unjudged_actions
     from airaider.engagement.run import enforcement_was_lost
     from airaider.interface.retest_cli import EXIT_INCONCLUSIVE
     from airaider.report.authentication import is_incomplete
@@ -601,8 +602,10 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     ):
         return EXIT_INCONCLUSIVE
     # An unfinished scan must never look like a clean one, whatever its status is called,
-    # nor a finished one that lost its login.
-    return 0 if completed and not is_incomplete(report_state.run_record) else 1
+    # nor a finished one that lost its login or could not check its actions. Actions that a rule
+    # or the judge stopped are what the tester asked for, so they do not fail the scan.
+    faulty = is_incomplete(report_state.run_record) or unjudged_actions(report_state.run_record)
+    return 0 if completed and not faulty else 1
 
 
 def main() -> None:

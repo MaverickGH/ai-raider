@@ -52,7 +52,11 @@ from airaider.core.action_rules import RuleMatch, classify
 from airaider.core.inputs import make_model_settings
 from airaider.core.untrusted import own_words
 from airaider.engagement import ActionClass, EngagementPolicy, get_active_policy
-from airaider.engagement.restrictions import APPROVALS_REFUSAL, POLICY_REFUSAL
+from airaider.engagement.restrictions import (
+    APPROVALS_REFUSAL,
+    POLICY_REFUSAL,
+    unjudged_actions,
+)
 from airaider.report.state import get_global_report_state
 from airaider.tools.test_objects.tools import matching_test_objects
 
@@ -478,6 +482,8 @@ class ActionApprovalGuard:
         self.judge = LlmJudge(settings, default_model=default_model)
         self.event_sink = event_sink
         self.counts: Counter[str] = Counter()
+        #: Blocked because the judge failed, which is a fault of the scan and not a decision.
+        self.unjudged = 0
         self._pending: dict[str, _Approval] = {}
         self._checks: dict[asyncio.Task[str | None], str] = {}
         self._stopped_agents: set[str] = set()
@@ -695,6 +701,7 @@ class ActionApprovalGuard:
         )
         if verdict is None:
             event.update(risky=True, category="not_assessed", reason=_NOT_ASSESSED)
+            self.unjudged += 1
             return self._block(event, "judge unavailable")
         if refusal := self._refuse_forbidden(event, verdict.classes, reason=verdict.reason):
             return refusal
@@ -867,6 +874,12 @@ def held_back_actions(run_record: dict[str, Any]) -> str:
     """One line for the end of a run, or an empty string when every action ran."""
     decisions = (run_record.get("action_approvals") or {}).get("decisions") or {}
     held = sum(count for name, count in decisions.items() if name not in {"allowed", "approved"})
-    return f"Action approvals held back {held} action(s); parts of the test did not run." * bool(
-        held
-    )
+    if not held:
+        return ""
+    line = f"Action approvals held back {held} action(s); parts of the test did not run."
+    if unjudged := unjudged_actions(run_record):
+        line += (
+            f" The approval judge gave no answer for {unjudged} of them, so the scan does not "
+            "count as clean. Check the model that judges the actions and start a new scan."
+        )
+    return line

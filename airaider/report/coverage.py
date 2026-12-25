@@ -40,6 +40,7 @@ from airaider.engagement.restrictions import (
     RESTRICTED_KEY,
     HeldBack,
     restriction,
+    unjudged_actions,
 )
 from airaider.report.authentication import (
     authentication_caveats,
@@ -393,6 +394,11 @@ def _completeness(
             "so remaining scope was not reached."
         )
     caveats.extend(authentication_caveats(run_record))
+    if unjudged := unjudged_actions(run_record):
+        caveats.append(
+            f"{unjudged} action(s) were blocked because the approval judge failed, so what they "
+            "were meant to test was not tested."
+        )
 
     complete = not caveats and not any(gap.get("unrepeated") for gap in session_gaps(run_record))
     # A gap on which no result rests is worth reading, but nothing is missing because of it.

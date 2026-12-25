@@ -19,7 +19,7 @@ All notable changes to this project are documented here. The format follows
   target, and OTP and magic link commands must name the `hosts` they contact.
 - `--action-approvals`: risky agent actions are asked about, judged by a model or blocked before
   they run, and actions the engagement policy forbids are refused. On by default with
-  `--engagement`, off otherwise. See `docs/usage/action-approvals.mdx`. (upstream #1731, #1879, #1959)
+  `--engagement`, off otherwise. When the judge fails, a scan without findings exits 1. See `docs/usage/action-approvals.mdx`. (upstream #1731, #1879, #1959)
 - Audit log: every run writes `audit.jsonl`, a hash-chained record of each tool call, the decision
   about it, the logins of test identities and the gateway's events. `ai-raider audit verify` finds later changes, and
   `ai-raider audit export` writes CSV or JSON. With `--engagement` a run stops when the log cannot

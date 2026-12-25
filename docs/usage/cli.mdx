@@ -291,7 +291,7 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 | Code | Meaning |
 |------|---------|
 | 0 | Headless: the scan finished with a final report, and no finding counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
-| 1 | A fatal error (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, failed login of an `--auth-profile` identity, unhandled error), lost [network enforcement](/usage/engagement#when-enforcement-is-lost), a lost [audit log](/usage/audit-log) under `--engagement`, or a headless scan that has no finding that counts and did not finish, or whose authenticated coverage is incomplete, including results from a time without a working session that were not repeated |
+| 1 | A fatal error (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, failed login of an `--auth-profile` identity, unhandled error), lost [network enforcement](/usage/engagement#when-enforcement-is-lost), a lost [audit log](/usage/audit-log) under `--engagement`, or a headless scan that has no finding that counts and did not finish, or whose authenticated coverage is incomplete, including results from a time without a working session that were not repeated, or in which [the approval judge](/usage/action-approvals) failed |
 | 2 | Headless: at least one finding counts |
 | 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
 
@@ -308,6 +308,9 @@ Reports the agents withdrew never count. When several codes apply, the first mat
 | Scan finished (`completed`) | 2 | 0 |
 | Scan finished, but an identity was lost or never logged in, or results from a time without its session were not repeated | 2 | 1 |
 | Scan finished, every result from a time without a session was repeated | 2 | 0 |
+| Scan finished, but [action approvals](/usage/action-approvals) blocked an action because the judge was unavailable or failed, also before a resume | 2 | 1 |
+| Scan finished, and the engagement policy, a rule, the judge or a person stopped some of the actions, or all of them | 2 | 0 |
+| Scan finished with an empty coverage ledger | 2 | 0 |
 | Scan stopped at `--max-budget`, or its spend became unknown (`stopped`) | 2 | 1 |
 | The model refused, or the agent stopped without a final report (`stopped`) | 2 | 1 |
 | The engagement's testing window closed (`stopped`) | 2 | 1 |
@@ -315,8 +318,13 @@ Reports the agents withdrew never count. When several codes apply, the first mat
 | Scan interrupted or failed with an error (`interrupted`, `failed`) | 1 | 1 |
 | Unfinished as above, and an identity was lost or results from a time without its session were not repeated | as above | 1 |
 | Retest, every verdict decided | 2 | 0, or 1 if it did not finish |
-| Retest, every verdict decided, but an identity was lost or results from a time without its session were not repeated | 2 | 1 |
+| Retest, every verdict decided, but the approval judge failed, an identity was lost, or results from a time without its session were not repeated | 2 | 1 |
 | Retest, a verdict is inconclusive. This includes `fixed` recorded while a session did not work, or after an identity was lost, and `fixed` whose proof [may have been stopped](/usage/findings-lifecycle) | 2 | 3 |
+
+A `0` says that the scan ended in order and filed nothing that counts, not that something was tested. With
+an empty coverage ledger (`"entries": []` in `coverage.json`) it proves nothing. Actions that the rules
+stopped do not change the code either, because you asked for that; the report counts them under
+its limitations, and the coverage does not call their targets tested.
 
 An unfinished scan never exits `0`, and no option changes that. The run prints one line that starts
 with "The scan is incomplete" and gives the cause; the same line is at the top of the report, and

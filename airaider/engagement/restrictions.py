@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from airaider.engagement.policy import EngagementPolicy
 
@@ -31,6 +31,9 @@ HELD_BACK = "held_back"
 #: Key in run.json: how many actions did not run, and what they were aimed at.
 HELD_BACK_KEY = "held_back_actions"
 _MAX_TARGETS = 500
+
+#: Under "action_approvals" in run.json: actions blocked because the judge gave no answer.
+UNJUDGED_KEY = "unjudged"
 
 _URL_RE = re.compile(r"\b(?:https?|wss?)://[^\s\"'`<>|;,)\]}]+", re.IGNORECASE)
 _PATH_RE = re.compile(r"(?<![\w.:/-])/[\w\-./%~{}:@]+")
@@ -92,6 +95,16 @@ class HeldBack:
             or restriction(surface, None, self.targets) is not None
             or any(_may_be_same(*mine, *other) for mine in places for other in held)
         )
+
+
+def unjudged_actions(run_record: Mapping[str, Any]) -> int:
+    """How many actions were blocked by a fault, not by a rule or a verdict.
+
+    Kept over a resume, because nobody knows whether it repeated them.
+    """
+    approvals = run_record.get("action_approvals")
+    count = approvals.get(UNJUDGED_KEY) if isinstance(approvals, dict) else None
+    return count if isinstance(count, int) else 0
 
 
 def _place(target: str) -> tuple[str, str] | None:
@@ -181,6 +194,8 @@ __all__ = [
     "POLICY_REFUSAL",
     "REFUSALS",
     "RESTRICTED_KEY",
+    "UNJUDGED_KEY",
     "HeldBack",
     "restriction",
+    "unjudged_actions",
 ]

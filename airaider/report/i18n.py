@@ -514,6 +514,12 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "the cause was not recorded.",
         "ru": "причина не записана.",
     },
+    "lim_unjudged_fmt": {
+        "en": "Actions blocked because the model that judges them failed: {n}. This was a fault "
+        "and not a rule of the test, so the scan is not complete.",
+        "ru": "Действия, заблокированные из-за сбоя модели, которая их проверяет: {n}. Это сбой, а "
+        "не правило теста, поэтому сканирование неполное.",
+    },
     "lim_held_back_fmt": {
         "en": "Actions stopped by the engagement policy or by action approvals: {n}. What they "
         "were meant to show was not tested. They are listed in audit.jsonl.",

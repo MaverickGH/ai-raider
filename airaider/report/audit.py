@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from airaider.config import load_settings
 from airaider.core.run_files import read_text
-from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack
+from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack, unjudged_actions
 from airaider.engagement.run import enforcement_was_lost
 from airaider.report.authentication import (
     gap_lines,
@@ -430,8 +430,11 @@ def _limitations(context: AuditContext) -> list[str]:
         items.append(t("lim_incomplete_fmt").format(status=status))
     if enforcement_was_lost(record):
         items.append(t("results_incomplete"))
-    if held_back := HeldBack(record.get(HELD_BACK_KEY)).count:
-        items.append(t("lim_held_back_fmt").format(n=held_back))
+    stopped = {
+        "lim_held_back_fmt": HeldBack(record.get(HELD_BACK_KEY)).count,
+        "lim_unjudged_fmt": unjudged_actions(record),
+    }
+    items += [t(label).format(n=count) for label, count in stopped.items() if count]
     if context.policy and context.policy.forbidden:
         actions = ", ".join(context.policy.forbidden)
         items.append(t("lim_forbidden_fmt").format(actions=actions))

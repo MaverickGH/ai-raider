@@ -19,7 +19,7 @@ from agents.tool_context import ToolContext
 from airaider.agents import factory
 from airaider.agents.prompt import render_system_prompt
 from airaider.config.settings import ActionApprovalMode, ActionApprovalSettings
-from airaider.core import action_approvals
+from airaider.core import action_approvals, runner
 from airaider.core.action_approval_files import script_paths
 from airaider.core.action_approvals import (
     ActionApprovalGuard,
@@ -35,7 +35,9 @@ from airaider.core.action_rules import classify
 from airaider.core.agents import AgentCoordinator
 from airaider.engagement import ActionClass, parse_policy, set_active_policy
 from airaider.interface.cli_args import parse_arguments
+from airaider.interface.main import _scan_exit_code
 from airaider.interface.tui.backend.controller import TuiController
+from airaider.report.state import ReportState, set_global_report_state
 from airaider.tools.proxy import caido_api
 from airaider.tools.proxy import tools as proxy_tools
 from airaider.tools.test_objects import tools as registry
@@ -760,6 +762,45 @@ def test_the_end_of_a_run_says_that_actions_were_held_back() -> None:
     record = {"action_approvals": {"mode": "block", "decisions": decisions}}
     assert "held back 3 action(s)" in held_back_actions(record)
     assert held_back_actions({}) == ""
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [(ValueError("no model"), 1), (RISKY, 0), (SAFE, 0)],
+    ids=["judge-failed", "judge-blocked", "allowed"],
+)
+async def test_a_scan_whose_judge_failed_is_not_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Any, code: int
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = ReportState("demo")
+    set_global_report_state(state)
+    try:
+        state.set_scan_config({"targets": []})
+        bench = Bench("block", answer)
+        await bench.run("id")
+        # Stopped by a rule: what the tester asked for, whatever the judge says.
+        if not code:
+            bench.guard.judge.evaluate = AsyncMock(return_value=SAFE)  # type: ignore[method-assign]
+            assert await bench.run("curl -X DELETE https://app/users/7") is not None
+        state.update_scan_final_fields("s", "m", "t", "r")
+        runner._record_action_approvals(bench.guard)
+        assert _scan_exit_code(state) == code
+        assert ("gave no answer for 1" in held_back_actions(state.run_record)) == bool(code)
+        coverage = json.loads((state.get_run_dir() / "coverage.json").read_text(encoding="utf-8"))
+        assert coverage["completeness"]["complete"] is (code == 0)
+        report = (state.get_run_dir() / "penetration_test_report.md").read_text(encoding="utf-8")
+        assert ("model that judges them failed: 1" in report) == bool(code)
+
+        # A resume cannot tell whether the blocked action was repeated.
+        resumed = ReportState("demo")
+        resumed.hydrate_from_run_dir()
+        set_global_report_state(resumed)
+        resumed.update_scan_final_fields("s", "m", "t", "r")
+        runner._record_action_approvals(Bench("block").guard)
+        assert _scan_exit_code(resumed) == code
+    finally:
+        set_global_report_state(None)
 
 
 # -------------------------------------------------------------------------------- TUI

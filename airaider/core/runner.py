@@ -72,7 +72,12 @@ from airaider.engagement import (
     TestingWindowClosedError,
     get_active_policy,
 )
-from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack
+from airaider.engagement.restrictions import (
+    HELD_BACK_KEY,
+    UNJUDGED_KEY,
+    HeldBack,
+    unjudged_actions,
+)
 from airaider.engagement.run import require_in_policy, run_under_policy
 from airaider.engagement.targets import target_hosts
 from airaider.report.state import get_global_report_state
@@ -194,9 +199,12 @@ def _record_action_approvals(approvals: ActionApprovalGuard) -> None:
     """Keep the mode and the number of decisions of each kind with the run."""
     report_state = get_global_report_state()
     if report_state is not None and approvals.active:
+        # Of an earlier part of the run too: resuming does not tell what was repeated.
+        unjudged = approvals.unjudged + unjudged_actions(report_state.run_record)
         report_state.run_record["action_approvals"] = {
             "mode": approvals.mode,
             "decisions": dict(approvals.counts),
+            **({UNJUDGED_KEY: unjudged} if unjudged else {}),
         }
         with contextlib.suppress(Exception):
             report_state.save_run_data()
