@@ -41,6 +41,8 @@ def resume_command(args: argparse.Namespace, reason: str) -> str:
             parts += ["--budget-policy", args.budget_policy]
     if fail_on := getattr(args, "fail_on", None):
         parts += ["--fail-on", fail_on]
+    if triage_file := getattr(args, "triage_file", None):
+        parts += ["--triage-file", str(triage_file)]
     for skills_dir in getattr(args, "skills_dir", None) or []:
         parts += ["--skills-dir", str(skills_dir)]
     return " ".join(part if part.startswith("<") else shlex.quote(part) for part in parts)

@@ -271,6 +271,9 @@ ignore = [
 "airaider/tools/notes/tools.py" = ["PLC0415", "TC002"]
 "airaider/tools/finish/tool.py" = ["PLC0415", "TC002"]
 "airaider/tools/reporting/tool.py" = ["PLC0415", "TC002"]
+"airaider/tools/retest/tool.py" = ["TC002"]
+# The agents SDK is imported only once a retest starts, after the import warm-up.
+"airaider/interface/retest_cli.py" = ["PLC0415"]
 # Lazy imports of airaider.tools.mcp.client avoid a circular import (client imports
 # the session module at module load).
 "airaider/tools/mcp/session.py" = ["PLC0415"]

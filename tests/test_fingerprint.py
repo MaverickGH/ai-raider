@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from airaider.report.dedupe import _dependency_identity
+from airaider.report.fingerprint import (
+    DIFFERENT,
+    POSSIBLE,
+    SAME,
+    Identity,
+    compare_identities,
+    identify,
+    identify_all,
+    match_identities,
+)
+from tests.lifecycle_helpers import code, route
+
+
+def _compare(a: dict[str, Any], b: dict[str, Any]) -> str:
+    return compare_identities(identify(a), identify(b))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"title": "Blind SQLi: the `q` parameter reaches the database", "severity": "critical"},
+        {"cwe": "cwe: 89"},
+        {"endpoint": "GET https://app.example.com/api/search/?q=1#top", "method": ""},
+        {"target": "https://app.example.com:443/"},
+    ],
+)
+def test_route_identity_survives_rewording(changes: dict[str, Any]) -> None:
+    assert _compare(route(), route(**changes)) == SAME
+
+
+def test_dynamic_path_segments_are_normalized() -> None:
+    first = route(endpoint="/users/17/orders", cwe="CWE-639", title="IDOR")
+    second = route(endpoint="/users/{id}/orders", cwe="CWE-639", title="Broken object access")
+    assert _compare(first, second) == SAME
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"title": "SQL injection via the `sort` parameter"},
+        {"title": "SQL injection in search"},
+        {"method": "POST"},
+        {"target": "https://staging.example.com"},
+        {"cwe": "CWE-564"},
+    ],
+)
+def test_near_matches_are_only_possible(changes: dict[str, Any]) -> None:
+    assert _compare(route(), route(**changes)) == POSSIBLE
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"endpoint": "/api/login"},
+        {"cwe": "CWE-352", "title": "Missing CSRF token"},
+    ],
+)
+def test_other_findings_are_different(changes: dict[str, Any]) -> None:
+    assert _compare(route(), route(**changes)) == DIFFERENT
+
+
+def test_unknown_parameter_never_merges_two_injections() -> None:
+    assert _compare(route(title="SQL injection A"), route(title="SQL injection B")) == POSSIBLE
+
+
+def test_graphql_operations_are_kept_apart() -> None:
+    first = route(endpoint="/graphql", cwe="CWE-639", title="IDOR in invoice query")
+    second = route(endpoint="/graphql", cwe="CWE-639", title="IDOR in deleteUser mutation")
+    assert _compare(first, second) == POSSIBLE
+
+
+def test_code_identity_survives_moved_lines_and_shorter_excerpt() -> None:
+    assert _compare(code(line=10), code(line=90, title="Unsafe query")) == SAME
+    excerpt = code(location={"snippet": "    cursor.execute(sql)"})
+    assert _compare(code(), excerpt) == SAME
+
+
+def test_changed_code_at_the_same_place_is_only_possible() -> None:
+    changed = code(location={"snippet": "cursor.executescript(other)"})
+    assert _compare(code(), changed) == POSSIBLE
+
+
+def test_dependency_identity_agrees_with_dedupe() -> None:
+    metadata = {"package_name": "Lodash", "package_ecosystem": "NPM"}
+    report = {"cve": "cve-2021-23337", "dependency_metadata": metadata}
+    identity = identify(report)
+    assert _dependency_identity(report) == (identity.cve, identity.ecosystem, identity.package)
+    other = {**report, "dependency_metadata": {**metadata, "manifest_path": "web/package.json"}}
+    assert _compare(report, other) == POSSIBLE
+    package = {**report, "dependency_metadata": {**metadata, "package_name": "lodash-es"}}
+    assert _compare(report, package) == DIFFERENT
+
+
+def test_indistinguishable_findings_of_one_run_are_not_merged() -> None:
+    first = route(cwe="CWE-770", title="No rate limit on search")
+    second = route("vuln-0002", cwe="CWE-770", title="Unbounded page size")
+    one, two = identify_all([first, second])
+    assert one.fingerprint != two.fingerprint
+    # A later run that reports only one of them cannot tell which it was.
+    same, possible = match_identities([one, two], identify_all([second]))
+    assert same == {}
+    assert possible == {0: [0, 1]}
+
+
+def test_excerpt_with_two_candidates_is_only_possible() -> None:
+    old = identify_all(
+        [
+            code("a", location={"snippet": "first_call()\ncursor.execute(sql)"}),
+            code("b", location={"snippet": "other_call()\ncursor.execute(sql)"}),
+        ]
+    )
+    new = identify_all([code("c", location={"snippet": "cursor.execute(sql)"})])
+    assert match_identities(old, new) == ({}, {0: [0, 1]})
+
+
+def test_secret_values_do_not_reach_the_code_hashes() -> None:
+    first = code(cwe="CWE-798", location={"snippet": 'API_KEY = "hunter2"'})
+    second = code(cwe="CWE-798", location={"snippet": 'API_KEY = "changed"'})
+    assert identify(first).code == identify(second).code
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {},
+        {"cwe": 89, "endpoint": ["/x"], "title": None, "code_locations": "src/a.py"},
+        {"endpoint": "http://[bad", "target": "http://h:99999999"},
+        {"code_locations": [None, {"file": "../../etc/passwd", "start_line": 1}, {"file": 3}]},
+        {"dependency_metadata": [], "cve": {"x": 1}, "title": "\x00\ud800"},
+        {"title": "parameter " * 50_000, "description": " " * 100_000 + "x"},
+    ],
+)
+def test_malformed_reports_never_raise(report: dict[str, Any]) -> None:
+    identity = identify(report)
+    assert identity.fingerprint.startswith("air1-")
+    assert identity.file == ""
+
+
+def test_identity_round_trip_and_validation() -> None:
+    for report in (route(), code()):
+        identity = identify(report)
+        assert Identity.from_dict(identity.to_dict()) == identity
+    for bad in ([], {"kind": "x"}, {"kind": "code", "line": -1}, {"kind": "code", "extra": 1}):
+        with pytest.raises(ValueError, match=r"must|unknown"):
+            Identity.from_dict(bad)

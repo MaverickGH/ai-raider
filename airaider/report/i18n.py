@@ -70,6 +70,108 @@ LABELS: dict[str, dict[str, str]] = {
     "prev_severity": {"en": "severity", "ru": "критичность"},
     "prev_confidence": {"en": "confidence", "ru": "уверенность"},
     "reason": {"en": "Reason", "ru": "Причина"},
+    # --- triage state ---
+    "triage": {"en": "Triage", "ru": "Решение по находке"},
+    "triage_open": {"en": "Open", "ru": "Открыта"},
+    "triage_false_positive": {"en": "False positive", "ru": "Ложное срабатывание"},
+    "triage_accepted_risk": {"en": "Accepted risk", "ru": "Риск принят"},
+    "triage_fixed": {"en": "Fixed", "ru": "Исправлена"},
+    "triage_note_expired": {
+        "en": "the acceptance has expired, so the finding is active again",
+        "ru": "срок принятия риска истёк, находка снова активна",
+    },
+    "triage_note_observed_again": {
+        "en": "marked as fixed, but observed again",
+        "ru": "отмечена как исправленная, но обнаружена снова",
+    },
+    "triage_possible": {
+        "en": "Possible match with an earlier decision (not applied)",
+        "ru": "Возможное совпадение с прежним решением (не применено)",
+    },
+    "author": {"en": "Author", "ru": "Автор"},
+    "date": {"en": "Date", "ru": "Дата"},
+    "expires": {"en": "Expires", "ru": "Действует до"},
+    "suppressed_fmt": {
+        "en": "Triaged out (false positive or accepted risk): {n}",
+        "ru": "Исключено по решению (ложные срабатывания и принятые риски): {n}",
+    },
+    # --- retest ---
+    "retest_section": {"en": "Retest results", "ru": "Результаты повторной проверки"},
+    "retest_of_fmt": {
+        "en": "Findings of run {run} were verified again.",
+        "ru": "Повторно проверены находки прогона {run}.",
+    },
+    "retest_original": {"en": "Original finding", "ru": "Исходная находка"},
+    "retest_original_evidence": {"en": "Original evidence", "ru": "Исходные доказательства"},
+    "retest_verdict": {"en": "Verdict", "ru": "Вердикт"},
+    "retest_date": {"en": "Retest date", "ru": "Дата повторной проверки"},
+    "retest_evidence": {"en": "Retest evidence", "ru": "Доказательства повторной проверки"},
+    "retest_control": {"en": "Functional check", "ru": "Проверка работоспособности"},
+    "retest_fixed": {"en": "Fixed", "ru": "Исправлена"},
+    "retest_still_vulnerable": {"en": "Still vulnerable", "ru": "Уязвимость сохраняется"},
+    "retest_inconclusive": {"en": "Inconclusive", "ru": "Проверка не завершена"},
+    "retest_why_not_retested": {
+        "en": "No verdict was recorded for this finding.",
+        "ru": "Для этой находки вердикт не записан.",
+    },
+    "retest_why_run_incomplete": {
+        "en": "The retest stopped before it completed, so a fix is not confirmed.",
+        "ru": "Проверка остановилась до завершения, исправление не подтверждено.",
+    },
+    "retest_why_target_unreachable": {
+        "en": "The target could not be reached.",
+        "ru": "Цель была недоступна.",
+    },
+    "retest_why_login_failed": {
+        "en": "The login needed for this test failed.",
+        "ru": "Не удался вход, необходимый для проверки.",
+    },
+    "retest_why_no_proof": {
+        "en": "The evidence is not sufficient for a verdict.",
+        "ru": "Доказательств недостаточно для вердикта.",
+    },
+    "retest_why_out_of_scope": {
+        "en": "The recorded location is outside the original targets and was not tested.",
+        "ru": "Указанное место вне исходных целей и не проверялось.",
+    },
+    "retest_why_agent_inconclusive": {
+        "en": "The test did not give a clear result.",
+        "ru": "Проверка не дала однозначного результата.",
+    },
+    # --- run comparison ---
+    "cmp_title": {"en": "Run comparison", "ru": "Сравнение прогонов"},
+    "cmp_runs_fmt": {"en": "Old run: {old}. New run: {new}.", "ru": "Старый: {old}. Новый: {new}."},
+    "cmp_new": {"en": "New", "ru": "Новые"},
+    "cmp_still_present": {"en": "Still present", "ru": "Сохраняются"},
+    "cmp_possible_match": {"en": "Possible match", "ru": "Возможное совпадение"},
+    "cmp_not_observed": {"en": "Not observed", "ru": "Не обнаружены"},
+    "cmp_not_observed_note": {
+        "en": "Not observed does not mean fixed. Use a retest to confirm a fix.",
+        "ru": "«Не обнаружена» не значит «исправлена». Исправление подтверждает retest.",
+    },
+    "cmp_possible_note": {
+        "en": "These findings are similar but not certain to be the same. Review them.",
+        "ru": "Находки похожи, но совпадение не доказано. Проверьте вручную.",
+    },
+    "cmp_caveats": {"en": "Limits of this comparison", "ru": "Ограничения сравнения"},
+    "cmp_none": {"en": "None", "ru": "Нет"},
+    "cmp_similar_to": {"en": "similar to", "ru": "похожа на"},
+    "area_tested_again": {
+        "en": "area tested again, finding not reported",
+        "ru": "область проверена снова, находка не заявлена",
+    },
+    "area_partly_tested": {
+        "en": "area only partly tested again",
+        "ru": "область проверена снова лишь частично",
+    },
+    "area_not_tested": {
+        "en": "no record that the area was tested again",
+        "ru": "нет записи о повторной проверке области",
+    },
+    "area_no_coverage_data": {
+        "en": "no coverage data, so it is unknown whether the area was tested again",
+        "ru": "нет данных о покрытии, неизвестно, проверялась ли область снова",
+    },
     # --- PDF export (viewer) ---
     "brand": {"en": "AI-Raider", "ru": "AI-Рейдер"},
     "pdf_doc_title": {

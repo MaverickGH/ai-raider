@@ -62,6 +62,11 @@ airaider (--target <target> | --target-list <path>) [options]
   Scan depth: `quick`, `standard`, or `deep`.
 </ParamField>
 
+<ParamField path="--triage-file" type="string">
+  Triage decisions to apply. Defaults to `.ai-raider/triage.yaml` when it exists, or
+  `AIRAIDER_TRIAGE_FILE`. See [Findings Lifecycle](/usage/findings-lifecycle).
+</ParamField>
+
 <ParamField path="--scope-mode" type="string" default="auto">
   Code scope mode: `auto` (enable PR diff-scope in CI/headless runs), `diff` (force changed-files scope), or `full` (disable diff-scope).
 </ParamField>
@@ -206,6 +211,26 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 
 | Code | Meaning |
 |------|---------|
-| 0 | Scan completed successfully (interactive mode always exits `0`; in headless mode, `0` means no vulnerabilities were found, or with `--fail-on`, none at or above the threshold; lower findings are still in the report) |
-| 1 | A fatal error occurred before or during the scan (e.g. missing environment variables, Docker unavailable, invalid config file, a paused scan, diff-scope resolution failure, or an unhandled error) |
-| 2 | Vulnerabilities found (headless mode only; with `--fail-on`, at least one finding at or above that severity) |
+| 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
+| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), or a paused scan with work left |
+| 2 | Headless: at least one finding counts |
+| 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
+
+A finding **counts** when it passes both filters, in this order:
+
+1. Triage: it is not triaged as `false_positive` or an unexpired `accepted_risk`.
+2. `--fail-on`: its severity is at or above the threshold. Without the flag every severity counts.
+
+Reports the agents withdrew never count. When several codes apply:
+
+| How the run ended | A finding counts | None counts |
+|-------------------|------------------|-------------|
+| Scan completed, or stopped at `--max-budget` | 2 | 0 |
+| Scan paused (budget, quota or rate limit) | 2 | 1 |
+| Retest, every verdict decided | 2 | 0, or 1 if it paused |
+| Retest, a verdict is inconclusive | 2 | 3 |
+
+In a retest, findings that were reproduced (`still_vulnerable`) are filtered the same way as new
+ones. A retest that paused or stopped early cannot prove a fix, so its unverified findings are
+inconclusive and it exits `3`; resume it to get the remaining verdicts. An invalid command line also
+exits `2`, before any run directory exists.

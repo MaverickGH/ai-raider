@@ -359,6 +359,7 @@ def test_a_paused_headless_run_never_exits_clean(
     state.vulnerability_reports = reports
     args = _args(
         run_name="paused-run",
+        resume=None,
         non_interactive=True,
         fail_on=fail_on,
         report_lang="en",

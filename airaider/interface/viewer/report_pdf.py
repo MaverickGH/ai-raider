@@ -50,6 +50,8 @@ from airaider.interface.viewer.transcript import (
     severity_counts,
 )
 from airaider.report.i18n import get_report_lang, set_report_lang, t
+from airaider.report.retest import load_retest_document
+from airaider.report.writer import triage_lines
 
 
 if TYPE_CHECKING:
@@ -652,6 +654,10 @@ def _finding_flowables(
         header.append(Paragraph("&nbsp;&nbsp;".join(meta_bits), styles["meta_inline"]))
 
     story: list[Flowable] = [KeepTogether(header)]
+    story.extend(
+        Paragraph(f"<b>{_esc(label)}:</b> {_esc(value)}", styles["meta_inline"])
+        for label, value in triage_lines(vuln)
+    )
     story.extend(_field_block(styles, t("description"), vuln.get("description")))
     story.extend(_field_block(styles, t("impact"), vuln.get("impact")))
     story.extend(_field_block(styles, t("technical_analysis"), vuln.get("technical_analysis")))
@@ -666,6 +672,50 @@ def _finding_flowables(
     story.extend(_field_block(styles, t("remediation"), remediation))
 
     story.append(Spacer(1, 22))
+    return story
+
+
+def _retest_flowables(
+    styles: dict[str, ParagraphStyle], document: dict[str, Any]
+) -> list[Flowable]:
+    """The retest section: original finding, verdict, date and evidence."""
+    run = document["original_run"].get("run_name") or "unknown"
+    counts = "&nbsp;&nbsp;".join(
+        f"<b>{_esc(t(f'retest_{verdict}'))}</b> {_esc(count)}"
+        for verdict, count in document["summary"].items()
+    )
+    story: list[Flowable] = [
+        PageBreak(),
+        _section(styles, t("retest_section")),
+        Spacer(1, 12),
+        Paragraph(_esc(t("retest_of_fmt").format(run=run)), styles["body"]),
+        Paragraph(counts, styles["body"]),
+    ]
+    for result in document["results"]:
+        verdict = t(f"retest_{result['verdict']}")
+        if result.get("reason"):
+            verdict = f"{verdict}. {t('retest_why_' + result['reason'])}"
+        title = f"{result['finding_id']}: {result.get('title') or t('untitled_finding')}"
+        story.append(Paragraph(_esc(title), styles["finding"]))
+        story.extend(
+            Paragraph(f"<b>{_esc(label)}:</b> {_esc(value)}", styles["meta_inline"])
+            for label, value in (
+                (t("retest_verdict"), verdict),
+                (t("retest_date"), result.get("date")),
+                (t("severity"), result.get("severity")),
+                (t("detected"), result.get("detected")),
+                (t("target"), result.get("target")),
+                (t("endpoint"), result.get("endpoint")),
+            )
+            if value
+        )
+        for key in ("original_evidence", "evidence", "control_evidence"):
+            if result.get(key):
+                label = t("retest_control" if key == "control_evidence" else f"retest_{key}")
+                story.append(Paragraph(_esc(label.upper()), styles["field_label"]))
+                # Body font rather than code: Courier has no Cyrillic glyphs.
+                story.append(Paragraph(_esc(result[key]), styles["body"]))
+        story.append(Spacer(1, 14))
     return story
 
 
@@ -730,6 +780,8 @@ def generate_report_pdf(run_dir: Path) -> bytes:
     story: list[Flowable] = []
     story.extend(_cover(styles, record, run_name))
     story.extend(_overview_flowables(styles, record, len(vulns), counts))
+    if (retest := load_retest_document(run_dir, record)) is not None:
+        story.extend(_retest_flowables(styles, retest))
 
     story.append(PageBreak())
     story.append(_section(styles, t("findings_section")))

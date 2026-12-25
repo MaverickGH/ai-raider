@@ -26,7 +26,8 @@
               "usage/cli",
               "usage/scan-modes",
               "usage/instructions",
-              "usage/viewer"
+              "usage/viewer",
+              "usage/findings-lifecycle"
             ]
           },
           {

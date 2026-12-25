@@ -249,6 +249,17 @@ Examples:
     )
 
     parser.add_argument(
+        "--triage-file",
+        type=str,
+        metavar="PATH",
+        help=(
+            "Triage decisions to apply (default: .ai-raider/triage.yaml when it exists; "
+            "env: AIRAIDER_TRIAGE_FILE). Findings triaged as false_positive or as an "
+            "unexpired accepted_risk stay in the reports but do not cause exit code 2."
+        ),
+    )
+
+    parser.add_argument(
         "--scope-mode",
         type=str,
         choices=["auto", "diff", "full"],
