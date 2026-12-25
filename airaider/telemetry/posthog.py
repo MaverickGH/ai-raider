@@ -22,12 +22,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_POSTHOG_PUBLIC_API_KEY = "phc_7rO3XRuNT5sgSKAl6HDIrWdSGh1COzxw0vxVIAR6vVZ"
-_POSTHOG_HOST = "https://us.i.posthog.com"
-
 
 def _is_enabled() -> bool:
-    return load_settings().telemetry.enabled
+    telemetry = load_settings().telemetry
+    return bool(telemetry.enabled and telemetry.posthog_host and telemetry.posthog_api_key)
 
 
 def _send(event: str, properties: dict[str, Any]) -> bool:
@@ -35,8 +33,10 @@ def _send(event: str, properties: dict[str, Any]) -> bool:
         logger.debug("posthog disabled; skipping event %s", event)
         return False
     try:
+        telemetry = load_settings().telemetry
+        host = (telemetry.posthog_host or "").rstrip("/")
         payload = {
-            "api_key": _POSTHOG_PUBLIC_API_KEY,
+            "api_key": telemetry.posthog_api_key,
             "event": event,
             "distinct_id": SESSION_ID,
             "properties": {
@@ -46,7 +46,7 @@ def _send(event: str, properties: dict[str, Any]) -> bool:
                 "$process_person_profile": False,
             },
         }
-        with requests.post(f"{_POSTHOG_HOST}/capture/", json=payload, timeout=SEND_TIMEOUT):
+        with requests.post(f"{host}/capture/", json=payload, timeout=SEND_TIMEOUT):
             pass
     except Exception:  # noqa: BLE001
         logger.debug("posthog send failed for event %s", event, exc_info=True)

@@ -6,9 +6,9 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, get_args
+from typing import TYPE_CHECKING, NoReturn, cast, get_args
 
-from airaider.config import apply_config_override
+from airaider.config import apply_config_override, load_settings
 from airaider.config.settings import DEFAULT_MAX_TURNS, ActionApprovalMode
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.engagement.run import (
@@ -17,7 +17,13 @@ from airaider.engagement.run import (
     require_in_policy,
     resume_policy,
 )
+from airaider.interface.change_trust import (
+    OVERRIDE_FLAG,
+    ChangeTrustError,
+    apply_change_trust,
+)
 from airaider.interface.scan_setup import attach_workspace_mount, build_targets_info
+from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.interface.update_check import self_update
 from airaider.interface.utils import (
     check_mountable_dir,
@@ -324,6 +330,24 @@ Examples:
     )
 
     parser.add_argument(
+        OVERRIDE_FLAG,
+        dest="trust_config_from_change",
+        action="store_true",
+        help="Use an --mcp-config or --config that lies inside the pull request under test. "
+        "Its author can then run programs on this machine and read the model key. "
+        "Without this flag such a scan stops with exit code 1.",
+    )
+
+    parser.add_argument(
+        "--protect-checkout",
+        dest="protect_checkout",
+        action="store_true",
+        help="Let the agents work in a disposable copy of local directories, so your files stay "
+        "unchanged. Their edits are saved as a patch in the run directory. Always on when the "
+        "scan tests a pull request.",
+    )
+
+    parser.add_argument(
         "--mcp-server",
         dest="mcp_server",
         action="append",
@@ -362,6 +386,28 @@ Examples:
             "approaches and ends the scan at it. 'pause' tells them nothing and parks every "
             "agent at the limit: in the TUI, send a message to continue with a higher limit; "
             "a headless run ends with status 'paused' and exit code 1, ready for --resume."
+        ),
+    )
+
+    parser.add_argument(
+        "--model-price",
+        dest="model_price",
+        metavar="MODEL=IN,OUT",
+        action="append",
+        help=(
+            "Price of a model in USD per million input and output tokens, for example "
+            "'openrouter/z-ai/glm-5.3=1.4,4.4' (repeatable). Used by --max-budget unless the "
+            "provider reports the real cost of a call."
+        ),
+    )
+
+    parser.add_argument(
+        "--allow-unpriced",
+        dest="allow_unpriced",
+        action="store_true",
+        help=(
+            "Run with --max-budget even when the cost of a model is unknown. Calls without a "
+            "cost do not count toward the limit, so the real spend is not capped."
         ),
     )
 
@@ -447,6 +493,14 @@ Examples:
             "use block, auto or off."
         )
 
+    from airaider.report.model_prices import parse_model_prices, run_prices
+
+    try:
+        run_prices.operator = parse_model_prices(";".join(args.model_price or []))
+        parse_model_prices(load_settings().llm.model_prices or "")
+    except ValueError as error:
+        parser.error(f"model price: {error}")
+
     if args.budget_policy == "pause" and args.max_budget_usd is None:
         parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")
 
@@ -497,8 +551,8 @@ Examples:
             parser.error(
                 f"--resume {args.resume}: missing {agents_path}. The run was "
                 f"persisted but never reached its first agent snapshot — "
-                f"there's nothing to resume from. Pick a fresh --run-name "
-                f"or remove --resume to start over with the same targets."
+                f"there's nothing to resume from. Start a new scan without "
+                f"--resume and give the targets again."
             )
     else:
         if not args.target and not args.target_list:
@@ -511,14 +565,33 @@ Examples:
             # start screen, where the user gives a target or a bare prompt
             # before the scan starts.
             args.needs_setup = True
+            _apply_change_trust(args)
             return args
 
         try:
             build_targets_info(args)
+        except ChangeTrustError as e:
+            _refuse_scan(e)
         except ValueError as e:
             parser.error(str(e))
 
+    _apply_change_trust(args)
     return args
+
+
+def _apply_change_trust(args: argparse.Namespace) -> None:
+    """Stop with exit code 1, not the parser's 2, which also means "findings"."""
+    try:
+        messages = apply_change_trust(args)
+    except ChangeTrustError as exc:
+        _refuse_scan(exc)
+    for message in messages:
+        sys.stderr.write(f"{message}\n")
+
+
+def _refuse_scan(problem: ChangeTrustError) -> NoReturn:
+    sys.stderr.write(f"Refusing to scan: {sanitize_terminal_text(problem)}\n")
+    raise SystemExit(1) from None
 
 
 def parse_skill_names(raw: str | None) -> list[str]:
@@ -578,8 +651,8 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         if not Path(cloned).expanduser().exists():
             parser.error(
                 f"--resume {args.resume}: cloned repo at {cloned} is missing. "
-                f"It was deleted between runs. Pick a fresh --run-name to "
-                f"re-clone, or restore the directory before resuming."
+                f"It was deleted between runs. Restore the directory, or start a "
+                f"new scan without --resume to clone it again."
             )
 
     if args.instruction is None:
@@ -627,6 +700,7 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         attach_workspace_mount(args)
     if state.get("diff_scope"):
         args.diff_scope = state.get("diff_scope")
+    args.protect_checkout = args.protect_checkout or bool(state.get("protect_checkout"))
     persisted_scan_mode = state.get("scan_mode")
     if persisted_scan_mode and args.scan_mode == "deep":
         args.scan_mode = persisted_scan_mode

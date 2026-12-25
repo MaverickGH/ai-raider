@@ -10,6 +10,7 @@ import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from airaider.config import load_settings
 from airaider.core.paths import latest_run_dir, runs_base_dir
 from airaider.interface.viewer.cli import _state_label, run_view
 from airaider.interface.viewer.server import serve
@@ -347,6 +348,7 @@ def test_feedback_records_telemetry_on_success(
 ) -> None:
     run_dir = _make_run(tmp_path, "fbtel", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch)
 
     sent: list[bool] = []
     monkeypatch.setattr("airaider.interface.viewer.auth.feedback_submit", lambda *_a: None)
@@ -411,6 +413,10 @@ def _get_status(url: str, *, cookie: str | None = None) -> int:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
+
+
+def _use_relay(monkeypatch: pytest.MonkeyPatch, app_url: str | None = "http://127.0.0.1:9") -> None:
+    monkeypatch.setattr(load_settings().viewer, "app_url", app_url)
 
 
 def _bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -515,7 +521,12 @@ def test_no_other_page_may_frame_the_viewer(
             except urllib.error.HTTPError as exc:
                 headers = exc.headers
             assert headers.get("X-Frame-Options") == "DENY", path
-            assert headers.get("Content-Security-Policy") == "frame-ancestors 'none'", path
+            policy = headers.get("Content-Security-Policy") or ""
+            assert "frame-ancestors 'none'" in policy, path
+            # The page may load only from this server, whatever a finding contains.
+            assert "default-src 'self'" in policy, path
+            assert "http" not in policy, path
+            assert headers.get("Referrer-Policy") == "no-referrer", path
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -524,6 +535,7 @@ def test_no_other_page_may_frame_the_viewer(
 def test_auth_status_reflects_expiry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = _make_run(tmp_path, "status", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch)
     monkeypatch.setattr(
         "airaider.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
     )
@@ -553,6 +565,7 @@ def test_auth_status_reflects_expiry(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_auth_mutations_require_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = _make_run(tmp_path, "authmut", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch)
     forgotten = {"value": False}
     monkeypatch.setattr(
         "airaider.interface.viewer.auth.forget", lambda: forgotten.update(value=True)
@@ -602,6 +615,7 @@ def test_report_send_requires_session_cookie(
 ) -> None:
     run_dir = _make_run(tmp_path, "report", status="completed", end_time="2026-01-01T00:00:00Z")
     _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch)
 
     # A verified machine token exists, but that alone must not authorize a caller.
     monkeypatch.setattr(
@@ -630,6 +644,7 @@ def test_report_send_rejects_live_run(tmp_path: Path, monkeypatch: pytest.Monkey
     # fail closed even for a verified, session-holding caller.
     run_dir = _make_run(tmp_path, "live", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch)
     monkeypatch.setattr(
         "airaider.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
     )
@@ -649,6 +664,7 @@ def test_historical_run_data_requires_verification(
     launched = _make_run(tmp_path, "launched", status="completed", end_time="2026-01-01T00:00:00Z")
     _make_run(tmp_path, "other", status="completed", end_time="2026-01-01T00:00:00Z")
     _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch)
 
     verified = {"value": False}
     monkeypatch.setattr("airaider.interface.viewer.auth.is_verified", lambda: verified["value"])
@@ -683,6 +699,7 @@ def test_runs_list_requires_session_and_verification(
     launched = _make_run(tmp_path, "launched", status="completed", end_time="2026-01-01T00:00:00Z")
     _make_run(tmp_path, "other", status="completed", end_time="2026-01-01T00:00:00Z")
     _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch)
 
     monkeypatch.setattr("airaider.interface.viewer.auth.is_verified", lambda: True)
 
@@ -710,6 +727,49 @@ def test_runs_list_requires_session_and_verification(
         httpd.server_close()
 
 
+def test_viewer_without_relay_is_local_and_ungated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launched = _make_run(tmp_path, "launched", status="completed", end_time="2026-01-01T00:00:00Z")
+    _make_run(tmp_path, "other", status="completed", end_time="2026-01-01T00:00:00Z")
+    _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch, None)
+    monkeypatch.setattr("airaider.interface.viewer.auth.read_auth", lambda: None)
+
+    def _no_network(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the viewer must not call out")
+
+    monkeypatch.setattr("requests.sessions.Session.request", _no_network)
+
+    httpd, url, token = serve(launched, open_browser=False)
+    try:
+        cookie = _session_cookie(url, token)
+        _, _, body = _get(f"{url}/api/capabilities", cookie=cookie)
+        assert json.loads(body) == {"can_steer": False, "relay": False}
+
+        # History needs the session, never an email.
+        _, _, body = _get(f"{url}/api/runs", cookie=cookie)
+        assert {run["name"] for run in json.loads(body)["runs"]} == {"launched", "other"}
+        assert _get_status(f"{url}/api/run?run=other", cookie=cookie) == 200
+        assert _get_status(f"{url}/api/run?run=other") == 403
+        _, _, body = _get(f"{url}/api/runs")
+        assert json.loads(body) == {"locked": True, "count": 2, "runs": []}
+
+        for path in (
+            "/api/auth/otp/start",
+            "/api/auth/otp/verify",
+            "/api/auth/forget",
+            "/api/report/send",
+            "/api/feedback",
+        ):
+            payload = {"email": "a@b.com", "code": "123456", "message": "hi"}
+            status, raw = _post(url, path, payload, cookie=cookie)
+            assert (status, json.loads(raw)) == (404, {"error": "relay_disabled"}), path
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_concurrent_servers_use_distinct_cookies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -719,6 +779,7 @@ def test_concurrent_servers_use_distinct_cookies(
     run_a = _make_run(tmp_path / "a", "run-a", status="running", end_time=None)
     run_b = _make_run(tmp_path / "b", "run-b", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
+    _use_relay(monkeypatch)
     monkeypatch.setattr(
         "airaider.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
     )

@@ -37,8 +37,13 @@ Configure AiRaider using environment variables or a config file.
   same provider as `AIRAIDER_LLM` (for example two `openrouter/` models), or behind
   the same `LLM_API_BASE`; the scan stops otherwise.
 
-  If LiteLLM can't price one of these models and the provider reports no cost,
-  its usage counts as `$0` against `--max-budget`.
+  With `--max-budget`, the scan refuses to start when the cost of one of these models
+  is [unknown](/usage/cli#models-without-a-known-price).
+</ParamField>
+
+<ParamField path="AIRAIDER_MODEL_PRICES" type="string">
+  Your own model prices, as `MODEL=INPUT,OUTPUT` in USD per million tokens, separated by `;`.
+  Same as [`--model-price`](/usage/cli), which wins when both name a model.
 </ParamField>
 
 <ParamField path="LLM_API_KEY" type="string">
@@ -168,38 +173,30 @@ These settings belong to the check described in [Action approvals](/usage/action
   Postman API key (`PMAK-…`). Enables fetching Postman collections by id as a target (`postman://<collection-uid>`), and Postman environments (`postman://<collection-uid>?env=<environment-uid>`) to resolve collection variables. Not needed when passing a local collection export file.
 </ParamField>
 
-<ParamField path="AIRAIDER_TELEMETRY" default="1" type="string">
-  Telemetry toggle. Set to `0`, `false`, `no`, or `off` to disable telemetry (PostHog, Scarf, OTEL).
+<ParamField path="AIRAIDER_TELEMETRY" default="0" type="string">
+  Set to `1` to send usage events to your own analytics. Nothing is sent unless you also set a destination: `AIRAIDER_POSTHOG_HOST` with `AIRAIDER_POSTHOG_API_KEY`, or `AIRAIDER_SCARF_ENDPOINT`. See [What leaves your machine](/advanced/network).
+</ParamField>
+
+<ParamField path="AIRAIDER_NO_UPDATE_CHECK" type="string">
+  Set to `1` to stop the daily check for a newer release. The check never runs in CI.
+</ParamField>
+
+<ParamField path="LITELLM_LOCAL_MODEL_COST_MAP" type="string">
+  Set to `True` to use the model prices that ship with LiteLLM instead of downloading the current list at start. Set it in the environment, not in the config file. New models then have no price, and a scan with `--max-budget` refuses to start on them unless you give one.
+</ParamField>
+
+<ParamField path="AIRAIDER_APP_URL" type="string">
+  Base URL of your own relay for the viewer's email features: verification, encrypted report delivery and feedback. With a relay, past runs in the viewer need a verified email. Unset by default: these features are hidden and the viewer contacts no server.
 </ParamField>
 
 <ParamField path="AIRAIDER_SKILLS_DIR" type="string">
   Extra skill directories, separated by the OS path separator (`:` on Linux and macOS). Each directory uses the `<category>/<name>.md` layout of the built-in skills. Skills in these directories replace built-in skills with the same path. `--skills-dir` adds directories in front of this list. See [Skills](/advanced/skills#add-your-own-skills).
 </ParamField>
 
-<ParamField path="TRACELOOP_BASE_URL" type="string">
-  OTLP/Traceloop base URL for remote OpenTelemetry export. If unset, AiRaider keeps traces local only.
-</ParamField>
-
-<ParamField path="TRACELOOP_API_KEY" type="string">
-  API key used for remote trace export. Remote export is enabled only when both `TRACELOOP_BASE_URL` and `TRACELOOP_API_KEY` are set.
-</ParamField>
-
-<ParamField path="TRACELOOP_HEADERS" type="string">
-  Optional custom OTEL headers (JSON object or `key=value,key2=value2`). Useful for Langfuse or custom/self-hosted OTLP gateways.
-</ParamField>
-
-When remote OTEL vars are not set, AiRaider still writes complete run telemetry locally to:
-
-```bash
-ai-raider_runs/<run_name>/events.jsonl
-```
-
-When remote vars are set, AiRaider dual-writes telemetry to both local JSONL and the remote OTEL endpoint.
-
 ## Docker Configuration
 
-<ParamField path="AIRAIDER_IMAGE" default="ghcr.io/usestrix/strix-sandbox:1.3.0" type="string">
-  Docker image to use for the sandbox container.
+<ParamField path="AIRAIDER_IMAGE" default="ai-raider-sandbox:0.1.0" type="string">
+  Docker image to use for the sandbox container. Build the default image with `./containers/build-sandbox.sh`.
 </ParamField>
 
 <ParamField path="DOCKER_HOST" type="string">
@@ -222,7 +219,7 @@ When remote vars are set, AiRaider dual-writes telemetry to both local JSONL and
 
 ## Config File
 
-AiRaider stores configuration in `~/.airaider/cli-config.json`. You can also specify a custom config file:
+AiRaider stores configuration in `~/.ai-raider/cli-config.json`. You can also specify a custom config file:
 
 ```bash
 ai-raider --target ./app --config /path/to/config.json

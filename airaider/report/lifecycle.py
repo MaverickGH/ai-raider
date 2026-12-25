@@ -52,26 +52,49 @@ class RunFilesError(ValueError):
 # --- triage state of findings -------------------------------------------------------
 
 _active: TriageStore | None = None
+_active_source: dict[str, Any] | None = None
 
 
-def set_active_triage(store: TriageStore | None) -> None:
-    """Set the decisions this process applies.
+def set_active_triage(store: TriageStore | None, source: dict[str, Any] | None = None) -> None:
+    """Set the decisions this process applies, and where they came from (for run.json).
 
     Loaded once, before the scan starts: the agent may be able to write to the project
     directory, and must not be able to triage its own findings mid-run.
     """
-    global _active  # noqa: PLW0603
-    _active = store
+    global _active, _active_source
+    _active, _active_source = store, source
 
 
 def active_triage() -> TriageStore | None:
     return _active
 
 
-def _triage_view(entry: TriageEntry, today: date) -> dict[str, Any]:
+def active_triage_source() -> dict[str, Any] | None:
+    return _active_source
+
+
+_SEVERITIES = ("none", "info", "low", "medium", "high", "critical")
+
+
+def _severity_objection(entry: TriageEntry, severity: Any) -> str | None:
+    """Why the severity keeps a decision from hiding this finding, if it does.
+
+    Someone who accepted a low finding did not accept a critical one in the same place.
+    """
+    decided, found = entry.severity.lower(), str(severity or "").strip().lower()
+    if decided not in _SEVERITIES:
+        return "severity_unknown"
+    if found not in _SEVERITIES or _SEVERITIES.index(found) > _SEVERITIES.index(decided):
+        return "severity_raised"
+    return None
+
+
+def _triage_view(entry: TriageEntry, today: date, severity: Any) -> dict[str, Any]:
+    suppresses = entry.suppresses(today)
+    objection = _severity_objection(entry, severity) if suppresses else None
     view: dict[str, Any] = {
         "state": entry.state,
-        "active": not entry.suppresses(today),
+        "active": not suppresses or objection is not None,
         "reason": entry.reason,
         "author": entry.author,
         "date": entry.decided.isoformat(),
@@ -83,6 +106,8 @@ def _triage_view(entry: TriageEntry, today: date) -> dict[str, Any]:
         view["note"] = "expired"
     elif entry.state == FIXED:
         view["note"] = "observed_again"
+    elif objection:
+        view["note"] = objection
     return view
 
 
@@ -91,11 +116,13 @@ def annotate(
     store: TriageStore | None,
     *,
     today: date | None = None,
+    run: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return copies of *reports* carrying ``fingerprint`` and, with a store, ``triage``.
 
     Only a certain match takes over a decision. A possible match stays active and
-    names the decision it resembles.
+    names the decision it resembles. With *run*, a decision made about a finding of that
+    very run applies to it even if its identity is too weak to carry over to other runs.
     """
     identities = identify_all(reports)
     clean = [{k: v for k, v in report.items() if k not in DERIVED_KEYS} for report in reports]
@@ -106,9 +133,16 @@ def annotate(
 
     day = today or utc_today()
     same, possible = match_identities([entry.identity for entry in store.entries], identities)
+    own = {(entry.run, entry.fingerprint): n for n, entry in enumerate(store.entries)}
     for index, report in enumerate(clean):
+        if (
+            run
+            and (hit := own.get((f"{run}/{report.get('id')}", report["fingerprint"]))) is not None
+        ):
+            same[index] = hit
         if index in same:
-            report["triage"] = _triage_view(store.entries[same[index]], day)
+            entry = store.entries[same[index]]
+            report["triage"] = _triage_view(entry, day, report.get("severity"))
             continue
         view: dict[str, Any] = {"state": OPEN, "active": True}
         if index in possible:
@@ -206,6 +240,14 @@ def _withdrawn(record: dict[str, Any]) -> dict[str, str]:
     return withdrawn
 
 
+def without_withdrawn(
+    record: dict[str, Any], findings: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Drop reports an agent withdrew. Ids are never reissued, so a listed one is stale."""
+    withdrawn = _withdrawn(record)
+    return [finding for finding in findings if str(finding.get("id")) not in withdrawn]
+
+
 def load_run(run_dir: Path) -> RunFiles:
     """Read a finished run's record, findings and coverage."""
     record_path = run_record_path(run_dir)
@@ -240,17 +282,14 @@ def load_run(run_dir: Path) -> RunFiles:
         filed = summary.get("findings_filed") if isinstance(summary, dict) else 0
         if filed:
             raise RunFilesError(f"{findings_path} is missing, but the run filed {filed} finding(s)")
-    # Ids are never reissued, so an index that still lists a withdrawn id is a stale one.
-    withdrawn = _withdrawn(record)
-    findings = [finding for finding in findings if finding["id"] not in withdrawn]
     return RunFiles(
         path=run_dir,
         name=str(record.get("run_name") or run_dir.name),
         record=record,
-        findings=findings,
+        findings=without_withdrawn(record, findings),
         coverage=coverage,
         warnings=warnings,
-        withdrawn=withdrawn,
+        withdrawn=_withdrawn(record),
     )
 
 

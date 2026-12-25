@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from agents.usage import Usage, deserialize_usage, serialize_usage
 
+from airaider.config import codex, load_settings
+from airaider.report.model_prices import fixed_price
 from airaider.report.pricing import resolve_litellm_model
 
 
@@ -21,12 +24,25 @@ class LLMUsageLedger:
         self._agent_usage: dict[str, Usage] = {}
         self._agent_metadata: dict[str, dict[str, str]] = {}
         self._agent_estimated_cost: dict[str, float] = {}
-        self._observed_cost = 0.0
-        self._estimated_cost = 0.0
-        self._has_observed_cost = False
+        self._reset_costs()
         # When True, tokens are still tracked but cost stays $0 — the run is on a
-        # model subscription, so there is no metered per-token charge to report.
+        # model subscription, so there is no metered per-token charge to report. A
+        # separate dedupe model on a paid API is still charged.
         self.zero_cost = False
+
+    def _reset_costs(self) -> None:
+        # Spend and request counts restored from an earlier part of the run.
+        self._prior_cost = 0.0
+        self._prior_priced = 0
+        self._prior_unpriced = 0
+        # LiteLLM reports each call it makes through a callback. Calls that do not
+        # go through it (SDK-native OpenAI) are only ever estimated here, so the
+        # two are kept apart: one reported call must not hide the estimated ones.
+        self._observed_cost = 0.0
+        self._observed_priced = 0
+        self._observed_unpriced = 0
+        self._estimated: dict[bool, _Estimate] = {True: _Estimate(), False: _Estimate()}
+        self._acknowledged_unpriced = 0
 
     def record(
         self,
@@ -37,6 +53,9 @@ class LLMUsageLedger:
         model: str | None = None,
     ) -> bool:
         if usage is None or not _usage_has_activity(usage):
+            # A reply without token counts was still billed.
+            if not self._is_free(model) and not _reports_through_litellm(model):
+                self._estimated[False].unpriced += 1
             return False
 
         normalized_agent_id = str(agent_id or "unknown")
@@ -49,32 +68,70 @@ class LLMUsageLedger:
         if model:
             metadata["model"] = model
 
-        if not self.zero_cost:
-            estimated = _estimate_litellm_cost(usage, model)
-            if estimated:
-                self._estimated_cost += estimated
-                self._agent_estimated_cost[normalized_agent_id] = (
-                    self._agent_estimated_cost.get(normalized_agent_id, 0.0) + estimated
-                )
+        estimated = 0.0 if self._is_free(model) else _estimate_litellm_cost(usage, model)
+        tally = self._estimated[_reports_through_litellm(model)]
+        requests = max(1, _int_or_zero(usage.requests))
+        if estimated is None:
+            tally.unpriced += requests
+        else:
+            tally.priced += requests
+            tally.cost += estimated
+        if estimated:
+            self._agent_estimated_cost[normalized_agent_id] = (
+                self._agent_estimated_cost.get(normalized_agent_id, 0.0) + estimated
+            )
 
         return True
+
+    def _is_free(self, model: str | None) -> bool:
+        if self.zero_cost and not _is_paid_dedupe_model(model):
+            return True
+        price = fixed_price(model)
+        return price is not None and price.is_free
 
     def record_observed_cost(self, cost: float) -> None:
         if self.zero_cost:
             return
-        if isinstance(cost, int | float) and cost > 0:
+        if isinstance(cost, int | float) and cost >= 0:
             self._observed_cost += float(cost)
-            self._has_observed_cost = True
+            self._observed_priced += 1
+
+    def record_unpriced_request(self) -> None:
+        if not self.zero_cost:
+            self._observed_unpriced += 1
+
+    def acknowledge_unpriced(self) -> None:
+        self._acknowledged_unpriced = self.unpriced_requests
+
+    @property
+    def _has_callback(self) -> bool:
+        return bool(self._observed_priced or self._observed_unpriced)
+
+    @property
+    def priced_requests(self) -> int:
+        routed = self._observed_priced if self._has_callback else self._estimated[True].priced
+        return self._prior_priced + self._estimated[False].priced + routed
+
+    @property
+    def unpriced_requests(self) -> int:
+        """Finished calls that are missing from :attr:`total_cost`."""
+        routed = self._observed_unpriced if self._has_callback else self._estimated[True].unpriced
+        return self._prior_unpriced + self._estimated[False].unpriced + routed
+
+    @property
+    def new_unpriced_requests(self) -> int:
+        return max(0, self.unpriced_requests - self._acknowledged_unpriced)
 
     @property
     def total_cost(self) -> float:
-        if self.zero_cost:
-            return 0.0
-        return _round_cost(self._observed_cost if self._has_observed_cost else self._estimated_cost)
+        routed = self._observed_cost if self._has_callback else self._estimated[True].cost
+        return _round_cost(self._prior_cost + self._estimated[False].cost + routed)
 
     def to_record(self) -> dict[str, Any]:
         record = serialize_usage(self._total_usage)
         record["cost"] = self.total_cost
+        record["priced_requests"] = self.priced_requests
+        record["unpriced_requests"] = self.unpriced_requests
         record["agents"] = []
 
         weights = self._cost_weights()
@@ -120,9 +177,7 @@ class LLMUsageLedger:
         self._agent_usage.clear()
         self._agent_metadata.clear()
         self._agent_estimated_cost.clear()
-        self._observed_cost = 0.0
-        self._estimated_cost = 0.0
-        self._has_observed_cost = False
+        self._reset_costs()
 
         if not isinstance(raw_usage, dict):
             return
@@ -133,9 +188,10 @@ class LLMUsageLedger:
             logger.exception("Failed to hydrate aggregate llm_usage from run.json")
             self._total_usage = Usage()
 
-        persisted_cost = _float_or_zero(raw_usage.get("cost"))
-        self._observed_cost = persisted_cost
-        self._estimated_cost = persisted_cost
+        self._prior_cost = _float_or_zero(raw_usage.get("cost"))
+        self._prior_priced = _int_or_zero(raw_usage.get("priced_requests"))
+        self._prior_unpriced = _int_or_zero(raw_usage.get("unpriced_requests"))
+        self.acknowledge_unpriced()
 
         for raw_agent in raw_usage.get("agents") or []:
             if not isinstance(raw_agent, dict):
@@ -163,6 +219,26 @@ class LLMUsageLedger:
             self._agent_metadata[agent_id] = metadata
 
 
+@dataclass
+class _Estimate:
+    cost: float = 0.0
+    priced: int = 0
+    unpriced: int = 0
+
+
+def _reports_through_litellm(model: str | None) -> bool:
+    """Whether calls to ``model`` go through LiteLLM and its cost callback."""
+    name = (model or "").strip().lower()
+    if "/" not in name or codex.subscription_model(name):
+        return False
+    return not name.startswith(("openai/", "any-llm/"))
+
+
+def _is_paid_dedupe_model(model: str | None) -> bool:
+    dedupe = (load_settings().dedupe.model or "").strip()
+    return bool(dedupe) and model == dedupe and not codex.subscription_model(dedupe)
+
+
 def _resolve_total_tokens(usage: Usage) -> int:
     total = max(0, int(usage.total_tokens or 0))
     if total > 0:
@@ -183,6 +259,10 @@ def _usage_has_activity(usage: Usage) -> bool:
 
 
 def _estimate_litellm_cost(usage: Usage, model: str | None) -> float | None:
+    price = fixed_price(model)
+    if price is not None:
+        return price.cost(_int_or_zero(usage.input_tokens), _int_or_zero(usage.output_tokens))
+
     litellm_model = _litellm_model_name(model)
     if not litellm_model:
         return None

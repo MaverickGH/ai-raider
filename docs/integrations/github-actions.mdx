@@ -40,6 +40,8 @@ Both outputs are set even when the step fails. Runs left in the workspace by ear
 
 `fail-on: high` (or `critical`, `medium`, `low`, `info`) fails the job only on findings at or above that severity. Leave it out to fail on any finding. Lower findings still appear in the report, and a [triage file](/usage/findings-lifecycle) is applied first.
 
+`max-budget` (default `10`) needs to know what the model costs. If it is unknown, the step fails before the scan starts. Set `model-price: "MODEL=INPUT,OUTPUT"` (USD per million tokens), or `allow-unpriced: "true"` to run without an effective cost cap. See [Models without a known price](/usage/cli#models-without-a-known-price).
+
 ## Running the CLI Yourself
 
 ```yaml .github/workflows/security.yml
@@ -57,7 +59,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install AiRaider
-        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+        run: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e .
 
       - name: Run Security Scan
         env:
@@ -81,9 +83,11 @@ The workflow fails when vulnerabilities are found:
 
 | Code | Result |
 |------|--------|
-| 0 | Pass — No vulnerabilities (with `--fail-on`, none at or above the threshold) |
-| 1 | Fail — The scan could not run, stopped on an error, or paused with work left |
-| 2 | Fail — Vulnerabilities found |
+| 0 | Pass — The scan finished and found no vulnerabilities (with `--fail-on`, none at or above the threshold) |
+| 1 | Fail — The scan could not run or did not finish: an error, a model refusal, a reached `max-budget`, or a pause |
+| 2 | Fail — Vulnerabilities found, whether or not the scan finished |
+
+A scan cut off by `max-budget` fails the job. If this happens often, raise the budget or scan fewer files. The log and the report say why the scan is incomplete.
 
 Add `--fail-on high` (or `critical`, `medium`, `low`) to fail only on findings at or above that severity. Lower findings still appear in the report, so a passing run is not necessarily finding-free.
 
@@ -101,4 +105,8 @@ Use `quick` mode for PRs to keep feedback fast. Schedule `deep` scans nightly.
 
 <Note>
 For pull_request workflows, AiRaider automatically uses changed-files diff-scope in CI/headless runs. If diff resolution fails, ensure full history is fetched (`fetch-depth: 0`) or set `--diff-base`.
+</Note>
+
+<Note>
+In pull requests, triage decisions come from the base branch. Decisions added in the pull request are listed and ignored. See [Triage in pull requests](/usage/findings-lifecycle#triage-in-pull-requests).
 </Note>

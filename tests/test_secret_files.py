@@ -1,18 +1,16 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import stat
 import sys
-from typing import TYPE_CHECKING
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import pytest
 
 from airaider.utils.secret_files import SECRET_FILE_MODE, write_secret_text
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 posix_only = pytest.mark.skipif(
@@ -45,15 +43,24 @@ def test_a_permissive_umask_cannot_widen_the_file(tmp_path: Path) -> None:
         os.umask(previous)
 
 
-@posix_only
-def test_a_stale_temporary_does_not_leak_its_mode(tmp_path: Path) -> None:
-    target = tmp_path / "auth.json"
-    stale = target.with_suffix(target.suffix + ".tmp")
-    stale.write_text("leftover", encoding="utf-8")
-    stale.chmod(0o666)
+def _save_often(path: str, number: int) -> list[str]:
+    errors = []
+    for _ in range(100):
+        try:
+            write_secret_text(Path(path), json.dumps({"k": str(number) * 20_000}))
+            json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(type(exc).__name__)
+    return errors
 
-    write_secret_text(target, "{}")
-    assert stat.S_IMODE(target.stat().st_mode) == SECRET_FILE_MODE
+
+def test_two_processes_can_save_the_same_file(tmp_path: Path) -> None:
+    """With one shared temporary name, runs starting together broke each other's config."""
+    target = tmp_path / "cli-config.json"
+    with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn")) as pool:
+        jobs = [pool.submit(_save_often, str(target), number) for number in (1, 2)]
+        assert [job.result() for job in jobs] == [[], []]
+    assert [path.name for path in tmp_path.iterdir()] == [target.name]
 
 
 def test_overwriting_an_existing_record_keeps_it_restricted(tmp_path: Path) -> None:

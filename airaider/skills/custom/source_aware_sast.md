@@ -72,8 +72,7 @@ Use Semgrep as the default static triage pass:
 semgrep scan --config p/default --config p/golang --config p/secrets \
   --metrics=off --json --output /workspace/.source-aware/semgrep.json .
 
-# If you choose auto config, do not combine it with --metrics=off
-semgrep scan --config auto --json --output /workspace/.source-aware/semgrep-auto.json .
+# Do not use --config auto: it only runs with metrics on, which reports the project to Semgrep
 ```
 
 If diff scope is active, restrict to changed files first, then expand only when needed.

@@ -1,0 +1,124 @@
+"""Start local MCP servers outside of a checkout whose author is not trusted.
+
+A stdio MCP server runs on the host. Launchers such as ``npx`` and ``uvx`` read settings
+(``.npmrc``, ``uv.toml``, ``package.json``) from the directory they start in and from its
+parents. In a scan of a proposed change that directory belongs to the author of the change,
+so the servers start in an empty private one instead.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from airaider.tools.mcp.config import McpConnectionConfig
+
+
+class McpLaunchError(ValueError):
+    """A server would run a file that the author of the change controls."""
+
+
+@dataclass(frozen=True)
+class IsolatedLaunch:
+    """Where servers start, and how paths in their configuration are read from there."""
+
+    directory: Path
+    # Relative paths in the configuration are meant from here.
+    origin: Path
+    untrusted: Callable[[Path], bool]
+    trust_change: bool = False
+
+    def prepare(self, config: McpConnectionConfig) -> tuple[McpConnectionConfig, list[str]]:
+        """The server as it is started, and what to tell the user about it."""
+        if config.transport != "stdio" or not config.command:
+            return config, []
+        notes: list[str] = []
+        command = self._command(config, notes)
+        args = [self._argument(config.name, argument, notes) for argument in config.args]
+        notes += [
+            f"MCP server {config.name}: the relative path in the variable {name} is read from an "
+            "empty directory in this scan; write an absolute path"
+            for name, value in config.env.items()
+            if any(_dotted(part) for part in value.split(os.pathsep))
+        ]
+        return config.model_copy(update={"command": command, "args": args}), notes
+
+    def _command(self, config: McpConnectionConfig, notes: list[str]) -> str:
+        command = os.path.expanduser(config.command or "")  # noqa: PTH111 - must stay a string
+        if os.path.dirname(command):  # noqa: PTH120 - "./run" and "run" differ
+            found: Path | None = self.origin / command
+            command = str(found)
+        else:
+            path = shutil.which(command, path=config.env.get("PATH"))
+            found = self.origin / path if path else None
+        if found is not None and self.untrusted(found):
+            self._refuse(f"MCP server {config.name}: the command {found}", notes)
+        return command
+
+    def _argument(self, name: str, argument: str, notes: list[str]) -> str:
+        option, separator, value = argument.partition("=")
+        if not (separator and option.startswith("-")):
+            option, separator, value = "", "", argument
+        path = self.origin / value
+        if _dotted(value):
+            if self.untrusted(path):
+                self._refuse(f"MCP server {name}: the relative path {argument}", notes)
+            return f"{option}{separator}{path.resolve()}"
+        if not value or value.startswith("-"):
+            return argument
+        if os.path.isabs(value):  # noqa: PTH117
+            if self.untrusted(path):
+                notes.append(
+                    f"MCP server {name}: {argument} lies inside the change under test. That is "
+                    "safe for data the server reads, not for a program it runs"
+                )
+            return argument
+        if path.is_file():
+            if not self.untrusted(path):
+                return f"{option}{separator}{path.resolve()}"
+            # May be a package name that the change copied, so it is only reported.
+            notes.append(
+                f"MCP server {name}: a file {value} exists in the change under test. It is not "
+                "used, because the server starts in an empty directory"
+            )
+        return argument
+
+    def _refuse(self, what: str, notes: list[str]) -> None:
+        problem = f"{what} lies inside the change under test, whose author can edit it"
+        if not self.trust_change:
+            raise McpLaunchError(
+                f"{problem}. Use a program outside the checkout. For a directory that the server "
+                "only reads, write the absolute path"
+            )
+        notes.append(problem)
+
+
+def _dotted(value: str) -> bool:
+    return value in (".", "..") or value.startswith(("./", "../"))
+
+
+_isolation: IsolatedLaunch | None = None
+
+
+def set_isolated_launch(isolation: IsolatedLaunch | None) -> None:
+    """Set for the scan that starts now; ``None`` keeps the current directory."""
+    global _isolation  # noqa: PLW0603
+    _isolation = isolation
+
+
+def launch_settings(config: McpConnectionConfig) -> tuple[McpConnectionConfig, Path | None]:
+    """The configuration to start *config* with, and its working directory if not the current."""
+    if _isolation is None:
+        return config, None
+    # The checkout may have changed since the scan was accepted, so paths are checked again.
+    return _isolation.prepare(config)[0], _isolation.directory
+
+
+__all__ = ["IsolatedLaunch", "McpLaunchError", "launch_settings", "set_isolated_launch"]

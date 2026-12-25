@@ -5,6 +5,9 @@ from __future__ import annotations
 import shlex
 from typing import TYPE_CHECKING, Any
 
+from airaider.interface.terminal_text import sanitize_terminal_text
+from airaider.report.unfinished import unfinished_line
+
 
 if TYPE_CHECKING:
     import argparse
@@ -20,6 +23,11 @@ _CAUSES = {
         "The LLM provider kept rejecting calls with a rate limit.",
         "Wait for the limit to clear",
     ),
+    "budget_unknown": (
+        "The LLM provider returned no cost, so --max-budget could not be enforced.",
+        "Give the model's price with --model-price, or accept a limit that misses these calls "
+        "with --allow-unpriced",
+    ),
     "budget": (
         "The scan reached its --max-budget limit.",
         "Pick a limit above what is already spent",
@@ -31,6 +39,22 @@ def is_paused(run_record: Mapping[str, Any]) -> bool:
     return run_record.get("status") == "paused"
 
 
+def stop_notice(run_record: Mapping[str, Any]) -> str | None:
+    """Why a run ended before its final report, and what to change. None when it finished."""
+    line = unfinished_line(run_record)
+    if line is None:
+        return None
+    stop = run_record.get("stop")
+    stop = stop if isinstance(stop, dict) else {}
+    lines = [line]
+    if detail := " ".join(str(stop.get("detail") or "").split()):
+        lines.append(sanitize_terminal_text(detail[:300]))
+    if stop.get("reason") in ("budget_unknown", "budget_exceeded"):
+        reason = "budget" if stop["reason"] == "budget_exceeded" else "budget_unknown"
+        lines.append(f"{_CAUSES[reason][1]}, and resume it.")
+    return "\n".join(lines)
+
+
 def resume_command(args: argparse.Namespace, reason: str) -> str:
     """The command that continues the run, with the options a resume does not restore."""
     parts = ["ai-raider", "-n", "--resume", str(args.run_name)]
@@ -39,6 +63,10 @@ def resume_command(args: argparse.Namespace, reason: str) -> str:
         parts += ["--max-budget", "<higher limit>" if reason == "budget" else repr(max_budget)]
         if getattr(args, "budget_policy", "stop") != "stop":
             parts += ["--budget-policy", args.budget_policy]
+    for price in getattr(args, "model_price", None) or []:
+        parts += ["--model-price", price]
+    if getattr(args, "allow_unpriced", False):
+        parts.append("--allow-unpriced")
     if fail_on := getattr(args, "fail_on", None):
         parts += ["--fail-on", fail_on]
     if triage_file := getattr(args, "triage_file", None):
@@ -57,8 +85,10 @@ def pause_notice(args: argparse.Namespace, run_record: Mapping[str, Any]) -> str
     cause, action = _CAUSES.get(reason, ("The scan is paused.", "Fix the cause"))
     detail = " ".join(str(pause.get("detail") or "").split())
     lines = [cause]
-    if detail and reason != "budget":
-        lines.append(f"Provider message: {detail[:300]}")
+    if detail and reason == "budget_unknown":
+        lines.append(detail)
+    elif detail and reason != "budget":
+        lines.append(f"Provider message: {sanitize_terminal_text(detail[:300])}")
     lines += [
         "The scan is not finished. Findings and agent progress are saved.",
         f"{action}, then continue with:",

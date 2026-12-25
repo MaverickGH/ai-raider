@@ -29,6 +29,7 @@ from airaider.report.lifecycle import (
     check_findings,
     proves_absence,
 )
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 
 
@@ -250,7 +251,7 @@ class RetestSession:
         """
         atomic_write_text(
             run_dir / RETEST_FINDINGS_FILENAME,
-            json.dumps(self.findings, ensure_ascii=False, indent=2),
+            json.dumps(mask_data(self.findings), ensure_ascii=False, indent=2),
         )
         path = runtime_state_dir(run_dir) / "retest_input.json"
         atomic_write_text(path, json.dumps(self.testable, ensure_ascii=False, indent=2))
@@ -259,7 +260,8 @@ class RetestSession:
 
 def write_retest(run_dir: Path, document: dict[str, Any]) -> None:
     atomic_write_text(
-        run_dir / RETEST_FILENAME, json.dumps(document, ensure_ascii=False, indent=2, default=str)
+        run_dir / RETEST_FILENAME,
+        json.dumps(mask_data(document), ensure_ascii=False, indent=2, default=str),
     )
 
 

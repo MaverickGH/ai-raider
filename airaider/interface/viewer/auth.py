@@ -1,8 +1,11 @@
 """Viewer email verification state and the relay client.
 
-The local viewer proxies email verification and encrypted-report delivery to
-the AiRaider relay (``AIRAIDER_APP_URL``). The browser never talks to the relay
-directly, and the report password generated locally is never sent to it.
+Everything here is off unless the operator names a relay in ``AIRAIDER_APP_URL``.
+Without one the viewer contacts no server and run history needs no email.
+
+With a relay, the local viewer proxies email verification and encrypted-report
+delivery to it. The browser never talks to the relay directly, and the report
+password generated locally is never sent to it.
 
 State lives in ``~/.ai-raider/viewer-auth.json`` (0600). ``is_verified`` is a local
 flag that unlocks browsing the run history list; the relay still enforces token
@@ -130,7 +133,17 @@ def forget() -> None:
 
 
 def _app_url() -> str:
-    return load_settings().viewer.app_url.rstrip("/")
+    return (load_settings().viewer.app_url or "").strip().rstrip("/")
+
+
+def relay_configured() -> bool:
+    """True when the operator set a relay; without one no relay feature exists."""
+    return bool(_app_url())
+
+
+def history_unlocked() -> bool:
+    """Whether past runs are readable. Only a relay puts them behind an email."""
+    return not relay_configured() or is_verified()
 
 
 def _post_json(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int, dict[str, Any]]:
@@ -140,7 +153,10 @@ def _post_json(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int
     error responses (4xx/5xx) are returned as (status, body) for the caller to
     map, not raised.
     """
-    url = f"{_app_url()}{path}"
+    base_url = _app_url()
+    if not base_url:
+        raise RelayError("relay_disabled")
+    url = f"{base_url}{path}"
     try:
         with requests.post(
             url,
@@ -253,10 +269,12 @@ __all__ = [
     "RelayError",
     "feedback_submit",
     "forget",
+    "history_unlocked",
     "is_verified",
     "otp_start",
     "otp_verify",
     "read_auth",
+    "relay_configured",
     "report_send",
     "write_auth",
 ]

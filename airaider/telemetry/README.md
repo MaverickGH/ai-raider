@@ -1,37 +1,35 @@
-### Overview
+# Telemetry
 
-To help make AiRaider better for everyone, we collect anonymized data that helps us understand how to better improve our AI security agent for our users, guide the addition of new features, and fix common errors and bugs. This feedback loop is crucial for improving AiRaider's capabilities and user experience.
+AI-Raider sends no telemetry. It is off by default, and the package contains no destination and no
+key, so turning it on is not enough to send anything.
 
-We use [PostHog](https://posthog.com), an open-source analytics platform, for data collection and analysis, along with [Scarf](https://scarf.sh). Our telemetry implementation is fully transparent - you can review the source code ([posthog.py](https://github.com/MaverickGH/ai-raider/blob/main/airaider/telemetry/posthog.py), [scarf.py](https://github.com/MaverickGH/ai-raider/blob/main/airaider/telemetry/scarf.py)) to see exactly what we track.
+The code stays for teams that run many scans and want usage events in their own analytics. An event
+leaves the machine only when both conditions hold:
 
-### Telemetry Policy
+1. `AIRAIDER_TELEMETRY=1` is set.
+2. You name a destination that you control:
 
-Privacy is our priority. All collected data is anonymized by default. Each session gets a random UUID that is not persisted or tied to you. Your code, scan targets, vulnerability details, and findings always remain private and are never collected.
+| Variable | Destination |
+|----------|-------------|
+| `AIRAIDER_POSTHOG_HOST` and `AIRAIDER_POSTHOG_API_KEY` | Your PostHog project ([posthog.py](posthog.py)) |
+| `AIRAIDER_SCARF_ENDPOINT` | Your Scarf gateway ([scarf.py](scarf.py)) |
 
-### What We Track
+## What an event contains
 
-We collect only very **basic** usage data including:
+- **System:** OS, architecture, Python version, AI-Raider version, and a random id for the process.
+- **Scan:** mode, whitebox or blackbox, interactive or not, whether instructions were given, whether
+  this is the first run on the machine, duration, and how the scan ended.
+- **Model:** the model name, whether it runs on an API key or a subscription, request and token
+  counts, and cost.
+- **Findings:** severity, CWE, whether the finding has a CVE, and counts by severity.
+- **Skills:** names of the skills the scan loaded, including your own private skills.
+- **Errors:** category, scan phase, and exception class names.
+- **Viewer** (PostHog only): that it was opened, steered an agent, or used an email feature.
 
-**Session Errors:** Duration, the failure category, the scan phase, and the exception class name (not messages or stack traces)\
-**System Context:** OS type, architecture, AiRaider version\
-**Scan Context:** Scan mode (quick/standard/deep), scan type (whitebox/blackbox)\
-**Model Usage:** Which LLM model is being used and whether it runs via an API key or a model subscription (not prompts or responses)\
-**Feature Usage:** Which built-in skills were used during a scan (reported once, at scan end)\
-**Aggregate Metrics:** Vulnerability counts by severity and weakness category (CWE)
+Events never contain targets, file paths, finding text, code, prompts, model responses, exception
+messages or stack traces.
 
-### What We **Never** Collect
+[logging.py](logging.py) writes logs to the run directory on your disk. It sends nothing.
 
-- Usernames, or any identifying information
-- Scan targets, file paths, target URLs, or domains
-- Vulnerability details, descriptions, or code
-- LLM requests and responses
-
-### How to Opt Out
-
-Telemetry in AiRaider is entirely **optional**:
-
-```bash
-export AIRAIDER_TELEMETRY=0
-```
-
-You can set this environment variable before running AiRaider to disable **all** telemetry.
+Everything else that can leave the machine is listed in
+[What leaves your machine](../../docs/advanced/network.mdx).

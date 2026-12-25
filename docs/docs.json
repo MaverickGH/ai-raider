@@ -31,7 +31,8 @@
               "usage/audit-log",
               "usage/untrusted-content",
               "usage/viewer",
-              "usage/findings-lifecycle"
+              "usage/findings-lifecycle",
+              "usage/audit-reports"
             ]
           },
           {
@@ -72,7 +73,9 @@
             "group": "Advanced",
             "pages": [
               "advanced/configuration",
+              "advanced/network",
               "advanced/skills",
+              "advanced/benchmarks",
               "contributing"
             ]
           }
@@ -99,7 +102,6 @@
   },
   "footer": {
     "socials": {
-      "x": "https://x.com/airaider_ai",
       "github": "https://github.com/MaverickGH/ai-raider"
     }
   },

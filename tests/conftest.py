@@ -2,20 +2,38 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
+# First: it moves the home directory before the package computes paths in it.
+from tests import isolated_home  # isort: split
+
+
+from airaider.config import loader
 from airaider.core import paths
 from airaider.engagement import set_active_policy
 from airaider.report.i18n import set_report_lang
+from airaider.report.model_prices import run_prices
 from airaider.report.state import set_global_report_state
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+
+@pytest.fixture(autouse=True)
+def _fresh_home() -> Iterator[None]:
+    """Start every test without saved settings, and without settings read by another one."""
+    shutil.rmtree(isolated_home.HOME / ".ai-raider", ignore_errors=True)
+    loader._cached = None
+    loader._override = None
+    yield
+    loader._cached = None
+    loader._override = None
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +43,7 @@ def _isolate_mcp_config(
     """Keep the whole suite from reading the developer's real MCP config.
 
     ``run_airaider_scan`` connects the MCP servers listed in
-    ``~/.airaider/mcp-servers.json`` and threads an inventory of them into the
+    ``~/.ai-raider/mcp-servers.json`` and threads an inventory of them into the
     prompt context. Without isolation, any test that drives the runner on a
     machine that has a real config would do real network I/O and see MCP
     connections it never asked for. Point the loader at a path that does not
@@ -37,6 +55,15 @@ def _isolate_mcp_config(
     monkeypatch.setenv("AIRAIDER_MCP_CONFIG", str(missing))
     monkeypatch.delenv("AIRAIDER_MCP_ONLY", raising=False)
     monkeypatch.delenv("AIRAIDER_MCP_EXCLUDE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_model_prices(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Forget prices and reported costs an earlier test left in the process."""
+    monkeypatch.delenv("AIRAIDER_MODEL_PRICES", raising=False)
+    run_prices.clear()
+    yield
+    run_prices.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -10,18 +10,17 @@ description: "Install AiRaider and run your first security scan"
 
 ## Installation
 
-<Tabs>
-  <Tab title="curl">
-    ```bash
-    git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
-    ```
-  </Tab>
-  <Tab title="pipx">
-    ```bash
-    pipx install airaider-agent
-    ```
-  </Tab>
-</Tabs>
+Install from source:
+
+```bash
+git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
+```
+
+Then build the sandbox image:
+
+```bash
+./containers/build-sandbox.sh
+```
 
 ## Configuration
 
@@ -43,7 +42,7 @@ ai-raider --target ./your-app
 ```
 
 <Note>
-First run pulls the Docker sandbox image automatically. Results are saved to `ai-raider_runs/<run-name>`.
+Results are saved to `ai-raider_runs/<run-name>`.
 </Note>
 
 ## Target Types

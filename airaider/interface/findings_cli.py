@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from airaider.core.paths import latest_run_dir
 from airaider.interface.retest_cli import resolve_run
 from airaider.interface.terminal_text import sanitize_terminal_text
-from airaider.report.fingerprint import FINGERPRINT_RE, identify_all
+from airaider.report.fingerprint import FINGERPRINT_RE, SAME, compare_identities, identify_all
 from airaider.report.html import write_html_report_from_dir
 from airaider.report.i18n import REPORT_LANGS, set_report_lang, t
 from airaider.report.lifecycle import (
@@ -31,8 +31,10 @@ from airaider.report.lifecycle import (
     is_suppressed,
     load_run,
 )
+from airaider.report.markdown import write_markdown_report_from_dir
 from airaider.report.retest import load_retest_document
 from airaider.report.sarif import build_suppressions
+from airaider.report.signoff import SIGNOFF_FILENAME
 from airaider.report.triage import (
     ACCEPTED_RISK,
     STATES,
@@ -45,6 +47,7 @@ from airaider.report.triage import (
     resolve_triage_path,
     utc_today,
 )
+from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text, md_inline, write_vulnerabilities
 
 
@@ -134,7 +137,7 @@ def _state_text(finding: dict[str, Any]) -> str:
 
 def _list(args: argparse.Namespace) -> int:
     run = load_run(_run_dir(args.run))
-    findings = annotate(run.findings, find_triage(args.triage_file))
+    findings = annotate(run.findings, find_triage(args.triage_file), run=run.name)
     if args.state:
         findings = [
             f for f in findings if (f.get("triage") or {}).get("state", "open") == args.state
@@ -243,6 +246,11 @@ def _triage(args: argparse.Namespace) -> int:
         )
         store.put(entry)
         _out(f"{finding['id']} is now {args.state}: {entry.fingerprint}")
+        if compare_identities(entry.identity, entry.identity) != SAME:
+            _out(
+                "  This finding records a line number but no code or no weakness, so the "
+                "decision applies to this run only. Later runs show it as a possible match."
+            )
     store.save()
     load_triage(path)
     _out(f"Saved {_safe(path)}")
@@ -255,12 +263,14 @@ def _refresh_artifacts(run: RunFiles, store: TriageStore) -> None:
     if run.record.get("status") == "running":
         _out("The run has not finished, so its reports were not updated.")
         return
-    findings = annotate(run.findings, store)
+    findings = annotate(run.findings, store, run=run.name)
     set_report_lang(str(run.record.get("report_lang") or "en"))
     try:
         write_vulnerabilities(run.path, findings, set())
-        write_html_report_from_dir(run.path)
         _refresh_sarif(run.path / "findings.sarif", findings)
+        if (run.path / "penetration_test_report.md").is_file():
+            write_markdown_report_from_dir(run.path)
+        write_html_report_from_dir(run.path)
     except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
         sys.stderr.write(
             f"Warning: the decision is saved, but the reports of {_safe(run.name)} "
@@ -268,6 +278,8 @@ def _refresh_artifacts(run: RunFiles, store: TriageStore) -> None:
         )
     else:
         _out(f"Updated the reports of {_safe(run.name)}")
+    if (run.path / SIGNOFF_FILENAME).exists():
+        _out("The tester sign-off no longer matches this run; review it and sign again.")
 
 
 def _refresh_sarif(path: Path, findings: list[dict[str, Any]]) -> None:
@@ -288,7 +300,8 @@ def _refresh_sarif(path: Path, findings: list[dict[str, Any]]) -> None:
                 "fingerprint"
             ]
             result["suppressions"] = build_suppressions(finding)
-    atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+    text = json.dumps(mask_data(document), ensure_ascii=False, indent=2)
+    atomic_write_text(path, text + "\n")
 
 
 # --- compare ------------------------------------------------------------------------
@@ -320,6 +333,8 @@ def run_compare(argv: list[str]) -> int:
     except _ERRORS as exc:
         return _fail(exc)
 
+    # A run from before URLs were masked still holds them as they were.
+    comparison = mask_data(comparison)
     if args.format == "json":
         text = json.dumps(comparison, ensure_ascii=False, indent=2)
     elif args.format == "markdown":

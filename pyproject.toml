@@ -45,6 +45,7 @@ dependencies = [
   "caido-sdk-client>=0.2.0",
   "markdown-it-py>=3.0.0",
   "reportlab>=4.0",
+  "pillow>=11.0",
   "pypdf>=5.0",
   # Cap <49: 49.x drops the universal2 macOS wheel (arm64-only), which breaks
   # the Intel macOS (macos-x86_64) release build's `uv sync --frozen`.
@@ -257,6 +258,8 @@ ignore = [
 "tests/test_stream_idle_timeout.py" = ["N802", "SLF001"]
 "tests/test_unknown_tool_recovery.py" = ["N802"]
 "tests/test_report_pdf.py" = ["S105", "S106"]
+"tests/test_report_audit.py" = ["SLF001"]
+"tests/test_checkout_trust.py" = ["FBT003"]
 # Fake MCP server matches the SDK's MCPServer signature; its args are unused.
 "tests/test_mcp_client.py" = ["S105", "S106", "ARG002"]
 # MCP connection request in a test carries a dummy bearer token.
@@ -317,6 +320,7 @@ ignore = [
 # (or, for Docker, unless the Docker runtime backend is in use).
 "airaider/core/execution.py" = ["PLC0415"]
 "airaider/report/pricing.py" = ["PLC0415"]
+"airaider/report/model_prices.py" = ["PLC0415"]
 "airaider/llm/compaction.py" = ["PLC0415"]
 "airaider/llm/context_budget.py" = ["PLC0415"]
 # Lazy import of airaider.config.models avoids a circular dependency between the

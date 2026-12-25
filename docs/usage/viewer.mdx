@@ -11,7 +11,7 @@ ai-raider view my-run-name                        # a specific run under ./ai-ra
 ai-raider view --host 0.0.0.0 --port 8080 --no-open
 ```
 
-The UI ships prebuilt with AiRaider, so there is no extra install and no JavaScript build step. The dashboard reads the run files straight off disk. Nothing leaves your machine, and you do not need a cloud account.
+The UI ships prebuilt with AiRaider, so there is no extra install and no JavaScript build step. The dashboard reads the run files straight off disk. Nothing leaves your machine, and you do not need an account or an email address. The page loads nothing from other servers; an image link in a finding is shown as a link.
 
 ## Options
 
@@ -37,8 +37,13 @@ The UI ships prebuilt with AiRaider, so there is no extra install and no JavaScr
 - **Vulnerabilities** — each validated finding with its severity, details, and reproduction steps.
 - **Agent graph** — a live map of the multi-agent team, and what each agent is doing.
 - **Steering** — send instructions to a live scan to redirect the agents during the run. Steering works only in the dashboard the running scan opens. A standalone `ai-raider view` has no live scan to steer.
-- **History** — browse past runs on this machine and move between them. Verify your email address in the dashboard to unlock the other runs.
-- **Reports** — generate a shareable report and send it by email. Verify your email address first.
+- **History** — browse past runs on this machine and move between them.
+
+The scan already wrote the shareable report to `report.html` in the run directory.
+
+## Email Features
+
+An operator who runs a compatible relay can set `AIRAIDER_APP_URL` to its base URL. The dashboard then offers to email an encrypted PDF report and to send feedback through that relay, and past runs need an email address verified by it. The report password stays on your machine. Without `AIRAIDER_APP_URL` these features are hidden.
 
 ## Sharing The Link
 

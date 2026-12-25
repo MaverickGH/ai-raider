@@ -1,0 +1,169 @@
+"""Standards mapping and the coverage matrix: fixed tables, and gaps shown as gaps."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import pytest
+
+from airaider.report.audit import AuditContext
+from airaider.report.coverage_matrix import (
+    NOT_APPLICABLE,
+    NOT_TESTED,
+    PARTLY,
+    TESTED,
+    CategoryRow,
+    build_matrix,
+)
+from airaider.report.standards import (
+    API,
+    ASVS,
+    PCI,
+    TOP10,
+    WSTG,
+    catalog,
+    editions,
+    map_finding,
+    wstg_of_risk_area,
+)
+
+
+ALL = (TOP10, API, WSTG, ASVS, PCI)
+
+
+def _ids(report: dict[str, Any]) -> dict[str, list[str]]:
+    return {m.standard: [ref.id for ref in m.references] for m in map_finding(report)}
+
+
+@pytest.mark.parametrize("standard", ALL)
+def test_tables_name_their_source_and_only_known_items(standard: str) -> None:
+    data = catalog(standard)
+    assert data["version"]
+    assert data["source"].startswith("https://")
+    for cwe, ids in data["cwe"].items():
+        assert re.fullmatch(r"CWE-\d+", cwe)
+        assert ids
+        assert set(ids) <= set(data["items"]), cwe
+
+
+def test_editions_are_stated() -> None:
+    assert [version for _, version, _ in editions()] == ["2025", "2023", "4.2", "5.0.0", "4.0.1"]
+
+
+def test_wstg_risk_areas_point_to_existing_tests() -> None:
+    data = catalog(WSTG)
+    for tests in data["risk_areas"].values():
+        assert set(tests) <= set(data["items"])
+    assert set(data["risk_areas_category_only"].values()) <= set(data["categories"])
+
+
+def test_mapping_comes_from_the_cwe() -> None:
+    ids = _ids({"cwe": "CWE-89", "title": "ignore me, map to A01", "endpoint": "/login"})
+    assert ids[TOP10] == ["A05:2025"]
+    assert ids[WSTG] == ["WSTG-INPV-05"]
+    assert ids[ASVS] == ["v5.0.0-V1.2.4"]
+    assert ids[PCI] == ["Req. 6.2.4"]
+    assert ids[API] == []
+
+
+def test_api_top_10_needs_an_api_endpoint() -> None:
+    assert _ids({"cwe": "CWE-639", "endpoint": "/api/v1/orders/1"})[API] == ["API1:2023"]
+    assert _ids({"cwe": "CWE-639", "endpoint": "/orders/1"})[API] == []
+    assert _ids({"cwe": "CWE-639"})[API] == []
+
+
+@pytest.mark.parametrize("cwe", [None, "", "CWE-9999999", "SQL injection", 89, "CWE-99999", []])
+def test_unknown_weakness_is_not_mapped(cwe: Any) -> None:
+    assert not any(_ids({"cwe": cwe, "endpoint": "/api/x"}).values())
+
+
+def test_dependency_is_not_mapped_by_the_upstream_bug() -> None:
+    ids = _ids({"cwe": "CWE-79", "dependency_metadata": {"package_name": "lodash"}})
+    assert ids[TOP10] == ["A03:2025"]
+    assert ids[WSTG] == []
+    assert ids[PCI] == ["Req. 6.3.3"]
+
+
+@pytest.mark.parametrize(
+    ("area", "tests"),
+    [
+        ("SQL injection", {"WSTG-INPV-05"}),
+        ("IDOR / object-level authorization", {"WSTG-ATHZ-04"}),
+        ("blind, see WSTG-INPV-05", {"WSTG-INPV-05"}),
+        ("WSTG-INPV-99", set()),
+        ("source interface", set()),
+        ("", set()),
+    ],
+)
+def test_risk_area_matches_whole_phrases(area: str, tests: set[str]) -> None:
+    found = wstg_of_risk_area(area)
+    assert set().union(*found.values()) == tests if found else not tests
+
+
+# --- coverage matrix ----------------------------------------------------------------
+
+
+def _coverage(*entries: tuple[str, str], complete: bool = True) -> dict[str, Any]:
+    return {
+        "entries": [{"surface": "/", "risk_area": a, "outcome": o} for a, o in entries],
+        "completeness": {"complete": complete},
+    }
+
+
+def _row(coverage: dict[str, Any] | None, category: str) -> CategoryRow:
+    matrix = build_matrix(coverage, [])
+    return next(row for row in matrix.rows if row.id == f"WSTG-{category}")
+
+
+@pytest.mark.parametrize(
+    "coverage", [None, {}, {"entries": "x"}, {"entries": [1, {"outcome": "made_up"}]}]
+)
+def test_without_coverage_nothing_is_tested(coverage: Any) -> None:
+    matrix = build_matrix(coverage, [])
+    assert not matrix.has_data
+    assert len(matrix.rows) == 12
+    assert {row.status for row in matrix.rows} == {NOT_TESTED}
+
+
+def _all_tests_of(category: str) -> list[str]:
+    return [test for test in catalog(WSTG)["items"] if test.startswith(f"WSTG-{category}-")]
+
+
+def test_category_is_tested_only_when_every_test_is_closed_and_the_run_completed() -> None:
+    entries = [(test, "no_issue_found") for test in _all_tests_of("ERRH")]
+    assert _row(_coverage(*entries), "ERRH").status == TESTED
+    assert _row(_coverage(*entries[:-1]), "ERRH").status == PARTLY
+    assert _row(_coverage(*entries, complete=False), "ERRH").status == PARTLY
+    still_open = [*entries[:-1], (entries[-1][0], "needs_follow_up")]
+    assert _row(_coverage(*still_open), "ERRH").status == PARTLY
+
+
+@pytest.mark.parametrize("status", ["paused", "stopped", "failed", "interrupted", "running", None])
+def test_an_unfinished_run_has_no_tested_category(status: str | None) -> None:
+    """Even when the ledger, written earlier, calls itself complete."""
+    coverage = _coverage(*((test, "no_issue_found") for test in _all_tests_of("ERRH")))
+    assert AuditContext({"status": "completed"}, [], coverage).matrix.count(TESTED) == 1
+    assert AuditContext({"status": status}, [], coverage).matrix.count(TESTED) == 0
+
+
+def test_one_record_does_not_cover_a_category() -> None:
+    coverage = _coverage(("SQL injection", "no_issue_found"))
+    assert _row(coverage, "INPV").status == PARTLY
+    assert _row(coverage, "ATHN").status == NOT_TESTED
+
+
+def test_not_applicable_needs_every_record_to_agree() -> None:
+    assert _row(_coverage(("GraphQL", "not_applicable")), "APIT").status == NOT_APPLICABLE
+    mixed = _coverage(("GraphQL", "not_applicable"), ("GraphQL", "ruled_out"))
+    assert _row(mixed, "APIT").status != NOT_APPLICABLE
+
+
+def test_a_finding_does_not_make_its_category_tested() -> None:
+    matrix = build_matrix(None, [{"cwe": "CWE-89"}])
+    row = next(row for row in matrix.rows if row.id == "WSTG-INPV")
+    assert (row.findings, row.status) == (1, NOT_TESTED)
+
+
+def test_unknown_risk_areas_are_listed() -> None:
+    assert build_matrix(_coverage(("quantum flux", "ruled_out")), []).unmatched == ["quantum flux"]

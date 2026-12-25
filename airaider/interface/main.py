@@ -16,6 +16,11 @@ from rich.text import Text
 
 from airaider.config import codex, load_settings, persist_current
 from airaider.core.paths import run_dir_for
+from airaider.interface.budget_check import (
+    UnpricedModelError,
+    check_budget_prices,
+    wait_for_reported_costs,
+)
 from airaider.interface.cli_args import FAIL_ON_SEVERITIES, parse_arguments
 from airaider.interface.environment import (
     check_docker_installed,
@@ -26,7 +31,7 @@ from airaider.interface.interactive import (
     InteractiveSetupUnavailableError,
     run_tui,
 )
-from airaider.interface.pause_notice import is_paused, pause_notice
+from airaider.interface.pause_notice import is_paused, pause_notice, stop_notice
 from airaider.interface.scan_setup import (
     ModelConnectionError,
     preflight_model_connection,
@@ -74,6 +79,7 @@ Additional commands:
   ai-raider compare OLD NEW    Compare the findings of two runs
   ai-raider retest RUN         Verify the findings of a run again
   ai-raider audit ...          Verify or export the audit log of a run
+  ai-raider report ...         Sign, verify or render the report of a run
   ai-raider completions SHELL  Generate zsh, bash, or fish tab completion
 """
 
@@ -254,6 +260,7 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
                 ),
                 timeout=llm.timeout,
             )
+            await wait_for_reported_costs([dedupe_model])
             logger.info("LLM warm-up succeeded for dedupe model %s", dedupe_model)
 
     except ModelConnectionError:
@@ -283,6 +290,8 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
         completion_text.append(f"\n\n{pause_notice(args, report_state.run_record)}")
     else:
         completion_text.append("SESSION ENDED", style="bold #eab308")
+        if report_state and (notice := stop_notice(report_state.run_record)):
+            completion_text.append(f"\n\n{notice}")
 
     target_text = Text()
     target_text.append("Target", style="dim")
@@ -434,6 +443,13 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
         report_error("model_connection_failed", exc)
         _print_model_connection_error(exc, exc.model_name)
         sys.exit(1)
+    try:
+        for note in check_budget_prices(args):
+            Console().print(note, markup=False)
+    except UnpricedModelError as exc:
+        report_error("budget_not_enforceable")
+        _print_error_panel("BUDGET CANNOT BE ENFORCED", str(exc))
+        sys.exit(1)
     persist_current()
     try:
         prepare_run(args)
@@ -455,19 +471,14 @@ def warn_unenforced_scope(targets_info: list[dict[str, Any]]) -> None:
 
 def _load_triage(args: argparse.Namespace) -> None:
     """Load triage decisions before anything runs; a bad file stops the scan."""
-    from airaider.report.lifecycle import set_active_triage
-    from airaider.report.triage import TriageError, find_triage
+    from airaider.interface.triage_guard import load_configured_triage
+    from airaider.report.triage import TriageError
 
     try:
-        store = find_triage(getattr(args, "triage_file", None))
+        load_configured_triage(args)
     except TriageError as exc:
         _print_error_panel("TRIAGE FILE NOT USABLE", str(exc))
         sys.exit(1)
-    set_active_triage(store)
-    if store is not None and args.non_interactive:
-        Console().print(
-            f"Using triage file {store.path} ({len(store.entries)} decision(s))", markup=False
-        )
 
 
 def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
@@ -476,8 +487,9 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     1 when network enforcement was lost, whatever else happened: the targets were out of
     reach, so neither the findings nor their absence describe them. Otherwise
     2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
-    scan paused with work left, 0 otherwise; the first that applies wins. Triage
-    decides which findings count at all, and ``--fail-on`` then asks how severe they are.
+    scan did not finish for any reason, 0 only for a finished scan; the first that applies
+    wins. Triage decides which findings count at all, and ``--fail-on``
+    then asks how severe they are.
     A withdrawn report is no longer among the findings, so it never counts.
     """
     from airaider.engagement.run import enforcement_was_lost
@@ -505,8 +517,8 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
         result["verdict"] == VERDICT_INCONCLUSIVE for result in retest.results(completed=completed)
     ):
         return EXIT_INCONCLUSIVE
-    # An unfinished scan must never look like a clean one.
-    return 1 if is_paused(report_state.run_record) else 0
+    # An unfinished scan must never look like a clean one, whatever its status is called.
+    return 0 if completed else 1
 
 
 def main() -> None:
@@ -549,6 +561,11 @@ def main() -> None:
         from airaider.interface.audit_cli import run_audit
 
         sys.exit(run_audit(sys.argv[2:]))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "report":
+        from airaider.interface.report_cli import run_report
+
+        sys.exit(run_report(sys.argv[2:]))
 
     # Generate native shell completion scripts before scan argument parsing.
     if len(sys.argv) > 1 and sys.argv[1] in ("completion", "completions"):
@@ -593,6 +610,7 @@ def main() -> None:
     if args.non_interactive:
         _bootstrap_scan(args)
 
+    from airaider.interface.checkout_copy import finish_checkout_copies
     from airaider.report.state import get_global_report_state
 
     exit_reason = "user_exit"
@@ -618,6 +636,10 @@ def main() -> None:
         report_error("unhandled_exception", exc)
         raise
     finally:
+        # The sandbox is gone by now, so its copy of the checkout can be read and removed.
+        with contextlib.suppress(KeyboardInterrupt):
+            for message in finish_checkout_copies():
+                Console().print(message, markup=False, highlight=False, soft_wrap=True)
         report_state = get_global_report_state()
         if report_state:
             status = {"interrupted": "interrupted", "error": "failed"}.get(
@@ -625,6 +647,12 @@ def main() -> None:
                 "stopped",
             )
             report_state.cleanup(status=status)
+            if (
+                args.non_interactive
+                and exit_reason == "error"
+                and (notice := stop_notice(report_state.run_record))
+            ):
+                Console().print(notice, markup=False, highlight=False)
             # Best-effort beacons on the way out. They reach the network, so a
             # second Ctrl-C lands here; abandon them rather than trading a clean
             # exit for a traceback.

@@ -16,12 +16,14 @@ _ROOT_COMMANDS = (
     "compare",
     "retest",
     "audit",
+    "report",
     "completions",
     "completion",
 )
 _AUTH_SUBCOMMANDS = ("login", "status", "logout")
 _FINDINGS_SUBCOMMANDS = ("list", "triage")
 _AUDIT_SUBCOMMANDS = ("verify", "export")
+_REPORT_SUBCOMMANDS = ("sign", "verify", "render")
 
 
 def run_completions(argv: list[str]) -> int:
@@ -62,8 +64,11 @@ def completion_candidates(words: list[str]) -> list[str]:
         candidates = _matching(_FINDINGS_SUBCOMMANDS, current)
     elif prior[0] == "audit" and len(prior) == 1:
         candidates = _matching(_AUDIT_SUBCOMMANDS, current)
+    elif prior[0] == "report" and len(prior) == 1:
+        candidates = _matching(_REPORT_SUBCOMMANDS, current)
     elif (
         (prior[0] == "audit" and len(prior) == 2)
+        or (prior[0] == "report" and len(prior) == 2 and prior[1] in _REPORT_SUBCOMMANDS)
         or (prior[0] == "retest" and len(prior) == 1)
         or (prior[0] == "compare" and len(prior) < 3)
     ):

@@ -13,6 +13,12 @@ def has_terminal_control(value: object) -> bool:
     return _TERMINAL_CONTROL.search(str(value)) is not None
 
 
+def sanitize_terminal_block(value: object) -> str:
+    """Like :func:`sanitize_terminal_text`, for prose and code: keeps line breaks and tabs."""
+    lines = str(value).replace("\r\n", "\n").split("\n")
+    return "\n".join("\t".join(map(sanitize_terminal_text, line.split("\t"))) for line in lines)
+
+
 def sanitize_terminal_text(value: object) -> str:
     """Make C0/C1 control bytes visible so they cannot operate a terminal."""
     return _TERMINAL_CONTROL.sub(

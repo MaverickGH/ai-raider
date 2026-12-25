@@ -1,0 +1,13 @@
+# Which person confirmed which ground-truth file. Without an entry here, a result that uses
+# the file can only be published as preliminary. An agent must not fill this in.
+#
+# Check every entry of the file yourself, then add it with the hash that
+# `uv run python -m benchmarks.harness truth realworld` prints:
+#
+#   suites/ground_truth/vampi.yaml:
+#     by: <name or handle; it appears on the public results page>
+#     date: 2026-01-31
+#     sha256: <hash>
+#
+# Any later change to the file voids its confirmation.
+{}

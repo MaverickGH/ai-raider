@@ -14,6 +14,7 @@ the user's own hands. AiRaider cannot read the delivered report.
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 import secrets
@@ -29,11 +30,14 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as pdfcanvas
 from reportlab.platypus import (
+    CondPageBreak,
     Flowable,
+    Image,
     KeepTogether,
     PageBreak,
     Paragraph,
@@ -44,14 +48,29 @@ from reportlab.platypus import (
 )
 
 from airaider.interface.viewer.transcript import (
-    primary_target,
     read_run_summary,
     read_vulnerabilities,
     severity_counts,
 )
+from airaider.report.audit import (
+    AuditContext,
+    Block,
+    branding_fields,
+    coverage_blocks,
+    engagement_blocks,
+    load_context,
+    management_blocks,
+    prose,
+    review_notice,
+    signoff_blocks,
+    standards_blocks,
+    target_names,
+    value_text,
+)
 from airaider.report.i18n import get_report_lang, set_report_lang, t
 from airaider.report.retest import load_retest_document
-from airaider.report.writer import triage_lines
+from airaider.report.url_masking import mask_data
+from airaider.report.writer import standards_rows, triage_lines
 
 
 if TYPE_CHECKING:
@@ -92,13 +111,24 @@ _CYRILLIC_FONT_CANDIDATES: tuple[tuple[str, str], ...] = (
     ),
     ("/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"),
     ("/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"),
-    ("/Library/Fonts/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf"),
+    # Arial Unicode covers the most scripts and symbols, but has no bold face of its own.
+    ("/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
     (
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     ),
     ("/Library/Fonts/Arial.ttf", "/Library/Fonts/Arial Bold.ttf"),
     ("C:\\Windows\\Fonts\\arial.ttf", "C:\\Windows\\Fonts\\arialbd.ttf"),
+)
+
+# Monospace fonts for code that Courier cannot show; without one, code uses the sans font.
+_MONO_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    "/System/Library/Fonts/Supplemental/Courier New.ttf",
+    "/Library/Fonts/Courier New.ttf",
+    "C:\\Windows\\Fonts\\cour.ttf",
 )
 
 _cyrillic_registered: tuple[str, str] | None = None
@@ -116,11 +146,40 @@ def _register_cyrillic_fonts() -> tuple[str, str] | None:
             pdfmetrics.registerFont(TTFont("AiRaiderSans", regular))
             bold_path = bold if Path(bold).exists() else regular
             pdfmetrics.registerFont(TTFont("AiRaiderSans-Bold", bold_path))
+            # Without a family, bold text in a paragraph falls back to the regular face.
+            pdfmetrics.registerFontFamily(
+                "AiRaiderSans",
+                normal="AiRaiderSans",
+                bold="AiRaiderSans-Bold",
+                italic="AiRaiderSans",
+                boldItalic="AiRaiderSans-Bold",
+            )
         except Exception:  # noqa: BLE001, S112  # nosec B112 - broken font must not crash
             continue
         _cyrillic_registered = ("AiRaiderSans", "AiRaiderSans-Bold")
         return _cyrillic_registered
     return None
+
+
+def _register_mono_font() -> str | None:
+    for path in _MONO_FONT_CANDIDATES:
+        if not Path(path).exists():
+            continue
+        try:
+            pdfmetrics.registerFont(TTFont("AiRaiderMono", path))
+        except Exception:  # noqa: BLE001, S112  # nosec B112 - broken font must not crash
+            continue
+        return "AiRaiderMono"
+    return None
+
+
+def _is_latin(content: Any) -> bool:
+    """Whether the base-14 fonts can show everything a report quotes."""
+    try:
+        json.dumps(content, ensure_ascii=False, default=str).encode("cp1252")
+    except (UnicodeEncodeError, ValueError, RecursionError):
+        return False
+    return True
 
 
 def _resolve_fonts_and_lang(lang: str) -> tuple[str, str, str]:
@@ -146,6 +205,15 @@ _INLINE_MD = MarkdownIt("commonmark", {"html": False, "linkify": False}).disable
     ["autolink", "image", "link"]
 )
 _UNSAFE_TEXT_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]")
+
+
+def _code_markup(value: Any) -> str:
+    """Escape code and keep its indentation, which Paragraph would collapse."""
+    lines = _normalize_text(value).expandtabs(4).split("\n")
+    return "<br/>".join(
+        "&nbsp;" * (len(line) - len(line.lstrip(" "))) + html.escape(line.lstrip(" "))
+        for line in lines
+    )
 
 
 def _normalize_text(value: Any) -> str:
@@ -201,7 +269,7 @@ class _LogoMark(Flowable):  # type: ignore[misc]  # reportlab base is untyped
         c.roundRect(0, 0, s, s, s * 0.28, fill=1, stroke=0)
         c.setFillColor(colors.white)
         c.setFont(_SANS_BOLD, s * 0.56)
-        c.drawCentredString(s / 2, s * 0.27, "S")
+        c.drawCentredString(s / 2, s * 0.3, "A")
 
 
 def _styles() -> dict[str, ParagraphStyle]:
@@ -280,6 +348,15 @@ def _styles() -> dict[str, ParagraphStyle]:
         spaceBefore=12,
         spaceAfter=12,
     )
+    styles["cell"] = ParagraphStyle(
+        "Cell", fontName=_SANS, fontSize=8.5, leading=11.5, textColor=_TEXT
+    )
+    styles["cell_head"] = ParagraphStyle(
+        "CellHead", fontName=_SANS_BOLD, fontSize=8, leading=11, textColor=_MUTED
+    )
+    styles["part"] = ParagraphStyle(
+        "Part", fontName=_SANS_BOLD, fontSize=22, leading=28, textColor=_INK, spaceAfter=14
+    )
     styles["count"] = ParagraphStyle(
         "Count", fontName=_SANS_BOLD, fontSize=30, leading=32, alignment=TA_CENTER
     )
@@ -325,27 +402,27 @@ def _parse_time(raw: Any) -> datetime | None:
 
 def _fmt_time(raw: Any) -> str:
     parsed = _parse_time(raw)
-    return parsed.strftime("%Y-%m-%d %H:%M UTC") if parsed else "n/a"
+    return parsed.strftime("%Y-%m-%d %H:%M UTC") if parsed else t("not_available")
 
 
 def _duration(start: Any, end: Any) -> str:
     start_dt = _parse_time(start)
     end_dt = _parse_time(end)
     if not start_dt or not end_dt:
-        return "n/a"
+        return t("not_available")
     try:
         seconds = int((end_dt - start_dt).total_seconds())
     except (OverflowError, TypeError):
-        return "n/a"
+        return t("not_available")
     if seconds < 0:
-        return "n/a"
+        return t("not_available")
     hours, remainder = divmod(seconds, 3600)
     minutes, secs = divmod(remainder, 60)
+    units = ((hours, "unit_hours"), (minutes, "unit_minutes"), (secs, "unit_seconds"))
+    parts = [f"{amount}{t(unit)}" for amount, unit in units]
     if hours:
-        return f"{hours}h {minutes}m {secs}s"
-    if minutes:
-        return f"{minutes}m {secs}s"
-    return f"{secs}s"
+        return " ".join(parts)
+    return " ".join(parts[1:] if minutes else parts[2:])
 
 
 def _normalize_severity(value: Any) -> str:
@@ -359,8 +436,9 @@ def _severity_badge(styles: dict[str, ParagraphStyle], severity: Any) -> Table:
     """A colored pill matching .severity-badge in the cloud report."""
     severity = _normalize_severity(severity)
     color = _SEVERITY_COLORS.get(severity, _MUTED)
-    cell = Paragraph(_esc(severity.upper()), styles["badge"])
-    table = Table([[cell]], colWidths=[len(severity) * 6.5 + 20])
+    label = t(f"sev_{severity}").upper()
+    width = pdfmetrics.stringWidth(label, styles["badge"].fontName, styles["badge"].fontSize)
+    table = Table([[Paragraph(_esc(label), styles["badge"])]], colWidths=[width + 20])
     table.setStyle(
         TableStyle(
             [
@@ -386,7 +464,7 @@ def _severity_grid(styles: dict[str, ParagraphStyle], counts: dict[str, int]) ->
         cells.append(
             [
                 Paragraph(str(counts.get(name, 0)), count_style),
-                Paragraph(name.upper(), styles["count_label"]),
+                Paragraph(_esc(t(f"sev_{name}").upper()), styles["count_label"]),
             ]
         )
     col = (_PAGE_W - 40 * mm) / 4
@@ -420,14 +498,140 @@ def _section(styles: dict[str, ParagraphStyle], title: str) -> Table:
     return table
 
 
-def _cover(
-    styles: dict[str, ParagraphStyle], record: dict[str, Any], run_name: str
-) -> list[Flowable]:
-    header = Table(
-        [[_LogoMark(30), Paragraph(_esc(t("brand")), styles["wordmark"])]],
-        colWidths=[38, _PAGE_W - 40 * mm - 38],
+_WIDTH = _PAGE_W - 40 * mm
+# Sections follow each other; a new page starts only when a title would sit at the bottom.
+_ROOM_FOR_SECTION = 45 * mm
+_ROOM_FOR_PART = 80 * mm
+# A field label and the first lines of its text or code box.
+_ROOM_FOR_FIELD = 22 * mm
+_NOTICE_COLORS = {"warning": colors.HexColor("#c2410c"), "good": colors.HexColor("#15803d")}
+# A table row cannot break across pages, so longer values become paragraphs.
+_MAX_CELL = 600
+
+
+def _grid(rows: list[list[Paragraph]], widths: list[float], *, head: bool) -> Table:
+    table = Table(rows, colWidths=widths, repeatRows=1 if head else 0)
+    style = [
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("GRID", (0, 0), (-1, -1), 0.5, _BORDER),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]
+    if head:
+        style.append(("BACKGROUND", (0, 0), (-1, 0), _LIGHT_BG))
+    table.setStyle(TableStyle(style))
+    return table
+
+
+def _notice(styles: dict[str, ParagraphStyle], block: Block) -> Table:
+    table = Table([[Paragraph(_esc(block.text), styles["meta_value"])]], colWidths=[_WIDTH])
+    color = _NOTICE_COLORS[block.kind]
+    table.setStyle(
+        TableStyle(
+            [
+                ("BOX", (0, 0), (-1, -1), 0.75, color),
+                ("LINEBEFORE", (0, 0), (0, -1), 5, color),
+                ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                ("TOPPADDING", (0, 0), (-1, -1), 8),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+            ]
+        )
     )
-    header.setStyle(
+    return table
+
+
+def _field_flowables(
+    styles: dict[str, ParagraphStyle], fields: tuple[tuple[str, ...], ...]
+) -> list[Flowable]:
+    flow: list[Flowable] = []
+    rows: list[list[Paragraph]] = []
+
+    def flush() -> None:
+        if rows:
+            flow.append(_grid(list(rows), [_WIDTH * 0.3, _WIDTH * 0.7], head=False))
+            rows.clear()
+
+    for label, value in fields:
+        if len(value) <= _MAX_CELL:
+            rows.append(
+                [
+                    Paragraph(_esc(label), styles["cell_head"]),
+                    Paragraph(_esc(value), styles["cell"]),
+                ]
+            )
+            continue
+        flush()
+        flow.append(Paragraph(_esc(label), styles["field_label"]))
+        flow.append(Paragraph(_esc(value), styles["body"]))
+    flush()
+    return flow
+
+
+def _block_flowables(styles: dict[str, ParagraphStyle], blocks: list[Block]) -> list[Flowable]:
+    flow: list[Flowable] = []
+    for block in blocks:
+        if block.kind == "heading":
+            flow.append(CondPageBreak(30 * mm))
+            flow.append(Paragraph(_esc(block.text), styles["md_heading"]))
+            continue
+        if block.kind in _NOTICE_COLORS:
+            flow.append(_notice(styles, block))
+        elif block.kind == "fields":
+            flow.extend(_field_flowables(styles, block.rows))
+        elif block.kind == "list":
+            flow.extend(
+                Paragraph(f"•\u00a0{_esc(item)}", styles["bullet"]) for (item,) in block.rows
+            )
+        elif block.kind == "table":
+            rows = [[Paragraph(_esc(cell), styles["cell_head"]) for cell in block.head]]
+            rows += [[Paragraph(_esc(cell), styles["cell"]) for cell in row] for row in block.rows]
+            flow.append(_grid(rows, [_WIDTH * share / 100 for share in block.widths], head=True))
+        else:
+            style = "meta_inline" if block.kind == "note" else "body"
+            flow.append(Paragraph(_esc(block.text), styles[style]))
+        flow.append(Spacer(1, 8))
+    return flow
+
+
+def _audit_section(
+    styles: dict[str, ParagraphStyle], title: str, blocks: list[Block]
+) -> list[Flowable]:
+    return [
+        Spacer(1, 16),
+        CondPageBreak(_ROOM_FOR_SECTION),
+        _section(styles, title),
+        Spacer(1, 10),
+        *_block_flowables(styles, blocks),
+    ]
+
+
+def _logo_row(context: AuditContext) -> list[Flowable]:
+    images = []
+    for party in (context.branding.tester, context.branding.client):
+        if not party.logo:
+            continue
+        width, height = ImageReader(BytesIO(party.logo)).getSize()
+        scale = min(150 / width, 48 / height)
+        images.append(Image(BytesIO(party.logo), width=width * scale, height=height * scale))
+    if not images:
+        return []
+    table = Table([images], colWidths=[_WIDTH / len(images)] * len(images))
+    style = [("LEFTPADDING", (0, 0), (-1, -1), 0), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]
+    if len(images) > 1:
+        style.append(("ALIGN", (-1, 0), (-1, 0), "RIGHT"))
+    table.setStyle(TableStyle(style))
+    table.hAlign = "LEFT"
+    for image in images[:1]:
+        image.hAlign = "LEFT"
+    return [table]
+
+
+def _brand_mark(size: float, style: ParagraphStyle) -> Table:
+    label = Paragraph(_esc(t("brand")), style)
+    table = Table([[_LogoMark(size), label]], colWidths=[size + 8, _WIDTH - size - 8])
+    table.setStyle(
         TableStyle(
             [
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -438,20 +642,36 @@ def _cover(
             ]
         )
     )
+    return table
 
-    target = primary_target(record) or "Target"
+
+def _cover(
+    styles: dict[str, ParagraphStyle], context: AuditContext, run_name: str
+) -> list[Flowable]:
+    record = context.record
+    logos = _logo_row(context)
+    # The logos of the parties lead; the tool that made the report then moves to the bottom.
+    mark = _brand_mark(12, styles["meta_inline"]) if logos else _brand_mark(30, styles["wordmark"])
+
+    # Bounded, because the cover is laid out as one page.
+    target = ", ".join(target_names(record))
+    target = f"{target[:200]}…" if len(target) > 200 else target
     meta_rows = [
-        (t("m_target"), primary_target(record) or "unknown target"),
+        *((label.upper(), value[:200]) for label, value in branding_fields(context)),
+        (t("m_target"), target or "unknown target"),
         (t("m_run"), run_name),
-        (t("m_scan_mode"), str(record.get("scan_mode") or "n/a")),
-        (t("m_status"), str(record.get("status") or "n/a")),
+        (t("m_scan_mode"), value_text("mode", record.get("scan_mode"))),
+        (t("m_status"), value_text("status", record.get("status"))),
         (t("m_started"), _fmt_time(record.get("start_time"))),
         (t("m_completed"), _fmt_time(record.get("end_time"))),
         (t("m_duration"), _duration(record.get("start_time"), record.get("end_time"))),
     ]
     meta_table = Table(
         [
-            [Paragraph(label, styles["meta_label"]), Paragraph(_esc(value), styles["meta_value"])]
+            [
+                Paragraph(_esc(label), styles["meta_label"]),
+                Paragraph(_esc(value), styles["meta_value"]),
+            ]
             for label, value in meta_rows
         ],
         colWidths=[38 * mm, _PAGE_W - 40 * mm - 38 * mm],
@@ -484,16 +704,20 @@ def _cover(
     confidential.hAlign = "CENTER"
 
     return [
-        header,
-        Spacer(1, 150),
+        *(logos or [mark]),
+        Spacer(1, 80 if logos else 114),
         Paragraph(_esc(t("pdf_kicker")), styles["badge_label"]),
         Spacer(1, 20),
         Paragraph(_esc(t("pdf_cover_title")), styles["cover_title"]),
-        Paragraph(_esc(target), styles["cover_org"]),
-        Spacer(1, 28),
+        Spacer(1, 8),
+        Paragraph(_esc(target or "Target"), styles["cover_org"]),
+        Spacer(1, 22),
+        _notice(styles, review_notice(context)),
+        Spacer(1, 22),
         meta_table,
-        Spacer(1, 90),
+        Spacer(1, 40),
         confidential,
+        *([Spacer(1, 24), mark] if logos else []),
         PageBreak(),
     ]
 
@@ -570,7 +794,7 @@ def _markdown_flowables(  # noqa: PLR0915 - cohesive block parser, splitting hur
                 code.append(lines[i])
                 i += 1
             i += 1  # closing fence
-            flow.append(Paragraph(_esc("\n".join(code)) or "&nbsp;", styles["code"]))
+            flow.append(Paragraph(_code_markup("\n".join(code)) or "&nbsp;", styles["code"]))
             continue
         if not stripped:
             flush_para()
@@ -622,16 +846,19 @@ def _field_block(
 ) -> list[Flowable]:
     if value is None or (isinstance(value, str) and not value.strip()):
         return []
-    flow: list[Flowable] = [Paragraph(label.upper(), styles["field_label"])]
+    flow: list[Flowable] = [
+        CondPageBreak(_ROOM_FOR_FIELD),
+        Paragraph(label.upper(), styles["field_label"]),
+    ]
     if code:
-        flow.append(Paragraph(_esc(value), styles["code"]))
+        flow.append(Paragraph(_code_markup(value), styles["code"]))
     else:
         flow.extend(_markdown_flowables(str(value), styles))
     return flow
 
 
 def _finding_flowables(
-    styles: dict[str, ParagraphStyle], index: int, vuln: dict[str, Any]
+    styles: dict[str, ParagraphStyle], index: int, vuln: dict[str, Any], review: str
 ) -> list[Flowable]:
     title = vuln.get("title") or t("untitled_finding")
     severity = _normalize_severity(vuln.get("severity"))
@@ -656,7 +883,10 @@ def _finding_flowables(
     story: list[Flowable] = [KeepTogether(header)]
     story.extend(
         Paragraph(f"<b>{_esc(label)}:</b> {_esc(value)}", styles["meta_inline"])
-        for label, value in triage_lines(vuln)
+        for label, value in (
+            *triage_lines(vuln),
+            (t("tester_review"), t(f"review_{review}")),
+        )
     )
     story.extend(_field_block(styles, t("description"), vuln.get("description")))
     story.extend(_field_block(styles, t("impact"), vuln.get("impact")))
@@ -670,6 +900,12 @@ def _finding_flowables(
     if isinstance(remediation, list):
         remediation = "\n".join(str(step) for step in remediation)
     story.extend(_field_block(styles, t("remediation"), remediation))
+    story.append(CondPageBreak(_ROOM_FOR_FIELD))
+    story.append(Paragraph(_esc(t("part_standards").upper()), styles["field_label"]))
+    story.extend(
+        Paragraph(f"<b>{_esc(name)}:</b> {_esc(value)}", styles["meta_inline"])
+        for name, value in standards_rows(vuln)
+    )
 
     story.append(Spacer(1, 22))
     return story
@@ -685,7 +921,8 @@ def _retest_flowables(
         for verdict, count in document["summary"].items()
     )
     story: list[Flowable] = [
-        PageBreak(),
+        Spacer(1, 24),
+        CondPageBreak(_ROOM_FOR_PART),
         _section(styles, t("retest_section")),
         Spacer(1, 12),
         Paragraph(_esc(t("retest_of_fmt").format(run=run)), styles["body"]),
@@ -719,50 +956,76 @@ def _retest_flowables(
     return story
 
 
-def _overview_flowables(
-    styles: dict[str, ParagraphStyle], record: dict[str, Any], total: int, counts: dict[str, int]
-) -> list[Flowable]:
-    story: list[Flowable] = [
-        _section(styles, t("exec_summary")),
+def _agent_section(styles: dict[str, ParagraphStyle], title: str, text: str) -> list[Flowable]:
+    return [
         Spacer(1, 16),
+        CondPageBreak(_ROOM_FOR_SECTION),
+        _section(styles, title),
+        Paragraph(_esc(t("ai_written")), styles["meta_inline"]),
+        Spacer(1, 10),
+        *_markdown_flowables(_strip_leading_heading(text), styles),
+    ]
+
+
+def _overview_flowables(
+    styles: dict[str, ParagraphStyle], context: AuditContext, counts: dict[str, int]
+) -> list[Flowable]:
+    """The part for management, then the technical part up to the findings."""
+    summary, details = prose(context.record)
+    story: list[Flowable] = [
+        Paragraph(_esc(t("part_management")), styles["part"]),
         _severity_grid(styles, counts),
         Spacer(1, 10),
-        Paragraph(t("total_findings_fmt").format(n=total), styles["body"]),
+        Paragraph(t("total_findings_fmt").format(n=len(context.findings)), styles["body"]),
+        *_block_flowables(styles, management_blocks(context)),
     ]
-    scan_results = record.get("scan_results")
-    if not isinstance(scan_results, dict):
-        return story
-    summary = scan_results.get("executive_summary")
-    if isinstance(summary, str) and summary.strip():
-        story.append(Spacer(1, 16))
-        story.extend(_markdown_flowables(_strip_leading_heading(summary), styles))
-    for label, key in (
-        (t("methodology"), "methodology"),
-        (t("technical_analysis"), "technical_analysis"),
-        (t("recommendations"), "recommendations"),
-    ):
-        value = scan_results.get(key)
-        if isinstance(value, str) and value.strip():
-            story.append(Spacer(1, 20))
-            story.append(_section(styles, label))
-            story.append(Spacer(1, 12))
-            story.extend(_markdown_flowables(_strip_leading_heading(value), styles))
+    if summary:
+        story.extend(_agent_section(styles, t("exec_summary"), summary))
+    story += [
+        Spacer(1, 24),
+        CondPageBreak(_ROOM_FOR_PART),
+        Paragraph(_esc(t("part_technical")), styles["part"]),
+    ]
+    story.extend(_audit_section(styles, t("part_engagement"), engagement_blocks(context)))
+    for label, text in details:
+        story.extend(_agent_section(styles, label, text))
+    story.extend(_audit_section(styles, t("part_coverage"), coverage_blocks(context)))
+    story.extend(_audit_section(styles, t("part_standards"), standards_blocks(context)))
     return story
 
 
 def generate_report_pdf(run_dir: Path) -> bytes:
     """Render a branded, full-detail PDF report for the run at ``run_dir``."""
     record = read_run_summary(run_dir)
+    vulns = [v for v in read_vulnerabilities(run_dir) if isinstance(v, dict)]
+    context = load_context(run_dir, record, vulns)
+    retest = load_retest_document(run_dir, record)
     # The PDF matches the language the scan was run with (persisted in run.json).
     # Cyrillic needs a Unicode TTF; if the host lacks one, labels fall back to English.
     lang = str(record.get("report_lang") or get_report_lang())
     sans, sans_bold, effective_lang = _resolve_fonts_and_lang(lang)
-    global _SANS, _SANS_BOLD
-    _SANS, _SANS_BOLD = sans, sans_bold
+    mono = "Courier"
+    names = [context.branding.client.name, context.branding.tester.name]
+    if effective_lang == "ru" or not _is_latin(
+        [record, vulns, retest, context.signoff, context.coverage, names]
+    ):
+        # An English report can quote text the base-14 fonts would show as boxes.
+        if fonts := _register_cyrillic_fonts():
+            sans, sans_bold = fonts
+        mono = _register_mono_font() or sans
+    global _SANS, _SANS_BOLD, _MONO
+    _SANS, _SANS_BOLD, _MONO = sans, sans_bold, mono
     set_report_lang(effective_lang)
-    vulns = [v for v in read_vulnerabilities(run_dir) if isinstance(v, dict)]
+    try:
+        return _build_pdf(run_dir, context, retest)
+    finally:
+        _SANS, _SANS_BOLD, _MONO = "Helvetica", "Helvetica-Bold", "Courier"
+
+
+def _build_pdf(run_dir: Path, context: AuditContext, retest: dict[str, Any] | None) -> bytes:
+    vulns, retest = context.findings, mask_data(retest)
     counts = severity_counts(vulns)
-    run_name = str(record.get("run_name") or run_dir.name)
+    run_name = str(context.record.get("run_name") or run_dir.name)
 
     styles = _styles()
     buffer = BytesIO()
@@ -778,19 +1041,21 @@ def generate_report_pdf(run_dir: Path) -> bytes:
     )
 
     story: list[Flowable] = []
-    story.extend(_cover(styles, record, run_name))
-    story.extend(_overview_flowables(styles, record, len(vulns), counts))
-    if (retest := load_retest_document(run_dir, record)) is not None:
+    story.extend(_cover(styles, context, run_name))
+    story.extend(_overview_flowables(styles, context, counts))
+    if retest is not None:
         story.extend(_retest_flowables(styles, retest))
 
-    story.append(PageBreak())
+    story.append(Spacer(1, 24))
+    story.append(CondPageBreak(_ROOM_FOR_PART))
     story.append(_section(styles, t("findings_section")))
     story.append(Spacer(1, 16))
     if vulns:
         for index, vuln in enumerate(vulns, start=1):
-            story.extend(_finding_flowables(styles, index, vuln))
+            story.extend(_finding_flowables(styles, index, vuln, context.review(vuln)))
     else:
         story.append(Paragraph(t("no_findings"), styles["body"]))
+    story.extend(_audit_section(styles, t("part_signoff"), signoff_blocks(context)))
 
     doc.build(story, canvasmaker=_NumberedCanvas)
     return buffer.getvalue()

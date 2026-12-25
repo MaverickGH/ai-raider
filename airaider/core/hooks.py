@@ -41,6 +41,7 @@ __all__ = [
     "BudgetExceededError",
     "BudgetPausedError",
     "BudgetPolicy",
+    "BudgetUnknownError",
     "ReportUsageHooks",
     "SubagentBudgetReservedError",
     "recomputed_budget_flags",
@@ -52,9 +53,17 @@ _ROOT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _SUBAGENT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.75, 0.80, 0.85)
 _SUBAGENT_BUDGET_RESERVE = 0.90
 
+# A single reply without a cost can be a provider hiccup. From this many on, the
+# recorded spend no longer says how close the scan is to its limit.
+UNPRICED_REQUEST_LIMIT = 3
+
 
 class BudgetExceededError(RuntimeError):
     """Raised when the accumulated LLM cost reaches the configured budget."""
+
+
+class BudgetUnknownError(BudgetExceededError):
+    """Raised when calls keep coming back without a cost, so the limit cannot be checked."""
 
 
 class SubagentBudgetReservedError(RuntimeError):
@@ -163,6 +172,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         max_turns: int | None = None,
         interactive: bool = False,
         budget_policy: BudgetPolicy = "stop",
+        allow_unpriced: bool = False,
     ) -> None:
         _validate_budget(max_budget_usd)
         if max_turns is not None and max_turns <= 0:
@@ -175,6 +185,11 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         self._max_turns = max_turns
         self._interactive = interactive
         self._budget_policy: BudgetPolicy = budget_policy
+        self._allow_unpriced = allow_unpriced
+        self._seen_resume_epoch = 0
+        # Set when the scan was stopped for it; whichever agent noticed, the root
+        # only learns that the budget ended the scan.
+        self.unknown_cost_reason: str | None = None
 
     @property
     def max_budget_usd(self) -> float | None:
@@ -190,9 +205,28 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         self._max_budget_usd = max_budget_usd
 
     def extend_budget(self) -> None:
+        self._accept_unpriced_so_far()
         if self._max_budget_usd is None or self._budget_increment is None:
             return
         self._max_budget_usd += self._budget_increment
+
+    def _accept_unpriced_so_far(self) -> None:
+        report_state = get_global_report_state()
+        if report_state is not None:
+            report_state.acknowledge_unpriced_llm_requests()
+
+    def _unknown_cost(self, report_state: Any) -> str | None:
+        """Why the spend cannot be compared with the limit, or ``None`` when it can."""
+        if self._max_budget_usd is None or self._allow_unpriced:
+            return None
+        unpriced = report_state.unpriced_llm_requests()
+        if unpriced < UNPRICED_REQUEST_LIMIT:
+            return None
+        return (
+            f"{unpriced} LLM calls came back without a cost, so the real spend is above the "
+            f"recorded ${report_state.get_total_llm_cost():.4f} and the "
+            f"${self._max_budget_usd:.2f} budget cannot be enforced"
+        )
 
     async def on_llm_start(
         self,
@@ -202,8 +236,16 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         input_items: list[TResponseInputItem],
     ) -> None:
         self._pause_if_operator_paused(context)
+        coordinator = coordinator_from_context(context.context)
+        if coordinator is not None and coordinator.resume_epoch != self._seen_resume_epoch:
+            # The operator resumed the scan knowing what it was paused for.
+            self._seen_resume_epoch = coordinator.resume_epoch
+            self._accept_unpriced_so_far()
         if self._budget_policy == "pause":
             self._pause_if_limited(context)
+        else:
+            # A cost can arrive after ``on_llm_end``, so look again before paying.
+            self._stop_if_cost_unknown()
         context.context[LLM_TURN_KEY] = int(context.context.get(LLM_TURN_KEY, 0)) + 1
         try:
             self._maybe_warn_turns(context, input_items)
@@ -219,6 +261,15 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
                 resume_epoch=coordinator.resume_epoch,
                 operator_pause=True,
             )
+
+    def _stop_if_cost_unknown(self) -> None:
+        report_state = get_global_report_state()
+        if report_state is None or not (reason := self._unknown_cost(report_state)):
+            return
+        if self._interactive:
+            raise BudgetPausedError(f"{reason}; pausing until the user continues")
+        self.unknown_cost_reason = reason
+        raise BudgetUnknownError(f"{reason}; stopping the scan")
 
     def _pause_if_limited(self, context: RunContextWrapper[dict[str, Any]]) -> None:
         """Park the agent before a paid call when the scan is at its limit or paused.
@@ -238,6 +289,10 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         report_state = get_global_report_state()
         if report_state is None:
             return
+        if reason := self._unknown_cost(report_state):
+            raise BudgetPausedError(
+                f"{reason}; pausing until the operator resumes", resume_epoch=epoch
+            )
         cost = report_state.get_total_llm_cost()
         if cost >= self._max_budget_usd:
             raise BudgetPausedError(
@@ -349,6 +404,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             return
 
         if self._max_budget_usd is not None:
+            self._stop_if_cost_unknown()
             cost = report_state.get_total_llm_cost()
             if cost >= self._max_budget_usd:
                 if self._interactive:

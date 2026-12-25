@@ -15,12 +15,21 @@ import unicodedata
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from rich.console import Console
+
 from airaider.config import Settings, codex, load_settings
-from airaider.core.paths import run_dir_for
+from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.engagement import get_active_policy
 from airaider.engagement.run import add_run_record, repository_probe, require_in_policy
 from airaider.engagement.targets import UNENFORCED_SCOPE_WARNING, has_remote_target
+from airaider.interface.budget_check import wait_for_reported_costs
+from airaider.interface.change_trust import (
+    pin_target_lists,
+    refuse_escaping_targets,
+    restrict_api_specs,
+)
 from airaider.interface.utils import (
+    CHANGED_FILES_PATH,
     assign_workspace_subdirs,
     clone_repository,
     collect_local_sources,
@@ -134,7 +143,9 @@ async def preflight_model_connection(
         except Exception as exc:
             raise ModelConnectionError(name, exc) from exc
 
-    await asyncio.gather(*(_preflight(name) for name in {model_name, *effort_models}))
+    names = {model_name, *effort_models}
+    await asyncio.gather(*(_preflight(name) for name in names))
+    await wait_for_reported_costs(names)
 
 
 async def _preflight_request(model_name: str, resolved_settings: Settings) -> None:
@@ -177,9 +188,12 @@ def build_targets_info(args: argparse.Namespace) -> None:
     page).
     """
     args.targets_info = []
+    # First, because recognizing a target can already contact its host.
+    pin_target_lists(args)
     targets = list(args.target or [])
     for target_list_path in args.target_list or []:
         targets.extend(read_target_list_file(target_list_path))
+    refuse_escaping_targets(args, targets)
 
     for target in targets:
         try:
@@ -200,6 +214,7 @@ def build_targets_info(args: argparse.Namespace) -> None:
         )
 
     args.targets_info = dedupe_local_targets(args.targets_info)
+    restrict_api_specs(args)
 
     assign_workspace_subdirs(args.targets_info)
     rewrite_localhost_targets(args.targets_info, HOST_GATEWAY_HOSTNAME)
@@ -254,6 +269,8 @@ def prepare_run(args: argparse.Namespace) -> None:
     args.run_name = args.resume or generate_run_name(args.targets_info)
 
     if args.resume:
+        _pin_triage(args)
+        _protect_checkout(args)
         return
 
     for target_info in args.targets_info:
@@ -272,14 +289,63 @@ def prepare_run(args: argparse.Namespace) -> None:
         non_interactive=args.non_interactive,
     )
     args.diff_scope = diff_scope.metadata
+    if diff_scope.complete_list:
+        _attach_changed_files(args, diff_scope.complete_list)
     if diff_scope.instruction_block:
         if args.instruction:
             args.instruction = f"{diff_scope.instruction_block}\n\n{args.instruction}"
         else:
             args.instruction = diff_scope.instruction_block
+    _pin_triage(args)
 
     attach_workspace_mount(args)
+    _protect_checkout(args)
     _persist_run_record(args)
+
+
+def _attach_changed_files(args: argparse.Namespace, names: str) -> None:
+    """Hand the agents the whole list of a change too large for the instruction."""
+    from airaider.report.writer import atomic_write_text
+
+    path = runtime_state_dir(run_dir_for(args.run_name)) / "changed-files.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, names)
+    present = list(getattr(args, "workspace_files", None) or [])
+    if any(item["workspace_path"] == CHANGED_FILES_PATH for item in present):
+        raise ValueError(f"--workspace-file cannot use the reserved path {CHANGED_FILES_PATH}")
+    present.append({"source_path": str(path.resolve()), "workspace_path": CHANGED_FILES_PATH})
+    args.workspace_files = present
+    _tell(
+        args,
+        [
+            f"WARNING: the change touches {names.count(chr(10))} files, too many to name each in "
+            "the instruction. The agents get the full list as a file. Large changes are reviewed "
+            "less thoroughly; consider a higher budget or smaller changes."
+        ],
+    )
+
+
+def _pin_triage(args: argparse.Namespace) -> None:
+    """Drop triage decisions the change under test could have written itself."""
+    from airaider.interface.triage_guard import pin_triage
+
+    _tell(args, pin_triage(args))
+
+
+def _protect_checkout(args: argparse.Namespace) -> None:
+    """Keep the agents away from the checkout when they test a proposed change."""
+    from airaider.interface.change_trust import is_change_scan
+    from airaider.interface.checkout_copy import protect_checkout
+
+    if getattr(args, "protect_checkout", False) or is_change_scan(args):
+        _tell(args, protect_checkout(args))
+
+
+def _tell(args: argparse.Namespace, messages: list[str]) -> None:
+    for message in messages:
+        logger.info("%s", message)
+        if args.non_interactive:
+            Console().print(message, markup=False, highlight=False, soft_wrap=True)
 
 
 def attach_workspace_mount(args: argparse.Namespace) -> None:
@@ -344,6 +410,8 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         # Persisted so --resume can remount the workspace: it is not a target,
         # so it cannot be rebuilt from targets_info.
         "workspace_mount": getattr(args, "workspace_mount", None),
+        # Persisted so --resume keeps the agents in a copy as well.
+        "protect_checkout": bool(getattr(args, "protect_checkout", False)),
         "diff_scope": getattr(args, "diff_scope", {"active": False}),
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,

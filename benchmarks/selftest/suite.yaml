@@ -1,0 +1,32 @@
+# Tests the harness itself. The engine is a script, so nothing here says anything
+# about AI-Raider.
+schema: 1
+name: selftest
+title: Harness self-test
+kind: findings
+engine: stub
+scan_mode: quick
+repeats: 3
+budget_usd: 1
+max_budget_usd: 0.1
+timeout_minutes: 1
+limitations: [A scripted stub engine on a toy target. It only proves that the pipeline works.]
+targets:
+  - id: st-vulnerable
+    name: Toy shop
+    role: vulnerable
+    compose: vulnerable.yaml
+    ports: [{service: app, port: 8080}]
+    ground_truth: truth.yaml
+    license: Apache-2.0
+    source: benchmarks/selftest
+    arch: [amd64, arm64]
+  - id: st-patched
+    name: Toy shop, fixed
+    role: patched
+    compose: patched.yaml
+    ports: [{service: app, port: 8080}]
+    ground_truth: truth-patched.yaml
+    license: Apache-2.0
+    source: benchmarks/selftest
+    arch: [amd64, arm64]

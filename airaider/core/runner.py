@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agents import RunConfig
+from agents.exceptions import MaxTurnsExceeded
 from agents.sandbox import SandboxRunConfig
 from openai import RateLimitError
 
@@ -151,6 +152,14 @@ def _note_exit_reason(reason: str) -> None:
     report_state = get_global_report_state()
     if report_state is not None and report_state.scan_ended_exit_reason is None:
         report_state.scan_ended_exit_reason = reason
+
+
+def _end_stopped(reason: str, detail: str) -> None:
+    """Record why the scan ended before its final report."""
+    _note_exit_reason(reason)
+    report_state = get_global_report_state()
+    if report_state is not None:
+        report_state.mark_stopped(reason, detail)
 
 
 async def _end_paused(
@@ -316,6 +325,7 @@ async def run_airaider_scan(
     max_turns: int = DEFAULT_MAX_TURNS,
     max_budget_usd: float | None = None,
     budget_policy: BudgetPolicy = "stop",
+    allow_unpriced: bool = False,
     model: str | None = None,
     cleanup_on_exit: bool = True,
     event_sink: StreamEventSink | None = None,
@@ -344,6 +354,9 @@ async def run_airaider_scan(
     agent before its next LLM call until the caller resumes the scan through
     ``coordinator.resume_budget()`` (optionally with a higher limit) or cancels
     it. ``coordinator.pause_budget()`` parks a running scan the same way.
+    When calls keep coming back without a cost the limit cannot be checked, and
+    the scan stops or pauses by the same policy; ``allow_unpriced=True`` lets it
+    run on with a limit that only covers the calls that do have a cost.
     When the LLM provider rejects a call because the account is out of quota or
     credits, the scan pauses under either policy: every agent parks with its
     session intact and ``coordinator.pause_reason`` is set. It stays paused until
@@ -589,6 +602,7 @@ async def run_airaider_scan(
             max_turns=max_turns,
             interactive=interactive,
             budget_policy=budget_policy,
+            allow_unpriced=allow_unpriced,
         )
         coordinator.set_budget_limit_setter(hooks.set_max_budget_usd)
         if interactive:
@@ -856,7 +870,9 @@ async def run_airaider_scan(
         try:
             result: RunResultBase | None = await run_under_policy(
                 policy,
-                run_until_paused(coordinator, loop) if exit_when_paused else loop,
+                run_until_paused(coordinator, loop, allow_unpriced=allow_unpriced)
+                if exit_when_paused
+                else loop,
                 check=check_enforcement,
             )
         finally:
@@ -881,10 +897,20 @@ async def run_airaider_scan(
                     scan_id,
                     str(final)[:300],
                 )
+                _end_stopped("no_final_report", "")
+        elif not interactive:
+            # The loop swallows a refusal, so without this the run would end unexplained.
+            refused = coordinator.statuses.get(root_id) == "failed"
+            detail = coordinator.errors.get(root_id, "")[:500]
+            _end_stopped("refused" if refused else "no_final_report", detail)
         return result  # noqa: TRY300
     except BudgetExceededError as exc:
         logger.info("Scan %s stopped: %s", scan_id, exc)
-        _note_exit_reason("budget_exceeded")
+        unknown_cost = hooks.unknown_cost_reason
+        if unknown_cost:
+            _end_stopped("budget_unknown", unknown_cost)
+        else:
+            _end_stopped("budget_exceeded", str(exc))
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")
@@ -932,7 +958,7 @@ async def run_airaider_scan(
         if exit_when_paused:
             await _end_paused(coordinator, root_id, "rate_limited", str(exc)[:500])
             return None
-        _note_exit_reason("rate_limited")
+        _end_stopped("rate_limited", str(exc)[:500])
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")
@@ -943,8 +969,10 @@ async def run_airaider_scan(
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "running")
         raise
-    except BaseException:
+    except BaseException as exc:
         logger.exception("AiRaider scan %s failed", scan_id)
+        reason = "max_turns" if isinstance(exc, MaxTurnsExceeded) else "error"
+        _end_stopped(reason, f"{type(exc).__name__}: {exc}"[:500])
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "failed")

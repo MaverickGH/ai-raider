@@ -59,6 +59,13 @@ _EXTRA_FILE_ARCHIVE = f"{_WORKSPACE_ROOT}/{_EXTRA_FILE_ARCHIVE_REL}"
 _EXTRA_FILE_EXTRACT_TIMEOUT_S = 120
 _EXTRA_FILE_MODE = 0o644
 
+# Scanners in the sandbox must not report usage of the scanned project to their vendors.
+_SCANNER_PRIVACY_ENV = {
+    "DO_NOT_TRACK": "1",
+    "SEMGREP_SEND_METRICS": "off",
+    "TRIVY_DISABLE_TELEMETRY": "true",
+}
+
 
 def _host_identity_env() -> dict[str, str]:
     # Read the platform through a local so it is not narrowed to whichever OS is
@@ -362,6 +369,7 @@ async def _bring_up(
             value={
                 "PYTHONUNBUFFERED": "1",
                 **({} if egress else {"HOST_GATEWAY": "host.docker.internal"}),
+                **_SCANNER_PRIVACY_ENV,
                 **_host_identity_env(),
                 "http_proxy": container_caido_url,
                 "https_proxy": container_caido_url,

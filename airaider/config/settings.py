@@ -50,6 +50,8 @@ class LlmSettings(BaseSettings):
             "OLLAMA_API_BASE",
         ),
     )
+    # ``MODEL=INPUT,OUTPUT`` in USD per million tokens, several separated by ``;``.
+    model_prices: str | None = Field(default=None, alias="AIRAIDER_MODEL_PRICES")
     extra_headers: dict[str, str] | None = Field(
         default=None,
         alias="LLM_EXTRA_HEADERS",
@@ -211,6 +213,21 @@ class TelemetrySettings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("AIRAIDER_TELEMETRY"),
     )
+    # No destination is built in: an event leaves the machine only when telemetry
+    # is on and the operator names where it goes.
+    posthog_host: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AIRAIDER_POSTHOG_HOST"),
+    )
+    posthog_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AIRAIDER_POSTHOG_API_KEY"),
+        repr=False,
+    )
+    scarf_endpoint: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AIRAIDER_SCARF_ENDPOINT"),
+    )
 
 
 WebSearchProvider = Literal["auto", "perplexity", "exa"]
@@ -254,11 +271,12 @@ class IntegrationSettings(BaseSettings):
 class ViewerSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
-    # Base URL of the AiRaider relay the local viewer proxies to for email
-    # verification and encrypted report delivery. The browser never talks to
-    # the relay directly; the local server is the only caller.
-    app_url: str = Field(
-        default="https://app.strix.ai",
+    # Base URL of an operator's own relay for email verification and encrypted
+    # report delivery. Unset, the viewer has no such features and contacts no
+    # server. The browser never talks to the relay directly; the local server is
+    # the only caller.
+    app_url: str | None = Field(
+        default=None,
         validation_alias=AliasChoices("AIRAIDER_APP_URL"),
     )
 

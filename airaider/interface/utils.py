@@ -20,8 +20,10 @@ from rich.panel import Panel
 from rich.text import Text
 
 from airaider.config import load_settings
+from airaider.interface.terminal_text import sanitize_terminal_block, sanitize_terminal_text
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
+from airaider.utils.git_command import GIT
 
 
 logger = logging.getLogger(__name__)
@@ -59,8 +61,37 @@ def format_token_count(count: float | None) -> str:
     return str(value)
 
 
+#: Fields that may span lines. In all others a line break could fake another field.
+_REPORT_PROSE = frozenset(
+    {
+        "description",
+        "impact",
+        "technical_analysis",
+        "poc_description",
+        "poc_script_code",
+        "remediation_steps",
+        "contextual_cvss_reasoning",
+        "snippet",
+        "fix_before",
+        "fix_after",
+    }
+)
+
+
+def _for_terminal(value: Any, key: str = "") -> Any:
+    """Report fields quote the target, which must not be able to control the terminal."""
+    if isinstance(value, str):
+        return (sanitize_terminal_block if key in _REPORT_PROSE else sanitize_terminal_text)(value)
+    if isinstance(value, dict):
+        return {name: _for_terminal(item, str(name)) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_for_terminal(item, key) for item in value]
+    return value
+
+
 def format_vulnerability_report(report: dict[str, Any]) -> Text:  # noqa: PLR0915
     field_style = "bold #4ade80"
+    report = _for_terminal(report)
 
     text = Text()
 
@@ -360,12 +391,15 @@ def _build_llm_usage_stats(
     if subscription:
         stats_text.append("  ·  ", style="dim white")
         stats_text.append("Cost ", style="dim")
-        stats_text.append("$0.00", style="#22c55e")
+        stats_text.append(f"${cost:.2f}", style="#22c55e")
         stats_text.append(" (subscription)", style="dim")
     elif live or cost > 0:
         stats_text.append("  ·  ", style="dim white")
         stats_text.append("Cost ", style="dim")
         stats_text.append(f"${cost:.4f}", style="#fbbf24")
+
+    if unpriced := _int_stat(usage, "unpriced_requests"):
+        stats_text.append(f" (+ {unpriced} calls of unknown cost)", style="#fbbf24")
 
 
 def build_final_stats_text(report_state: Any) -> Text:
@@ -445,10 +479,7 @@ def build_tui_stats_text(report_state: Any) -> Text:
             style="white",
         )
         cost = _float_stat(usage, "cost")
-        if subscription:
-            stats_text.append(" · ", style="white")
-            stats_text.append("$0.00", style="white")
-        elif cost > 0:
+        if subscription or cost > 0:
             stats_text.append(" · ", style="white")
             stats_text.append(f"${cost:.2f}", style="white")
 
@@ -483,7 +514,8 @@ def _derive_target_label_for_run_name(targets_info: list[dict[str, Any]] | None)
         url = details.get("target_url", original)
         try:
             parsed = urlparse(url)
-            return str(parsed.netloc or parsed.path or url)
+            # The name ends up in every report, so it must not hold the user info.
+            return str(parsed.netloc.rpartition("@")[2] or parsed.path or url)
         except Exception:
             return str(url)
 
@@ -578,13 +610,15 @@ class DiffScopeResult:
     mode: str
     instruction_block: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: Every changed file, when the instruction had to leave some out.
+    complete_list: str = ""
 
 
 def _run_git_command(
     repo_path: Path, args: list[str], check: bool = True
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
-        ["git", "-C", str(repo_path), *args],  # noqa: S607
+        [*GIT, "-C", str(repo_path), *args],
         capture_output=True,
         text=True,
         check=check,
@@ -595,7 +629,7 @@ def _run_git_command_raw(
     repo_path: Path, args: list[str], check: bool = True
 ) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(  # noqa: S603
-        ["git", "-C", str(repo_path), *args],  # noqa: S607
+        [*GIT, "-C", str(repo_path), *args],
         capture_output=True,
         check=check,
     )
@@ -873,6 +907,30 @@ def _truncate_file_list(
     return files[:max_files], True
 
 
+def _file_name(path: str) -> str:
+    """A path as one line: its author must not be able to add lines to the instruction."""
+    return path if path.isprintable() else json.dumps(path)
+
+
+#: Where the agents find every changed file when the instruction cannot name them all.
+CHANGED_FILES_PATH = "/workspace/ai-raider-changed-files.txt"
+
+
+def _complete_file_list(scopes: list[RepoDiffScope]) -> str:
+    lines: list[str] = []
+    for scope in scopes:
+        repo_name = scope.workspace_subdir or Path(scope.source_path).name or "repository"
+        renamed = [str(rename.get("new_path") or "unknown") for rename in scope.renamed_files]
+        for label, paths in (
+            ("added", scope.added_files),
+            ("modified", scope.modified_files),
+            ("renamed", [path for path in renamed if path not in scope.modified_files]),
+            ("deleted", scope.deleted_files),
+        ):
+            lines.extend(f"{label}\t{repo_name}/{_file_name(path)}" for path in paths)
+    return "\n".join(lines) + "\n"
+
+
 def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
     lines = [
         "The user is requesting a review of a Pull Request.",
@@ -894,7 +952,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["analyzable_files"] = focus_truncated
         if focus_files:
             lines.append("Primary Focus (changed files to analyze):")
-            lines.extend(f"- {path}" for path in focus_files)
+            lines.extend(f"- {_file_name(path)}" for path in focus_files)
             if focus_truncated:
                 lines.append(f"- ... ({len(scope.analyzable_files) - len(focus_files)} more files)")
         else:
@@ -904,7 +962,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["added_files"] = added_truncated
         if added_files:
             lines.append("Added files (review entire file):")
-            lines.extend(f"- {path}" for path in added_files)
+            lines.extend(f"- {_file_name(path)}" for path in added_files)
             if added_truncated:
                 lines.append(f"- ... ({len(scope.added_files) - len(added_files)} more files)")
 
@@ -912,7 +970,7 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["modified_files"] = modified_truncated
         if modified_files:
             lines.append("Modified files (focus on changes):")
-            lines.extend(f"- {path}" for path in modified_files)
+            lines.extend(f"- {_file_name(path)}" for path in modified_files)
             if modified_truncated:
                 lines.append(
                     f"- ... ({len(scope.modified_files) - len(modified_files)} more files)"
@@ -921,8 +979,8 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         if scope.renamed_files:
             rename_lines = []
             for rename in scope.renamed_files:
-                old_path = rename.get("old_path") or "unknown"
-                new_path = rename.get("new_path") or "unknown"
+                old_path = _file_name(rename.get("old_path") or "unknown")
+                new_path = _file_name(rename.get("new_path") or "unknown")
                 similarity = rename.get("similarity")
                 if isinstance(similarity, int):
                     rename_lines.append(f"- {old_path} -> {new_path} (similarity {similarity}%)")
@@ -935,9 +993,17 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
         scope.truncated_sections["deleted_files"] = deleted_truncated
         if deleted_files:
             lines.append("Note: These files were deleted (context only, not analyzable):")
-            lines.extend(f"- {path}" for path in deleted_files)
+            lines.extend(f"- {_file_name(path)}" for path in deleted_files)
             if deleted_truncated:
                 lines.append(f"- ... ({len(scope.deleted_files) - len(deleted_files)} more files)")
+
+    if any(any(scope.truncated_sections.values()) for scope in scopes):
+        lines.append("")
+        lines.append(
+            f"The lists above are cut. {CHANGED_FILES_PATH} names every changed file, one per "
+            "line with its kind of change. Read it first: files that are only named there are "
+            "in scope as well and need the same review."
+        )
 
     return "\n".join(lines).strip()
 
@@ -1005,6 +1071,8 @@ def _resolve_repo_diff_scope(
         [
             "diff",
             "--name-status",
+            # Otherwise "ignore = all" in the change's own .gitmodules hides an update.
+            "--ignore-submodules=none",
             "-z",
             "--find-renames",
             "--find-copies",
@@ -1117,6 +1185,9 @@ def resolve_diff_scope_context(
         mode=scope_mode,
         instruction_block=instruction_block,
         metadata=metadata,
+        complete_list=_complete_file_list(repo_scopes)
+        if any(any(scope.truncated_sections.values()) for scope in repo_scopes)
+        else "",
     )
 
 
@@ -1745,6 +1816,16 @@ def _workspace_file_dest(spec: str, source: Path) -> str:
     return candidate
 
 
+#: Reading these returns the state of this process and machine, not a file.
+_VIRTUAL_TREES = (Path("/proc"), Path("/sys"), Path("/dev"))
+
+
+def workspace_file_source(spec: str) -> Path:
+    """The host path named by a ``PATH[:DEST]`` spec, before links are followed."""
+    raw, sep, dest = spec.rpartition(":")
+    return Path((raw if sep and dest.strip() else spec).strip()).expanduser()
+
+
 def resolve_workspace_files(specs: list[str] | None) -> list[dict[str, str]]:
     """Validate ``PATH[:DEST]`` specs into source/destination pairs.
 
@@ -1755,9 +1836,14 @@ def resolve_workspace_files(specs: list[str] | None) -> list[dict[str, str]]:
     resolved: list[dict[str, str]] = []
     seen: dict[str, str] = {}
     for spec in specs or []:
-        raw, sep, dest = spec.rpartition(":")
-        source_text = raw if sep and dest.strip() else spec
-        source = Path(source_text.strip()).expanduser()
+        source = workspace_file_source(spec)
+        # is_file() is also true for /proc/self/environ, which holds the model key.
+        if any(
+            _is_within(place, tree)
+            for tree in _VIRTUAL_TREES
+            for place in (source, source.resolve())
+        ):
+            raise ValueError(f"'{source}' is not a regular file: it lies in a virtual file system")
         if not source.is_file():
             raise ValueError(f"'{source}' is not an existing file")
         try:

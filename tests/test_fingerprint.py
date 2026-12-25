@@ -76,10 +76,32 @@ def test_graphql_operations_are_kept_apart() -> None:
     assert _compare(first, second) == POSSIBLE
 
 
-def test_code_identity_survives_moved_lines_and_shorter_excerpt() -> None:
+def test_code_identity_survives_moved_lines() -> None:
     assert _compare(code(line=10), code(line=90, title="Unsafe query")) == SAME
+
+
+def test_an_excerpt_is_only_possible() -> None:
     excerpt = code(location={"snippet": "    cursor.execute(sql)"})
-    assert _compare(code(), excerpt) == SAME
+    assert _compare(code(), excerpt) == POSSIBLE
+    assert _compare(excerpt, code()) == POSSIBLE
+
+
+def test_one_line_of_code_counts_only_at_its_own_line() -> None:
+    line = {"snippet": "cursor.execute(sql)"}
+    assert _compare(code(location=line), code(location=line, title="Unsafe query")) == SAME
+    assert _compare(code(location=line), code(line=90, location=line)) == POSSIBLE
+
+
+@pytest.mark.parametrize("changes", [{"location": {"snippet": None}}, {"cwe": "", "title": ""}])
+def test_a_place_without_code_or_weakness_is_only_possible(changes: dict[str, Any]) -> None:
+    assert _compare(code(**changes), code(**changes)) == POSSIBLE
+
+
+def test_a_broad_cwe_on_a_route_needs_the_same_title() -> None:
+    header = route(cwe="CWE-200", title="Version header disclosed")
+    hashes = route(cwe="CWE-200", title="Password hashes of all accounts returned")
+    assert _compare(header, header) == SAME
+    assert _compare(header, hashes) == POSSIBLE
 
 
 def test_changed_code_at_the_same_place_is_only_possible() -> None:
@@ -109,7 +131,7 @@ def test_indistinguishable_findings_of_one_run_are_not_merged() -> None:
     assert possible == {0: [0, 1]}
 
 
-def test_excerpt_with_two_candidates_is_only_possible() -> None:
+def test_excerpt_with_two_candidates_names_both() -> None:
     old = identify_all(
         [
             code("a", location={"snippet": "first_call()\ncursor.execute(sql)"}),

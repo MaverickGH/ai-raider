@@ -12,6 +12,8 @@ from weakref import WeakKeyDictionary
 from agents.items import ItemHelpers
 from agents.memory import SQLiteSession
 
+from airaider.utils.secret_files import make_private
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -42,6 +44,8 @@ class _PooledConnectionSession(SQLiteSession):
 
 def open_agent_session(agent_id: str, path: Path) -> SQLiteSession:
     path.parent.mkdir(parents=True, exist_ok=True)
+    # SQLite gives its journal files the mode of the database.
+    make_private(path)
     return _PooledConnectionSession(session_id=agent_id, db_path=path)
 
 
