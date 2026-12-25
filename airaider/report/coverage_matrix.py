@@ -64,11 +64,16 @@ def _status(row: CategoryRow, outcomes: list[str], closed: set[str], *, complete
     return TESTED if done else PARTLY
 
 
-def build_matrix(coverage: dict[str, Any] | None, findings: list[dict[str, Any]]) -> CoverageMatrix:
+def build_matrix(
+    coverage: dict[str, Any] | None, findings: list[dict[str, Any]], *, run_completed: bool = True
+) -> CoverageMatrix:
+    """``run_completed`` comes from the run record, which may be newer than the ledger."""
     data = catalog(WSTG)
     titles: dict[str, str] = data["items"]
     completeness = (coverage or {}).get("completeness")
-    complete = isinstance(completeness, dict) and completeness.get("complete") is True
+    complete = (
+        run_completed and isinstance(completeness, dict) and completeness.get("complete") is True
+    )
 
     outcomes: dict[str, list[str]] = {category: [] for category in data["categories"]}
     recorded: dict[str, set[str]] = {category: set() for category in data["categories"]}

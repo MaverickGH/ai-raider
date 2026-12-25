@@ -21,7 +21,8 @@ from typing import TYPE_CHECKING, Any
 from airaider.report.branding import Branding, load_branding
 from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matrix
 from airaider.report.engagement import EngagementView, read_engagement
-from airaider.report.i18n import t
+from airaider.report.i18n import LABELS, t
+from airaider.report.lifecycle import without_withdrawn
 from airaider.report.signoff import (
     NOT_REVIEWED,
     REVIEW_STATES,
@@ -70,7 +71,11 @@ class AuditContext:
 
     @cached_property
     def matrix(self) -> CoverageMatrix:
-        return build_matrix(self.coverage, self.findings)
+        return build_matrix(self.coverage, self.findings, run_completed=self.completed)
+
+    @property
+    def completed(self) -> bool:
+        return self.record.get("status") == "completed"
 
     @cached_property
     def policy(self) -> EngagementView | None:
@@ -96,6 +101,7 @@ def load_context(
     """Collect what the audit sections need from a run directory."""
     if coverage is None:
         coverage = read_coverage(run_dir)
+    findings = without_withdrawn(record, findings)
     state, document = signoff_view(run_dir)
     return AuditContext(record, findings, coverage, state, document, load_branding(run_dir))
 
@@ -106,6 +112,12 @@ def read_coverage(run_dir: Path) -> dict[str, Any] | None:
     except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def value_text(kind: str, value: Any) -> str:
+    """A status or scan mode in the report language; an unknown value stays as it is."""
+    key = f"{kind}_{value}"
+    return t(key) if key in LABELS else str(value or t("not_recorded"))
 
 
 # --- helpers ------------------------------------------------------------------------
@@ -201,7 +213,7 @@ def review_notice(context: AuditContext) -> Block:
     text = t("review_by_fmt").format(
         tester=_tester(context.signoff), date=_time(context.signoff["signed_at"])
     )
-    summary = ", ".join(f"{t(f'review_{state}').lower()}: {n}" for state, n in counts.items())
+    summary = ", ".join(f"{t(f'count_{state}')}: {n}" for state, n in counts.items())
     text = f"{text} {t('review_findings_fmt').format(summary=summary)}"
     return Block("warning" if counts[NOT_REVIEWED] else "good", text)
 
@@ -290,8 +302,8 @@ def _run_fields(record: dict[str, Any]) -> tuple[tuple[str, str], ...]:
     rows = [
         (t("started"), _time(record.get("start_time"))),
         (t("completed"), _time(record.get("end_time"))),
-        (t("scan_status"), str(record.get("status") or missing)),
-        (t("scan_mode"), str(record.get("scan_mode") or missing)),
+        (t("scan_status"), value_text("status", record.get("status"))),
+        (t("scan_mode"), value_text("mode", record.get("scan_mode"))),
         (t("tool_version"), f"{t('brand')}, {t('version')}: {names or missing}"),
         (t("models"), ", ".join(models_used(record)) or missing),
         (t("triage_decisions"), _triage_text(record)),
@@ -302,8 +314,8 @@ def _run_fields(record: dict[str, Any]) -> tuple[tuple[str, str], ...]:
 def _limitations(context: AuditContext) -> list[str]:
     record, coverage = context.record, context.coverage or {}
     items = [t("lim_point_in_time"), t("lim_ai"), t("lim_absence")]
-    if record.get("status") != "completed":
-        status = str(record.get("status") or t("not_recorded"))
+    if not context.completed:
+        status = value_text("status", record.get("status"))
         items.append(t("lim_incomplete_fmt").format(status=status))
     diff_scope = record.get("diff_scope")
     if isinstance(diff_scope, dict) and diff_scope.get("active"):
@@ -314,6 +326,8 @@ def _limitations(context: AuditContext) -> list[str]:
         items.append(t("lim_no_coverage"))
     elif not context.matrix.complete:
         items.append(t("lim_coverage_incomplete"))
+    if withdrawn := _dicts(record.get("deleted_vulnerability_reports")):
+        items.append(t("lim_withdrawn_fmt").format(n=len(withdrawn)))
     if gaps := len(_dicts(coverage.get("gaps"))):
         items.append(t("lim_gaps_fmt").format(n=gaps))
     return [*items, t("lim_pci"), t("lim_no_certification")]
@@ -435,4 +449,5 @@ __all__ = [
     "signoff_blocks",
     "standards_blocks",
     "target_names",
+    "value_text",
 ]

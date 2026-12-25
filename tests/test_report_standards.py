@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from airaider.report.audit import AuditContext
 from airaider.report.coverage_matrix import (
     NOT_APPLICABLE,
     NOT_TESTED,
@@ -136,6 +137,14 @@ def test_category_is_tested_only_when_every_test_is_closed_and_the_run_completed
     assert _row(_coverage(*entries, complete=False), "ERRH").status == PARTLY
     still_open = [*entries[:-1], (entries[-1][0], "needs_follow_up")]
     assert _row(_coverage(*still_open), "ERRH").status == PARTLY
+
+
+@pytest.mark.parametrize("status", ["paused", "stopped", "failed", "interrupted", "running", None])
+def test_an_unfinished_run_has_no_tested_category(status: str | None) -> None:
+    """Even when the ledger, written earlier, calls itself complete."""
+    coverage = _coverage(*((test, "no_issue_found") for test in _all_tests_of("ERRH")))
+    assert AuditContext({"status": "completed"}, [], coverage).matrix.count(TESTED) == 1
+    assert AuditContext({"status": status}, [], coverage).matrix.count(TESTED) == 0
 
 
 def test_one_record_does_not_cover_a_category() -> None:

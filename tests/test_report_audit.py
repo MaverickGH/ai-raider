@@ -171,12 +171,59 @@ def test_limitations_name_what_was_not_done() -> None:
     text = str(engagement_blocks(AuditContext(record, [])))
     for key in ("lim_diff_scope", "lim_quick", "lim_no_coverage", "lim_no_certification"):
         assert LABELS[key]["en"] in text
-    assert "status: stopped" in text
+    assert "status: stopped, not complete" in text
 
 
 def test_targets_do_not_show_credentials() -> None:
     record = {"targets_info": [{"original": "https://bob:pw@app.example.test/x"}, None, 3]}
     assert target_names(record) == ["https://app.example.test/x", "3"]
+
+
+@pytest.mark.parametrize("lang", ["en", "ru"])
+def test_a_paused_run_is_shown_as_incomplete(tmp_path: Path, lang: str) -> None:
+    coverage = {
+        "entries": [{"surface": "/", "risk_area": "WSTG-APIT-01", "outcome": "no_issue_found"}],
+        "completeness": {"complete": True},
+    }
+    record = {"status": "paused", "pause": {"reason": "budget"}, "report_lang": lang}
+    run_dir = make_run(tmp_path, "app", [route()], record=record, coverage=coverage)
+    assert run_report(["render", "app"]) == 0
+    status = LABELS["status_paused"][lang]
+    markdown = _read(run_dir)["penetration_test_report.md"]
+    assert LABELS["lim_incomplete_fmt"][lang].format(status=status) in markdown
+    row = next(line for line in markdown.splitlines() if line.startswith("| WSTG-APIT"))
+    assert f"| {LABELS['cov_partly_tested'][lang]} |" in row
+
+
+def test_withdrawn_reports_are_counted_nowhere(tmp_path: Path) -> None:
+    state = ReportState("app")
+    state.vulnerability_reports = [route(title="Real one"), code(title="Disproved one")]
+    state.save_run_data()
+    assert state.delete_vulnerability_report("vuln-0002", delete_reason="escaped")
+    state.update_scan_final_fields("Summary.", "Method.", "Analysis.", "Advice.")
+    run_dir = tmp_path / "ai-raider_runs" / "app"
+    # A stale index must not bring the report back.
+    (run_dir / "vulnerabilities.json").write_text(json.dumps([route(), code()]), encoding="utf-8")
+    assert run_report(["render", "app"]) == 0
+    for text in (*_read(run_dir).values(), _pdf_text(run_dir)):
+        assert "vuln-0001" in text
+        assert "vuln-0002" not in text
+        assert LABELS["lim_withdrawn_fmt"]["en"].format(n=1)[:50] in text
+    assert _sign("--confirmed", "vuln-0002") == 1
+    assert _sign("--confirmed", "vuln-0001") == 0
+    document = load_signoff(run_dir)
+    assert document is not None
+    assert [item["id"] for item in document["findings"]] == ["vuln-0001"]
+
+
+def test_russian_pdf_translates_values(tmp_path: Path) -> None:
+    if report_pdf._register_cyrillic_fonts() is None:
+        pytest.skip("no Cyrillic font")
+    text = _pdf_text(_run(tmp_path, report_lang="ru", scan_mode="quick"))
+    for value in ("завершён", "быстрый", "1 ч 0 мин 0 с", "ВЫСОКАЯ"):
+        assert value in text
+    for value in ("completed", "quick", "HIGH"):
+        assert value not in text
 
 
 # --- branding -----------------------------------------------------------------------

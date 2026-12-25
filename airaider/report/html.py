@@ -30,8 +30,10 @@ from airaider.report.audit import (
     signoff_blocks,
     standards_blocks,
     target_names,
+    value_text,
 )
 from airaider.report.i18n import set_report_lang, t
+from airaider.report.lifecycle import without_withdrawn
 from airaider.report.markdown import read_prose
 from airaider.report.retest import load_retest_document
 from airaider.report.writer import standards_rows, triage_lines
@@ -185,10 +187,10 @@ def _header(context: AuditContext, counts: dict[str, int]) -> str:
 
     rows = [
         _meta_row(t("m_run"), run_record.get("run_name") or run_record.get("run_id") or "—"),
-        _meta_row(t("m_status"), run_record.get("status", "—")),
+        _meta_row(t("m_status"), value_text("status", run_record.get("status"))),
     ]
     if run_record.get("scan_mode"):
-        rows.append(_meta_row(t("m_scan_mode"), run_record["scan_mode"]))
+        rows.append(_meta_row(t("m_scan_mode"), value_text("mode", run_record["scan_mode"])))
     if targets:
         rows.append(_meta_row(t("m_target"), ", ".join(targets)))
     if run_record.get("start_time"):
@@ -205,7 +207,7 @@ def _header(context: AuditContext, counts: dict[str, int]) -> str:
             color = _SEVERITY_COLOR[name]
             pills.append(
                 f'<span class="pill"><span class="dot" style="background:{color}"></span>'
-                f"{_esc(name.title())}: {counts[name]}</span>"
+                f"{_esc(t(f'sev_{name}'))}: {counts[name]}</span>"
             )
     if not pills:
         pills.append(f'<span class="pill">{_esc(t("no_findings"))}</span>')
@@ -288,7 +290,7 @@ def _finding_card(report: dict[str, Any], review: str) -> str:
     sev = _severity(report)
     color = _SEVERITY_COLOR[sev]
     title = report.get("title") or t("untitled_finding")
-    badge = f'<span class="badge" style="background:{color}">{_esc(sev.upper())}</span>'
+    badge = f'<span class="badge" style="background:{color}">{_esc(t(f"sev_{sev}").upper())}</span>'
     body = [
         f'<div class="card" style="border-left-color:{color}">',
         f"<h3>{badge} {_esc(title)}</h3>",
@@ -436,7 +438,9 @@ def write_html_report(
 ) -> Path:
     """Write ``report.html`` into ``run_dir`` and return its path."""
     path = run_dir / "report.html"
-    findings = [r for r in vulnerability_reports if isinstance(r, dict)]
+    findings = without_withdrawn(
+        run_record, [r for r in vulnerability_reports if isinstance(r, dict)]
+    )
     context = audit or load_context(run_dir, run_record, findings)
     path.write_text(
         render_html_report(run_record, findings, exec_summary, retest, context),

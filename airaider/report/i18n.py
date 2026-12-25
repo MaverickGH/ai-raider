@@ -246,6 +246,23 @@ LABELS: dict[str, dict[str, str]] = {
         "ru": "Эти хеши показывают, менялись ли файлы после проверки. Это не криптографическая "
         "подпись, личность проверяющего они не доказывают.",
     },
+    "count_confirmed": {"en": "confirmed", "ru": "подтверждено"},
+    "count_rejected": {"en": "rejected", "ru": "отклонено"},
+    "count_not_reviewed": {"en": "not reviewed", "ru": "не проверено"},
+    # --- values from run.json ---
+    "status_completed": {"en": "completed", "ru": "завершён"},
+    "status_running": {"en": "running, not complete", "ru": "выполняется, не завершён"},
+    "status_paused": {"en": "paused, not complete", "ru": "приостановлен, не завершён"},
+    "status_stopped": {"en": "stopped, not complete", "ru": "остановлен, не завершён"},
+    "status_interrupted": {"en": "interrupted, not complete", "ru": "прерван, не завершён"},
+    "status_failed": {"en": "failed, not complete", "ru": "сбой, не завершён"},
+    "mode_quick": {"en": "quick", "ru": "быстрый"},
+    "mode_standard": {"en": "standard", "ru": "стандартный"},
+    "mode_deep": {"en": "deep", "ru": "глубокий"},
+    "unit_hours": {"en": "h", "ru": " ч"},
+    "unit_minutes": {"en": "m", "ru": " мин"},
+    "unit_seconds": {"en": "s", "ru": " с"},
+    "not_available": {"en": "n/a", "ru": "н/д"},
     # --- engagement and methodology ---
     "scope_heading": {"en": "Scope", "ru": "Область проверки"},
     "engagement_name": {"en": "Engagement", "ru": "Проект"},
@@ -340,7 +357,7 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "lim_quick": {
         "en": "The scan ran in quick mode, which favors speed over depth.",
-        "ru": "Скан выполнен в режиме quick: скорость важнее глубины.",
+        "ru": "Скан выполнен в быстром режиме: скорость важнее глубины.",
     },
     "lim_no_coverage": {
         "en": "The run has no coverage records, so every category is shown as not tested.",
@@ -349,6 +366,12 @@ LABELS: dict[str, dict[str, str]] = {
     "lim_coverage_incomplete": {
         "en": "The coverage record is incomplete, so no category is shown as fully tested.",
         "ru": "Запись о покрытии неполная, поэтому ни одна категория не отмечена как проверенная.",
+    },
+    "lim_withdrawn_fmt": {
+        "en": "Reports withdrawn by the agents as disproved: {n}. They are not counted here. The "
+        "reasons are in run.json.",
+        "ru": "Отчёты, отозванные агентами как опровергнутые: {n}. Здесь они не учтены. Причины "
+        "указаны в run.json.",
     },
     "lim_gaps_fmt": {
         "en": "Known coverage gaps: {n}. They are listed in coverage.json.",

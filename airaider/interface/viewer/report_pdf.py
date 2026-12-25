@@ -35,6 +35,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as pdfcanvas
 from reportlab.platypus import (
+    CondPageBreak,
     Flowable,
     Image,
     KeepTogether,
@@ -64,6 +65,7 @@ from airaider.report.audit import (
     signoff_blocks,
     standards_blocks,
     target_names,
+    value_text,
 )
 from airaider.report.i18n import get_report_lang, set_report_lang, t
 from airaider.report.retest import load_retest_document
@@ -399,27 +401,27 @@ def _parse_time(raw: Any) -> datetime | None:
 
 def _fmt_time(raw: Any) -> str:
     parsed = _parse_time(raw)
-    return parsed.strftime("%Y-%m-%d %H:%M UTC") if parsed else "n/a"
+    return parsed.strftime("%Y-%m-%d %H:%M UTC") if parsed else t("not_available")
 
 
 def _duration(start: Any, end: Any) -> str:
     start_dt = _parse_time(start)
     end_dt = _parse_time(end)
     if not start_dt or not end_dt:
-        return "n/a"
+        return t("not_available")
     try:
         seconds = int((end_dt - start_dt).total_seconds())
     except (OverflowError, TypeError):
-        return "n/a"
+        return t("not_available")
     if seconds < 0:
-        return "n/a"
+        return t("not_available")
     hours, remainder = divmod(seconds, 3600)
     minutes, secs = divmod(remainder, 60)
+    units = ((hours, "unit_hours"), (minutes, "unit_minutes"), (secs, "unit_seconds"))
+    parts = [f"{amount}{t(unit)}" for amount, unit in units]
     if hours:
-        return f"{hours}h {minutes}m {secs}s"
-    if minutes:
-        return f"{minutes}m {secs}s"
-    return f"{secs}s"
+        return " ".join(parts)
+    return " ".join(parts[1:] if minutes else parts[2:])
 
 
 def _normalize_severity(value: Any) -> str:
@@ -433,8 +435,9 @@ def _severity_badge(styles: dict[str, ParagraphStyle], severity: Any) -> Table:
     """A colored pill matching .severity-badge in the cloud report."""
     severity = _normalize_severity(severity)
     color = _SEVERITY_COLORS.get(severity, _MUTED)
-    cell = Paragraph(_esc(severity.upper()), styles["badge"])
-    table = Table([[cell]], colWidths=[len(severity) * 6.5 + 20])
+    label = t(f"sev_{severity}").upper()
+    width = pdfmetrics.stringWidth(label, styles["badge"].fontName, styles["badge"].fontSize)
+    table = Table([[Paragraph(_esc(label), styles["badge"])]], colWidths=[width + 20])
     table.setStyle(
         TableStyle(
             [
@@ -460,7 +463,7 @@ def _severity_grid(styles: dict[str, ParagraphStyle], counts: dict[str, int]) ->
         cells.append(
             [
                 Paragraph(str(counts.get(name, 0)), count_style),
-                Paragraph(name.upper(), styles["count_label"]),
+                Paragraph(_esc(t(f"sev_{name}").upper()), styles["count_label"]),
             ]
         )
     col = (_PAGE_W - 40 * mm) / 4
@@ -495,6 +498,11 @@ def _section(styles: dict[str, ParagraphStyle], title: str) -> Table:
 
 
 _WIDTH = _PAGE_W - 40 * mm
+# Sections follow each other; a new page starts only when a title would sit at the bottom.
+_ROOM_FOR_SECTION = 45 * mm
+_ROOM_FOR_PART = 80 * mm
+# A field label and the first lines of its text or code box.
+_ROOM_FOR_FIELD = 22 * mm
 _NOTICE_COLORS = {"warning": colors.HexColor("#c2410c"), "good": colors.HexColor("#15803d")}
 # A table row cannot break across pages, so longer values become paragraphs.
 _MAX_CELL = 600
@@ -564,6 +572,7 @@ def _block_flowables(styles: dict[str, ParagraphStyle], blocks: list[Block]) -> 
     flow: list[Flowable] = []
     for block in blocks:
         if block.kind == "heading":
+            flow.append(CondPageBreak(30 * mm))
             flow.append(Paragraph(_esc(block.text), styles["md_heading"]))
             continue
         if block.kind in _NOTICE_COLORS:
@@ -590,6 +599,7 @@ def _audit_section(
 ) -> list[Flowable]:
     return [
         Spacer(1, 16),
+        CondPageBreak(_ROOM_FOR_SECTION),
         _section(styles, title),
         Spacer(1, 10),
         *_block_flowables(styles, blocks),
@@ -617,16 +627,10 @@ def _logo_row(context: AuditContext) -> list[Flowable]:
     return [table]
 
 
-def _cover(
-    styles: dict[str, ParagraphStyle], context: AuditContext, run_name: str
-) -> list[Flowable]:
-    record = context.record
-    logos = _logo_row(context)
-    header = Table(
-        [[_LogoMark(30), Paragraph(_esc(t("brand")), styles["wordmark"])]],
-        colWidths=[38, _PAGE_W - 40 * mm - 38],
-    )
-    header.setStyle(
+def _brand_mark(size: float, style: ParagraphStyle) -> Table:
+    label = Paragraph(_esc(t("brand")), style)
+    table = Table([[_LogoMark(size), label]], colWidths=[size + 8, _WIDTH - size - 8])
+    table.setStyle(
         TableStyle(
             [
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -637,6 +641,16 @@ def _cover(
             ]
         )
     )
+    return table
+
+
+def _cover(
+    styles: dict[str, ParagraphStyle], context: AuditContext, run_name: str
+) -> list[Flowable]:
+    record = context.record
+    logos = _logo_row(context)
+    # The logos of the parties lead; the tool that made the report then moves to the bottom.
+    mark = _brand_mark(12, styles["meta_inline"]) if logos else _brand_mark(30, styles["wordmark"])
 
     # Bounded, because the cover is laid out as one page.
     target = ", ".join(target_names(record))
@@ -645,8 +659,8 @@ def _cover(
         *((label.upper(), value[:200]) for label, value in branding_fields(context)),
         (t("m_target"), target or "unknown target"),
         (t("m_run"), run_name),
-        (t("m_scan_mode"), str(record.get("scan_mode") or "n/a")),
-        (t("m_status"), str(record.get("status") or "n/a")),
+        (t("m_scan_mode"), value_text("mode", record.get("scan_mode"))),
+        (t("m_status"), value_text("status", record.get("status"))),
         (t("m_started"), _fmt_time(record.get("start_time"))),
         (t("m_completed"), _fmt_time(record.get("end_time"))),
         (t("m_duration"), _duration(record.get("start_time"), record.get("end_time"))),
@@ -689,10 +703,8 @@ def _cover(
     confidential.hAlign = "CENTER"
 
     return [
-        header,
-        Spacer(1, 24),
-        *logos,
-        Spacer(1, 40 if logos else 90),
+        *(logos or [mark]),
+        Spacer(1, 80 if logos else 114),
         Paragraph(_esc(t("pdf_kicker")), styles["badge_label"]),
         Spacer(1, 20),
         Paragraph(_esc(t("pdf_cover_title")), styles["cover_title"]),
@@ -704,6 +716,7 @@ def _cover(
         meta_table,
         Spacer(1, 40),
         confidential,
+        *([Spacer(1, 24), mark] if logos else []),
         PageBreak(),
     ]
 
@@ -832,7 +845,10 @@ def _field_block(
 ) -> list[Flowable]:
     if value is None or (isinstance(value, str) and not value.strip()):
         return []
-    flow: list[Flowable] = [Paragraph(label.upper(), styles["field_label"])]
+    flow: list[Flowable] = [
+        CondPageBreak(_ROOM_FOR_FIELD),
+        Paragraph(label.upper(), styles["field_label"]),
+    ]
     if code:
         flow.append(Paragraph(_code_markup(value), styles["code"]))
     else:
@@ -883,6 +899,7 @@ def _finding_flowables(
     if isinstance(remediation, list):
         remediation = "\n".join(str(step) for step in remediation)
     story.extend(_field_block(styles, t("remediation"), remediation))
+    story.append(CondPageBreak(_ROOM_FOR_FIELD))
     story.append(Paragraph(_esc(t("part_standards").upper()), styles["field_label"]))
     story.extend(
         Paragraph(f"<b>{_esc(name)}:</b> {_esc(value)}", styles["meta_inline"])
@@ -903,7 +920,8 @@ def _retest_flowables(
         for verdict, count in document["summary"].items()
     )
     story: list[Flowable] = [
-        PageBreak(),
+        Spacer(1, 24),
+        CondPageBreak(_ROOM_FOR_PART),
         _section(styles, t("retest_section")),
         Spacer(1, 12),
         Paragraph(_esc(t("retest_of_fmt").format(run=run)), styles["body"]),
@@ -940,6 +958,7 @@ def _retest_flowables(
 def _agent_section(styles: dict[str, ParagraphStyle], title: str, text: str) -> list[Flowable]:
     return [
         Spacer(1, 16),
+        CondPageBreak(_ROOM_FOR_SECTION),
         _section(styles, title),
         Paragraph(_esc(t("ai_written")), styles["meta_inline"]),
         Spacer(1, 10),
@@ -961,7 +980,11 @@ def _overview_flowables(
     ]
     if summary:
         story.extend(_agent_section(styles, t("exec_summary"), summary))
-    story += [PageBreak(), Paragraph(_esc(t("part_technical")), styles["part"])]
+    story += [
+        Spacer(1, 24),
+        CondPageBreak(_ROOM_FOR_PART),
+        Paragraph(_esc(t("part_technical")), styles["part"]),
+    ]
     story.extend(_audit_section(styles, t("part_engagement"), engagement_blocks(context)))
     for label, text in details:
         story.extend(_agent_section(styles, label, text))
@@ -1022,7 +1045,8 @@ def _build_pdf(run_dir: Path, context: AuditContext, retest: dict[str, Any] | No
     if retest is not None:
         story.extend(_retest_flowables(styles, retest))
 
-    story.append(PageBreak())
+    story.append(Spacer(1, 24))
+    story.append(CondPageBreak(_ROOM_FOR_PART))
     story.append(_section(styles, t("findings_section")))
     story.append(Spacer(1, 16))
     if vulns:
