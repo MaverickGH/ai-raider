@@ -13,7 +13,7 @@ import tarfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from airaider.authn import scope
 from airaider.authn.login import LoginError, one_time_code
@@ -323,6 +323,12 @@ def _to_host(state: str, sandbox_host: str, host: str) -> str:
         for cookie in data.get("cookies") or []:
             if cookie.get("domain", "").lstrip(".") == sandbox_host:
                 cookie["domain"] = host
+        for entry in data.get("origins") or []:
+            # localStorage of 127.0.0.1 would otherwise count as another site's.
+            parts = urlsplit(entry.get("origin", ""))
+            if parts.hostname == sandbox_host:
+                port = f":{parts.port}" if parts.port else ""
+                entry["origin"] = f"{parts.scheme}://{host}{port}"
     except (ValueError, AttributeError, TypeError):
         return state
     return json.dumps(data)
