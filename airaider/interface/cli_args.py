@@ -21,6 +21,7 @@ from airaider.interface.change_trust import (
     OVERRIDE_FLAG,
     ChangeTrustError,
     apply_change_trust,
+    pin_engagement,
 )
 from airaider.interface.scan_setup import attach_workspace_mount, build_targets_info
 from airaider.interface.terminal_text import sanitize_terminal_text
@@ -73,7 +74,9 @@ def _positive_int(value: str) -> int:
     return parsed
 
 
-def parse_arguments(*, default_policy: Callable[[], None] | None = None) -> argparse.Namespace:
+def parse_arguments(
+    *, default_policy: Callable[[argparse.Namespace], None] | None = None
+) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="AI-Рейдер — мультиагентный инструмент автономного пентеста",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -532,11 +535,16 @@ Examples:
 
     if not args.resume:
         try:
-            activate_policy(args.engagement)
+            activate_policy(args.engagement, pin_engagement(args))
+        except ChangeTrustError as e:
+            _refuse_scan(e)
         except ValueError as e:
             parser.error(f"--engagement: {e}")
         if default_policy is not None and not args.engagement:
-            default_policy()
+            try:
+                default_policy(args)
+            except ChangeTrustError as e:
+                _refuse_scan(e)
 
     if args.resume:
         if args.target or args.target_list:
@@ -622,8 +630,10 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
 
     args.targets_info = state.get("targets_info") or []
     try:
-        resume_policy(state.get(RUN_RECORD_KEY), args.engagement)
+        resume_policy(state.get(RUN_RECORD_KEY), args.engagement, pin_engagement(args))
         require_in_policy(args.targets_info)
+    except ChangeTrustError as exc:
+        _refuse_scan(exc)
     except ValueError as exc:
         parser.error(f"--resume {args.resume}: {exc}")
     # A target-less run has no targets_info at all. It is driven by its

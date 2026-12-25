@@ -50,6 +50,10 @@ if TYPE_CHECKING:
 
 #: Command line only, so that no file in a checkout can set it.
 OVERRIDE_FLAG = "--dangerously-trust-config-from-change"
+_ENGAGEMENT_PROBLEM = (
+    "the engagement policy {path} lies inside the change under test. Its author can edit it, and "
+    "it decides what may be tested and which actions are forbidden"
+)
 _MAX_LINKS = 40
 _MAX_SKILL_FILES = 500
 
@@ -87,6 +91,7 @@ def apply_change_trust(args: argparse.Namespace, env: dict[str, str] | None = No
     args.change_trust_notes = []
     _refuse_escaping_inputs(args)
     messages += _check_host_config(args, roots)
+    _check_engagement(args, roots)
     messages += _isolate_mcp_servers(args, roots)
     if getattr(args, "resume", None):
         restrict_api_specs(args, env)
@@ -231,18 +236,22 @@ def _check_host_config(args: argparse.Namespace, roots: list[Path]) -> list[str]
             (
                 "configuration",
                 Path(config) if config else default_config_path(),
-                "it chooses the sandbox image and where the model key is sent",
+                "it chooses the sandbox image, where the model key is sent and which risky "
+                "actions run without approval",
             ),
         )
         if (path.exists() or path.is_symlink()) and _inside(roots, path)
     ]
     if found and not getattr(args, "trust_config_from_change", False):
-        raise ChangeTrustError(
-            "; ".join(found)
-            + f". Keep it outside the checkout. {OVERRIDE_FLAG} uses it anyway; only pass that "
-            "when you have reviewed every version of the change yourself."
-        )
+        raise _untrusted("; ".join(found))
     return [f"WARNING: {problem}. Used because of {OVERRIDE_FLAG}." for problem in found]
+
+
+def _untrusted(problem: str) -> ChangeTrustError:
+    return ChangeTrustError(
+        f"{problem}. Keep it outside the checkout. {OVERRIDE_FLAG} uses it anyway; only pass that "
+        "when you have reviewed every version of the change yourself."
+    )
 
 
 def _isolate_mcp_servers(args: argparse.Namespace, roots: list[Path]) -> list[str]:
@@ -332,6 +341,90 @@ def _pin_instruction(args: argparse.Namespace, roots: list[Path], env: dict[str,
     if getattr(args, "resume", None):
         args.user_explicit_instruction = text
     return [f"Instruction file {path}: {source}, not from the working tree"]
+
+
+def pin_engagement(
+    args: argparse.Namespace, env: dict[str, str] | None = None
+) -> tuple[str, str] | None:
+    """The engagement policy at the base revision and where it was read, if the change holds it.
+
+    ``None`` means that the file itself may be used: it lies outside of the change, or the
+    operator said so and the base revision has no such file.
+    """
+    env = dict(os.environ if env is None else env)
+    args.engagement_checked = False
+    named = getattr(args, "engagement", None)
+    if not named or not is_change_scan(args, env):
+        return None
+    roots = _roots(args)
+    path = Path(named)
+    if not _inside(roots, path):
+        # Checked again once every target is known: a list can name the directory that holds it.
+        return None
+    args.engagement_checked = True
+    problem = _ENGAGEMENT_PROBLEM.format(path=path)
+    try:
+        repo, name, commit, source = _base(args, path, roots, env)
+        text = read_blob(repo, commit, name)
+        missing = f"it is missing at {commit[:12]}"
+    except BaseRevisionError as exc:
+        text, missing = None, str(exc)
+    if text is None:
+        problem += f". The base revision could not be used instead: {missing}"
+        if not getattr(args, "trust_config_from_change", False):
+            raise _untrusted(problem)
+        _note(args, f"WARNING: {problem}. Used because of {OVERRIDE_FLAG}.")
+        return None
+    _note(args, f"Engagement policy {path}: {source}, not from the working tree")
+    return text, source
+
+
+def _check_engagement(args: argparse.Namespace, roots: list[Path]) -> None:
+    """Now that every target is known: the active policy must not have come from the change."""
+    named = getattr(args, "engagement", None)
+    if not named or getattr(args, "engagement_checked", False) or not _inside(roots, Path(named)):
+        return
+    problem = _ENGAGEMENT_PROBLEM.format(path=named)
+    if not getattr(args, "trust_config_from_change", False):
+        raise _untrusted(problem)
+    _note(args, f"WARNING: {problem}. Used because of {OVERRIDE_FLAG}.")
+
+
+def refuse_run_from_change(
+    args: argparse.Namespace, run_dir: Path, env: dict[str, str] | None = None
+) -> None:
+    """Refuse a recorded run, whose policy and targets would be reused, if the change wrote it.
+
+    Reports restored by an earlier CI step are not committed, so they stay usable.
+    """
+    env = dict(os.environ if env is None else env)
+    if not is_change_scan(args, env) or getattr(args, "trust_config_from_change", False):
+        return
+    roots = _roots(args)
+    if not _inside(roots, run_dir):
+        return
+    try:
+        for path in dict.fromkeys((_absolute(run_dir), run_dir.expanduser().resolve())):
+            if not any(within(path, root) for root in roots):
+                continue
+            repo, name = _locate(path, roots)
+            if not git_output(repo, "ls-files", "-z", "--", name):
+                continue
+            _, _, commit, _ = _base(args, path, roots, env)
+            changed = git_output(
+                *(repo, "diff-tree", "-r", "--name-only", "-z", "--ignore-submodules=none"),
+                *(commit, "HEAD", "--", name),
+            )
+            if changed:
+                raise _untrusted(
+                    f"the run {run_dir} was committed by the change under test. Its author chose "
+                    "the engagement policy and targets it would reuse"
+                )
+    except BaseRevisionError as exc:
+        raise _untrusted(
+            f"the run {run_dir} lies inside the change under test and could not be compared with "
+            f"the base revision: {exc}"
+        ) from exc
 
 
 def _pin_skills(args: argparse.Namespace, roots: list[Path], env: dict[str, str]) -> list[str]:
@@ -591,7 +684,9 @@ __all__ = [
     "ChangeTrustError",
     "apply_change_trust",
     "is_change_scan",
+    "pin_engagement",
     "pin_target_lists",
     "refuse_escaping_targets",
+    "refuse_run_from_change",
     "restrict_api_specs",
 ]

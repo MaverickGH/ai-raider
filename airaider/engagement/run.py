@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -36,12 +38,23 @@ _GUARD_POLL_S = 2.0
 _URL_RE = re.compile(r"\b(?:https?|wss?)://[^\s\"'`<>|;)\]}]+", re.IGNORECASE)
 
 
-def activate_policy(path: str | None) -> None:
-    """Load ``--engagement`` and make it the active policy, or clear any earlier one."""
-    set_active_policy(load_policy(path) if path else None)
+def activate_policy(path: str | None, pinned: tuple[str, str] | None = None) -> None:
+    """Load ``--engagement`` and make it the active policy, or clear any earlier one.
+
+    ``pinned`` is the text to use instead of the file's, and where it was read.
+    """
+    set_active_policy(_load(path, pinned) if path else None)
 
 
-def resume_policy(record: Any, path: str | None) -> None:
+def _load(path: str, pinned: tuple[str, str] | None) -> EngagementPolicy:
+    if pinned is None:
+        return load_policy(path)
+    text, origin = pinned
+    source = str(Path(os.path.abspath(Path(path).expanduser())))  # noqa: PTH100 - keep links
+    return replace(parse_policy(text, source=source), origin=origin)
+
+
+def resume_policy(record: Any, path: str | None, pinned: tuple[str, str] | None = None) -> None:
     """Activate the policy a run was started with.
 
     The recorded text is what counts. A different ``--engagement`` file, or a recorded
@@ -65,13 +78,16 @@ def resume_policy(record: Any, path: str | None) -> None:
             "the engagement policy recorded in run.json does not match its SHA-256; "
             "the run record was modified"
         )
+    if origin := record.get("origin"):
+        policy = replace(policy, origin=str(origin))
     if path:
-        if load_policy(path).sha256 != policy.sha256:
+        if _load(path, pinned).sha256 != policy.sha256:
             raise EngagementError(
                 f"{path} differs from the engagement policy this run was started with; "
                 "start a new run to use it"
             )
-    elif source and _file_changed(Path(str(source)), policy.sha256):
+    # A policy read from a base revision was never what the working tree holds.
+    elif source and not origin and _file_changed(Path(str(source)), policy.sha256):
         raise EngagementError(
             f"{source} has changed since this run was started. Start a new run to use "
             "the new policy, or restore the file to resume under the original one"

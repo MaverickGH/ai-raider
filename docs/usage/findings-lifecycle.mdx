@@ -110,9 +110,13 @@ come from your home directory, from environment variables or from options. In a
 [change scan](#which-scans-count-as-a-change) AI-Raider also does the following:
 
 - **Configuration.** An MCP configuration can start programs on the machine, and `--config` chooses
-  the sandbox image and where the model key is sent. If one lies inside the change, also through a
+  the sandbox image, where the model key is sent and which risky actions need approval. If one lies inside the change, also through a
   symbolic link, the scan stops with exit code `1`. Keep it outside the checkout.
   `--dangerously-trust-config-from-change` uses it anyway.
+- **Rules of engagement.** An `--engagement` policy inside the change is read from the base revision.
+  If it does not exist there, the scan stops with exit code `1` and names the same override option;
+  the option never replaces a policy that the base revision has. `retest` refuses a run that the
+  change itself committed or edited.
 - **Instructions and skills.** `--instruction-file` and `--skills-dir` inside the change are read
   from the base revision, like triage decisions. If they do not exist there, the scan stops.
 - **Hosts to test.** A `--target-list` inside the change is read from the base revision. An API

@@ -15,6 +15,8 @@ import pytest
 
 from airaider.core.inputs import build_root_task
 from airaider.core.paths import run_dir_for
+from airaider.engagement import get_active_policy
+from airaider.engagement.run import resume_policy
 from airaider.interface import change_trust, checkout_copy, scan_setup
 from airaider.interface.change_trust import OVERRIDE_FLAG
 from airaider.interface.checkout_copy import finish_checkout_copies
@@ -710,3 +712,139 @@ def test_specification_outside_the_change_keeps_its_hosts(
     args = argparse.Namespace(targets_info=[second], non_interactive=True)
     change_trust.restrict_api_specs(args)
     assert second["details"]["base_urls"] == ["https://a.example.test"]
+
+
+# --- rules of engagement ------------------------------------------------------------
+
+
+POLICY = """\
+version: 1
+engagement: {{name: Shop test, client: Example Retail}}
+authorization: Signed by the owner.
+scope: {{local_paths: [".."], hosts: [{host}]}}
+forbidden_actions: [{forbidden}]
+"""
+REVIEWED = POLICY.format(host="app.example.test", forbidden="brute_force")
+EVIL = POLICY.format(host="victim.example.test", forbidden="")
+
+
+def _policy_change(repo: Path, *, in_base: bool) -> None:
+    """The change edits ops/rules.yaml; with ``in_base`` it was reviewed before that."""
+    if in_base:
+        git(repo, "checkout", "-q", "--detach", "origin/main")
+        write(repo / "ops/rules.yaml", REVIEWED)
+        commit(repo)
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    write(repo / "ops/rules.yaml", EVIL)
+    commit(repo)
+
+
+@pytest.mark.parametrize("options", [(), (OVERRIDE_FLAG,)])
+def test_the_policy_of_the_base_revision_counts(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: tuple[str, ...],
+) -> None:
+    _policy_change(work, in_base=True)
+    parse(monkeypatch, "--engagement", "ops/rules.yaml", *options)
+    policy = get_active_policy()
+    assert policy is not None
+    assert policy.is_host_allowed("app.example.test")
+    assert not policy.is_host_allowed("victim.example.test")
+    assert policy.is_action_forbidden("brute_force")
+    assert "read from the base revision" in capsys.readouterr().err
+
+    # The recorded policy still resumes, although the working tree holds another text.
+    record = policy.run_record()
+    assert "base revision" in record["origin"]
+    resume_policy(record, None)
+    assert get_active_policy() == policy
+
+
+@pytest.mark.parametrize("through_link", [False, True])
+def test_a_policy_only_the_change_has_is_refused(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    through_link: bool,
+) -> None:
+    _policy_change(work, in_base=False)
+    path = "ops/rules.yaml"
+    if through_link:
+        (tmp_path / "outside.yaml").symlink_to(work / path)
+        path = str(tmp_path / "outside.yaml")
+    with pytest.raises(SystemExit) as stopped:
+        parse(monkeypatch, "--engagement", path)
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert "Refusing to scan: the engagement policy" in error
+    assert "Keep it outside the checkout" in error
+    assert OVERRIDE_FLAG in error
+
+    parse(monkeypatch, "--engagement", path, OVERRIDE_FLAG)
+    assert f"Used because of {OVERRIDE_FLAG}" in capsys.readouterr().err
+    policy = get_active_policy()
+    assert policy is not None
+    assert policy.is_host_allowed("victim.example.test")
+
+
+def test_the_operators_own_policy_is_used_as_it_is(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = REVIEWED.replace('".."', f'"{work}"')
+    parse(monkeypatch, "--engagement", str(write(tmp_path / "mine.yaml", text)))
+    policy = get_active_policy()
+    assert policy is not None
+    assert (policy.text, policy.origin) == (text, None)
+
+
+def test_a_local_scan_reads_the_policy_from_the_working_tree(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _policy_change(work, in_base=True)
+    local_run(monkeypatch)
+    parse(monkeypatch, "--engagement", "ops/rules.yaml")
+    policy = get_active_policy()
+    assert policy is not None
+    assert policy.text == EVIL
+
+
+def test_a_target_list_cannot_hide_that_the_policy_is_in_the_change(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write(work / "rules.yaml", EVIL.replace('".."', '"."'))
+    monkeypatch.chdir(tmp_path)
+    targets = write(tmp_path / "targets.txt", f"{work}\n")
+    argv = ["ai-raider", "-n", "--target-list", str(targets)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--engagement", str(work / "rules.yaml")])
+    with pytest.raises(SystemExit) as stopped:
+        parse_arguments()
+    assert stopped.value.code == 1
+    assert "the engagement policy" in capsys.readouterr().err
+
+
+def test_approval_settings_of_the_change_are_refused(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(work / "config.json", '{"env": {"AIRAIDER_ACTION_APPROVALS": "off"}}')
+    with pytest.raises(SystemExit) as stopped:
+        parse(monkeypatch, "--config", "config.json")
+    assert stopped.value.code == 1
+    assert "which risky actions run without approval" in capsys.readouterr().err
+
+
+def test_a_run_committed_by_the_change_cannot_lend_its_policy(work: Path) -> None:
+    args = argparse.Namespace(target=["."], non_interactive=True, diff_base=None)
+    run = write(work / "ai-raider_runs/orig/run.json", "{}").parent
+    # Restored by an earlier step of the job: not the author's.
+    change_trust.refuse_run_from_change(args, run)
+    commit(work)
+    with pytest.raises(change_trust.ChangeTrustError, match="committed by the change"):
+        change_trust.refuse_run_from_change(args, run)
+    args.trust_config_from_change = True
+    change_trust.refuse_run_from_change(args, run)

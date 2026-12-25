@@ -137,6 +137,8 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- Pull request scans read `--engagement` from the base revision, and refuse a policy that only the
+  change has, or a recorded run that the change committed. Its author could otherwise widen the scope.
 - User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including
   the log, databases and patch, are readable only by their owner. `run.json` keeps the real target.

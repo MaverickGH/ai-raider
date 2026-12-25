@@ -339,6 +339,8 @@ class EngagementPolicy:
     sha256: str
     text: str = field(repr=False)
     source: str | None = None
+    # Says where the text was read when that was not the file ``source`` as it lies there.
+    origin: str | None = None
     # Excluded names the operator allows to have no known address.
     accepted_unresolved: tuple[str, ...] = ()
     # Excluded names whose addresses the policy lists itself.
@@ -406,6 +408,8 @@ class EngagementPolicy:
             "source": self.source,
             "document": self.text,
         }
+        if self.origin:
+            record["origin"] = self.origin
         if self.accepted_unresolved:
             record["accepted_unresolved_exclusions"] = list(self.accepted_unresolved)
         return record

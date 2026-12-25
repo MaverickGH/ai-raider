@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -22,6 +23,7 @@ from urllib.parse import urlsplit
 from airaider.core.paths import run_dir_for
 from airaider.engagement import EngagementError
 from airaider.engagement.run import RUN_RECORD_KEY, require_in_policy, resume_policy
+from airaider.interface.change_trust import refuse_run_from_change
 from airaider.interface.cli_args import parse_arguments
 from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.report.fingerprint import _normalize_host
@@ -129,8 +131,9 @@ def _original_targets(run: RunFiles) -> list[dict[str, Any]]:
     return valid
 
 
-def _use_original_policy(run: RunFiles) -> None:
+def _use_original_policy(run: RunFiles, args: argparse.Namespace) -> None:
     """A run confined by a policy is retested under the same one unless another is named."""
+    refuse_run_from_change(args, run.path)
     if RUN_RECORD_KEY not in run.record:
         return
     try:
@@ -158,7 +161,7 @@ def _parse_scan_arguments(
         *(f"--target={original}" for original in originals),
     ]
     try:
-        args = parse_arguments(default_policy=lambda: _use_original_policy(run))
+        args = parse_arguments(default_policy=partial(_use_original_policy, run))
     finally:
         sys.argv = saved
     # Checked on the result, because argparse also accepts abbreviated options.
