@@ -9,13 +9,16 @@ import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 
+from airaider.audit import AuditLog, AuditLogError
 from airaider.core import run_files
 from airaider.core.paths import run_dir_for, runs_base_dir, runtime_state_dir
 from airaider.core.run_files import UnsafePathError
 from airaider.core.sessions import open_agent_session
+from airaider.core.untrusted import run_marker
 from airaider.interface.checkout_copy import CheckoutCopy, _save_changes
 from airaider.interface.report_cli import run_report
 from airaider.interface.tui.history import load_session_history
@@ -25,9 +28,11 @@ from airaider.report.signoff import SignoffError, load_signoff
 from airaider.report.state import ReportState
 from airaider.report.triage import TriageError, find_triage, load_triage
 from airaider.report.writer import read_run_record
+from airaider.runtime.egress import EgressStack
 from airaider.telemetry.logging import setup_scan_logging
 from airaider.tools.coverage import tools as coverage
 from airaider.tools.notes import tools as notes
+from airaider.tools.test_objects import tools as test_objects
 from airaider.tools.threat_model import tools as threat_model
 from airaider.tools.todo import tools as todo
 
@@ -318,6 +323,54 @@ def test_the_default_triage_file_is_not_read_through_a_link(tmp_path: Path, link
     assert load_triage(real / "triage.yaml").entries == []
 
 
+def _register_object(run_dir: Path) -> None:
+    test_objects.hydrate_test_objects_from_disk(run_dir / ".state")
+    test_objects.register("rec-42", "record", "agent")
+
+
+def _open_audit_log(run_dir: Path) -> None:
+    log = AuditLog(run_dir, policy_sha256=None, required=True)
+    with pytest.raises(AuditLogError):
+        log.open()
+    log.close()
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+@pytest.mark.parametrize(
+    ("name", "write"),
+    [
+        ("test_objects.csv", _register_object),
+        (".state/test_objects.json", _register_object),
+        (".state/.test_objects.json.tmp", _register_object),
+        ("audit.jsonl", _open_audit_log),
+        (".state/untrusted-marker", lambda run_dir: run_marker(run_dir / ".state")),
+    ],
+)
+def test_objects_audit_log_and_marker_do_not_follow_a_link(
+    run_dir: Path, victim: Path, name: str, write: Callable[[Path], object], dangling: bool
+) -> None:
+    if dangling:
+        victim.unlink()
+    (run_dir / name).symlink_to(victim)
+    write(run_dir)
+    if dangling:
+        assert not victim.exists()
+    else:
+        assert victim.read_text("utf-8") == SECRET
+
+
+def test_the_gateways_log_does_not_follow_a_link(run_dir: Path, victim: Path) -> None:
+    client = MagicMock()
+    stack = EgressStack(MagicMock(), client=client, relay_port=1)
+    stack._gateway = MagicMock()
+    stack._gateway.logs.return_value = b'{"event": "summary"}\n'
+    (run_dir / "egress-gateway.jsonl").symlink_to(victim)
+    stack.close(run_dir / "egress-gateway.jsonl")
+    assert victim.read_text("utf-8") == SECRET
+    # The audit log still gets what the gateway said.
+    assert stack.final_events == [{"event": "summary"}]
+
+
 def test_modules_write_run_files_only_through_the_helper() -> None:
     """A new direct write in these packages is most likely a new way through a link."""
     package = Path(run_files.__file__).resolve().parents[1]
@@ -332,10 +385,12 @@ def test_modules_write_run_files_only_through_the_helper() -> None:
         "tools/mcp/client.py",
         # The handler that opens the log through the helper.
         "telemetry/logging.py",
+        # The .git file of a checkout, to find what else to mount.
+        "runtime/session_manager.py",
     }
     found = {
         path.relative_to(package).as_posix()
-        for folder in ("core", "report", "tools", "telemetry")
+        for folder in ("core", "report", "tools", "telemetry", "audit", "runtime")
         for path in (package / folder).rglob("*.py")
         if direct.search(path.read_text("utf-8"))
     }

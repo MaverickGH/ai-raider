@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import io
 import json
 import logging
 import re
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.core.run_files import open_append, read_text, write_text
 from airaider.core.untrusted import add_notice
 from airaider.report.writer import csv_safe
 
@@ -62,7 +64,7 @@ def hydrate_test_objects_from_disk(state_dir: Path) -> None:
         if not _path.exists():
             return
         try:
-            data = json.loads(_path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(_path))
         except (OSError, json.JSONDecodeError):
             logger.exception("test_objects.json at %s is unreadable; starting empty", _path)
             return
@@ -77,10 +79,7 @@ def _persist() -> None:
     if _path is None:
         return
     try:
-        _path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _path.with_name(f".{_path.name}.tmp")
-        tmp.write_text(json.dumps(_objects, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(_path)
+        write_text(_path, json.dumps(_objects, ensure_ascii=False))
     except OSError:
         logger.exception("test objects persist to %s failed", _path)
 
@@ -91,10 +90,9 @@ def _append_csv_row(identifier: str, entry: dict[str, Any]) -> None:
         return
     path = _path.parent.parent / "test_objects.csv"
     try:
-        new_file = not path.exists()
-        with path.open("a", encoding="utf-8", newline="") as file:
+        with io.TextIOWrapper(open_append(path), encoding="utf-8", newline="") as file:
             writer = csv.writer(file)
-            if new_file:
+            if not file.tell():
                 writer.writerow(["identifier", "kind", "source", "created_at", "agent", "details"])
             details = entry.get("details") or {}
             writer.writerow(

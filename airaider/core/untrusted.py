@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text, write_text
 from airaider.core.tool_wrapping import with_invoke
 
 
@@ -99,12 +100,12 @@ def run_marker(state_dir: Path) -> str:
     """The run's marker: a resumed run keeps it, because its history contains it."""
     path = state_dir / _MARKER_FILE
     try:
-        marker = path.read_text(encoding="ascii").strip()
+        marker = read_text(path).strip()
     except (OSError, ValueError):
         marker = ""
     if not _MARKER_RE.fullmatch(marker):
         marker = secrets.token_hex(16)
-        path.write_text(marker, encoding="ascii")
+        write_text(path, marker)
     return marker
 
 

@@ -159,7 +159,8 @@ All notable changes to this project are documented here. The format follows
   change has, or a recorded run that the change committed. Its author could otherwise widen the scope.
 - Files in a run directory are read and written without following links, in any part of their path
   below the runs directory, and only when they are regular files. A sandbox that can write to a
-  scanned checkout could redirect reports, logs, databases and the patch to other files of the user.
+  scanned checkout could redirect reports, logs, databases, the audit log, the list of test objects
+  and the patch to other files of the user.
   `.ai-raider/triage.yaml` behind a link is refused too.
 - The sandbox sees an empty read-only directory in place of `ai-raider_runs`, whichever mounted
   target it lies in. A target inside the runs directory is mounted read-only.

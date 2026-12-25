@@ -40,6 +40,7 @@ from docker.types import LogConfig  # type: ignore[import-untyped, unused-ignore
 from docker.types import Mount as DockerMount  # type: ignore[import-untyped, unused-ignore]
 from requests.exceptions import RequestException
 
+from airaider.core.run_files import open_append
 from airaider.engagement.policy import (
     EnforcementLostError,
     EngagementError,
@@ -372,7 +373,7 @@ class EgressStack:
                 logged = self._gateway.logs()
                 self.final_events = _parse_events(logged)
                 if log_path is not None:
-                    with log_path.open("ab") as handle:
+                    with open_append(log_path) as handle:
                         handle.write(logged)
         self._closed = _remove_stack(self.client, self.stack_id)
         if not self._closed:

@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from airaider.audit.redaction import redact_fields
+from airaider.core.run_files import checked, open_append
 from airaider.engagement.restrictions import HeldBack
 
 
@@ -71,7 +72,7 @@ def _read_chain(path: Path) -> Iterator[tuple[int, dict[str, Any] | None, str, s
     """Yield number, entry, its hash and what is wrong with the line, if anything."""
     previous = GENESIS_HASH
     number = 0
-    with path.open("rb") as handle:
+    with checked(path).open("rb") as handle:
         for number, raw in enumerate(handle, start=1):
             entry, stated, problem = _check_line(raw, number, previous)
             yield number, entry, stated, problem
@@ -138,7 +139,7 @@ def verify_audit_log(path: Path, recorded: Any, *, running: bool = False) -> Ver
 def _torn_bytes(path: Path) -> int:
     """How many bytes follow the last line end: a write that a crash cut short."""
     size = path.stat().st_size
-    with path.open("rb") as handle:
+    with checked(path).open("rb") as handle:
         position = size
         while position > 0:
             start = max(0, position - 65536)
@@ -244,9 +245,8 @@ class AuditLog:
             cut = found.whole_size
             # A resumed run can record again, but the hole in the log stays.
             self._earlier_failure = recorded.get("failure") if recorded else None
-        # Never through a link: the run directory may lie where an agent can write.
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        self._fd = os.open(self.path, flags, 0o600)
+        with open_append(self.path) as handle:
+            self._fd = os.dup(handle.fileno())
         self._size = os.fstat(self._fd).st_size
         if cut is not None:
             removed = self._size - cut
