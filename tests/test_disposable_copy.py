@@ -224,6 +224,10 @@ def test_several_targets_and_excluded_entries(project: Path) -> None:
     assert found == ["data", "data/ok.txt", "lib"]
     for name in ("node_modules", "*.iso", "data/raw"):
         assert f"{name} (1)" in messages[-1]
+    # The agents install the packages again. That is no edit of the user's files.
+    (second / "lib/node_modules").mkdir()
+    (second / "lib/node_modules/x.js").write_text("agent", encoding="utf-8")
+    assert finish_checkout_copies() == []
 
 
 # --- where it goes ------------------------------------------------------------------

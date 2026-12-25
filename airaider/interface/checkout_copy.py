@@ -221,6 +221,9 @@ class _Skip:
             if fnmatchcase(name if "/" in pattern else entry.name, pattern):
                 self.excluded[pattern] += 1
                 return True
+        if name == ".git/lfs":
+            # Can be large, and is removed from the copy anyway.
+            return True
         inode = entry.inode()
         if any(inode == number for _, number in self.runs):
             with contextlib.suppress(OSError):
@@ -486,7 +489,12 @@ def _read(root: Path, name: str) -> tuple[bytes, bool] | None:
 
 def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
     after = dict(_inventory(copy.tree))
-    names = sorted(n for n in {*copy.before, *after} if copy.before.get(n) != after.get(n))
+    names = sorted(
+        name
+        for name in {*copy.before, *after}
+        # What --copy-exclude left out would look new here.
+        if copy.before.get(name) != after.get(name) and not _is_excluded(copy, name)
+    )
     ignored = _ignored(
         copy.original,
         [
@@ -537,6 +545,15 @@ def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
     path = _free_name(run_dir, copy.label)
     write_bytes(path, "\n".join([*note, "", ""]).encode() + diff)
     return path
+
+
+def _is_excluded(copy: CheckoutCopy, name: str) -> bool:
+    places = [PurePosixPath(name), *PurePosixPath(name).parents]
+    return any(
+        fnmatchcase(place.as_posix() if "/" in pattern else place.name, pattern)
+        for pattern in copy.excluded
+        for place in places
+    )
 
 
 def _versions(
