@@ -19,6 +19,7 @@ from pygments.util import ClassNotFound
 
 from airaider.core.paths import run_record_path
 from airaider.report.i18n import t
+from airaider.report.md_text import md_code, md_prose
 from airaider.report.standards import map_finding
 from airaider.report.url_masking import mask_data, mask_urls
 from airaider.utils.surrogates import replace_surrogates
@@ -162,7 +163,8 @@ def write_executive_report(
 ) -> None:
     path = run_dir / "penetration_test_report.md"
     generated = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-    text = f"# {t('report_title')}\n\n**{t('generated')}:** {generated}\n\n{final_scan_result}\n"
+    text = f"# {t('report_title')}\n\n**{t('generated')}:** {generated}\n\n"
+    text += f"{md_prose(final_scan_result)}\n"
     if retest is not None:
         text += f"\n{RETEST_MARKER}\n\n{render_retest_md(retest)}\n"
     atomic_write_text(path, mask_urls(text))
@@ -296,9 +298,9 @@ def write_vulnerabilities(
         csv_writer.writerow(
             {
                 "id": csv_safe(report["id"]),
-                "title": csv_safe(report["title"]),
+                "title": csv_safe(report.get("title")),
                 "severity": csv_safe(report["severity"].upper()),
-                "timestamp": csv_safe(report["timestamp"]),
+                "timestamp": csv_safe(report.get("timestamp")),
                 "file": csv_safe(f"vulnerabilities/{report['id']}.md"),
                 **(state_columns if triaged else {}),
             },
@@ -351,10 +353,10 @@ def atomic_write_text(path: Path, payload: str) -> None:
 def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PLR0915
     report = mask_data(report)
     lines: list[str] = [
-        f"# {report.get('title') or t('untitled')}\n",
-        f"**ID:** {report.get('id', 'unknown')}",
-        f"**{t('severity')}:** {report.get('severity', 'unknown').upper()}",
-        f"**{t('detected')}:** {report.get('timestamp', 'unknown')}",
+        f"# {md_inline(report.get('title') or t('untitled'))}\n",
+        f"**ID:** {md_inline(report.get('id', 'unknown'))}",
+        f"**{t('severity')}:** {md_inline(str(report.get('severity', 'unknown')).upper())}",
+        f"**{t('detected')}:** {md_inline(report.get('timestamp', 'unknown'))}",
     ]
 
     dep_meta = report.get("dependency_metadata") or {}
@@ -385,53 +387,53 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
         metadata.append((t("fix_effort"), str(report["fix_effort"]).title()))
     for label, value in metadata:
         if value:
-            lines.append(f"**{label}:** {value}")
+            lines.append(f"**{label}:** {md_inline(value)}")
     lines.extend(f"**{label}:** {md_inline(value)}" for label, value in triage_lines(report))
 
     lines.append("")
     lines.append(f"## {t('description')}\n")
-    lines.append(report.get("description") or t("no_description"))
+    lines.append(md_prose(report.get("description") or t("no_description")))
     lines.append("")
 
     if report.get("evidence"):
         lines.append(f"## {t('evidence')}\n")
-        lines.append(str(report["evidence"]))
+        lines.append(md_prose(report["evidence"]))
         lines.append("")
 
     if report.get("impact"):
         lines.append(f"## {t('impact')}\n")
-        lines.append(str(report["impact"]))
+        lines.append(md_prose(report["impact"]))
         lines.append("")
 
     if report.get("counterevidence"):
         lines.append(f"## {t('counterevidence')}\n")
-        lines.append(str(report["counterevidence"]))
+        lines.append(md_prose(report["counterevidence"]))
         lines.append("")
 
     if report.get("confidence_rationale"):
         lines.append(f"## {t('confidence_rationale')}\n")
-        lines.append(str(report["confidence_rationale"]))
+        lines.append(md_prose(report["confidence_rationale"]))
         lines.append("")
 
     if report.get("severity_change_conditions"):
         lines.append(f"## {t('severity_change')}\n")
-        lines.append(str(report["severity_change_conditions"]))
+        lines.append(md_prose(report["severity_change_conditions"]))
         lines.append("")
 
     if report.get("technical_analysis"):
         lines.append(f"## {t('technical_analysis')}\n")
-        lines.append(str(report["technical_analysis"]))
+        lines.append(md_prose(report["technical_analysis"]))
         lines.append("")
 
     if dep_meta.get("contextual_cvss_reasoning"):
         lines.append(f"## {t('contextual_cvss')}\n")
-        lines.append(str(dep_meta["contextual_cvss_reasoning"]))
+        lines.append(md_prose(dep_meta["contextual_cvss_reasoning"]))
         lines.append("")
 
     if report.get("poc_description") or report.get("poc_script_code"):
         lines.append("## Proof of Concept (PoC)\n")
         if report.get("poc_description"):
-            lines.append(str(report["poc_description"]))
+            lines.append(md_prose(report["poc_description"]))
             lines.append("")
         if report.get("poc_script_code"):
             language, code = parse_fenced_code(str(report["poc_script_code"]))
@@ -452,9 +454,9 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
                     line_ref = f" ({t('lines')} {loc['start_line']}-{loc['end_line']})"
                 else:
                     line_ref = f" ({t('line')} {loc['start_line']})"
-            lines.append(f"**{t('location')} {i + 1}:** `{file_ref}`{line_ref}")
+            lines.append(f"**{t('location')} {i + 1}:** {md_code(file_ref)}{line_ref}")
             if loc.get("label"):
-                lines.append(f"  {loc['label']}")
+                lines.append(f"  {md_inline(loc['label'])}")
             if loc.get("snippet"):
                 snippet = str(loc["snippet"])
                 fence = safe_fence(snippet)
@@ -463,27 +465,28 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
                 lines.append(f"  {fence}")
             if loc.get("fix_before") or loc.get("fix_after"):
                 lines.append(f"\n  **{t('suggested_fix')}:**")
-                lines.append("```diff")
+                fence = safe_fence(f"{loc.get('fix_before')}\n{loc.get('fix_after')}")
+                lines.append(f"{fence}diff")
                 if loc.get("fix_before"):
                     lines.extend(f"- {ln}" for ln in str(loc["fix_before"]).splitlines())
                 if loc.get("fix_after"):
                     lines.extend(f"+ {ln}" for ln in str(loc["fix_after"]).splitlines())
-                lines.append("```")
+                lines.append(fence)
             lines.append("")
 
     if report.get("remediation_steps"):
         lines.append(f"## {t('remediation')}\n")
-        lines.append(str(report["remediation_steps"]))
+        lines.append(md_prose(report["remediation_steps"]))
         lines.append("")
 
     if report.get("fix_verification"):
         lines.append(f"## {t('fix_verification')}\n")
-        lines.append(str(report["fix_verification"]))
+        lines.append(md_prose(report["fix_verification"]))
         lines.append("")
 
     if report.get("assumptions"):
         lines.append(f"## {t('assumptions')}\n")
-        lines.append(str(report["assumptions"]))
+        lines.append(md_prose(report["assumptions"]))
         lines.append("")
 
     lines.append(f"## {t('part_standards')}\n")
@@ -507,15 +510,15 @@ def render_update_history(history: Any) -> list[str]:
 
     lines = [f"## {t('change_history')}\n"]
     for entry in entries:
-        author = str(entry.get("agent_name") or entry.get("agent_id") or t("agent"))
+        author = md_inline(entry.get("agent_name") or entry.get("agent_id") or t("agent"))
         raw_fields = entry.get("fields")
         fields: list[Any] = raw_fields if isinstance(raw_fields, list) else []
-        changed = ", ".join(str(field) for field in fields)
-        timestamp = str(entry.get("timestamp") or "unknown")
+        changed = md_prose(", ".join(str(field) for field in fields))
+        timestamp = md_inline(entry.get("timestamp") or "unknown")
         lines.append(f"**{timestamp}** — {author} {t('updated_fields')}: {changed}")
         raw_dropped = entry.get("dropped_fields")
         if isinstance(raw_dropped, list) and raw_dropped:
-            dropped = ", ".join(str(field) for field in raw_dropped)
+            dropped = md_prose(", ".join(str(field) for field in raw_dropped))
             lines.append(f"  {t('removed_stale')}: {dropped}")
         for key, label in (
             ("previous_severity", t("prev_severity")),
@@ -523,8 +526,8 @@ def render_update_history(history: Any) -> list[str]:
             ("previous_confidence", t("prev_confidence")),
         ):
             if entry.get(key) is not None:
-                lines.append(f"  {t('previous')} ({label}): {entry[key]}")
+                lines.append(f"  {t('previous')} ({label}): {md_inline(entry[key])}")
         if entry.get("reason"):
-            lines.append(f"  {t('reason')}: {entry['reason']}")
+            lines.append(f"  {t('reason')}: {md_inline(entry['reason'])}")
         lines.append("")
     return lines

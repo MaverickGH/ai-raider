@@ -23,6 +23,7 @@ from airaider.report.audit import (
     standards_blocks,
 )
 from airaider.report.i18n import set_report_lang, t
+from airaider.report.md_text import md_prose
 from airaider.report.retest import load_retest_document
 from airaider.report.url_masking import mask_data, mask_urls
 from airaider.report.writer import (
@@ -85,16 +86,16 @@ def render_markdown_report(
         parts.append(render_blocks([Block("fields", rows=fields)]))
     parts += [f"# {t('part_management')}", render_blocks(management_blocks(context))]
     if summary:
-        parts += [f"# {t('exec_summary')}", f"*{t('ai_written')}*", summary]
+        parts += [f"# {t('exec_summary')}", f"*{t('ai_written')}*", md_prose(summary)]
     elif not details and text.strip():
-        parts += [f"*{t('ai_written')}*", _BODY, text.strip(), _BODY_END]
+        parts += [f"*{t('ai_written')}*", _BODY, md_prose(text.strip()), _BODY_END]
     parts += [
         f"# {t('part_technical')}",
         f"# {t('part_engagement')}",
         render_blocks(engagement_blocks(context)),
     ]
     for label, value in details:
-        parts += [f"# {label}", f"*{t('ai_written')}*", value]
+        parts += [f"# {label}", f"*{t('ai_written')}*", md_prose(value)]
     parts += [
         f"# {t('part_coverage')}",
         render_blocks(coverage_blocks(context)),
