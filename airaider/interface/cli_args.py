@@ -314,7 +314,8 @@ Examples:
         OVERRIDE_FLAG,
         dest="trust_config_from_change",
         action="store_true",
-        help="Use an --mcp-config or --config that lies inside the pull request under test. "
+        help="Use an --mcp-config, --config or --auth-profile that lies inside the pull request "
+        "under test. "
         "Its author can then run programs on this machine and read the model key. "
         "Without this flag such a scan stops with exit code 1.",
     )

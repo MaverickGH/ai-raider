@@ -10,6 +10,7 @@ from airaider.authn import scope
 from airaider.authn.profile import ProfileError
 from airaider.authn.redaction import redact
 from airaider.authn.run import build_manager, status_line
+from airaider.interface.change_trust import OVERRIDE_FLAG, check_auth_profile
 from airaider.interface.terminal_text import sanitize_terminal_text
 
 
@@ -36,10 +37,18 @@ def run_auth_check(argv: list[str]) -> int:
         "-t", "--target", required=True, action="append", metavar="URL", help="Authorized target"
     )
     parser.add_argument("--engagement", metavar="PATH", help="Engagement policy to respect")
+    parser.add_argument(
+        OVERRIDE_FLAG,
+        dest="trust_config_from_change",
+        action="store_true",
+        help="Use a profile, secret file or command that lies inside the pull request under test",
+    )
     parser.add_argument("--json", action="store_true", help="Machine-readable result")
     args = parser.parse_args(argv)
 
     try:
+        for message in check_auth_profile(args):
+            sys.stderr.write(f"{sanitize_terminal_text(message)}\n")
         if args.engagement:
             scope.activate_policy(args.engagement)
         targets = [url if "://" in url else f"https://{url}" for url in args.target]

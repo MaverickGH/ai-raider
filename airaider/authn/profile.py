@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -409,8 +410,60 @@ def _build_identity(
     )
 
 
-def load_profile(path: str | Path, *, default_origin: str = "") -> AuthProfile:
-    """Load a profile, resolve its secrets and register them for masking."""
+@dataclass(frozen=True)
+class HostUse:
+    """A file of this machine that a profile reads or runs."""
+
+    what: str
+    path: Path
+    effect: str
+
+
+_PATH_TOKEN = re.compile(r"[^\s'\"`;|&()<>=,]+")
+
+
+def _command_uses(name: str, hook: Hook, base_dir: Path) -> list[HostUse]:
+    program, *arguments = hook.command
+    paths = [base_dir / program]
+    if "/" not in program and (found := shutil.which(program)):
+        # A relative entry of PATH counts from the directory the command starts in.
+        paths = [base_dir / found, Path.cwd() / found]
+    for argument in arguments:
+        # Also finds the script in: sh -c "cd /checkout && ./code.sh"
+        paths += [base_dir / part for part in (argument, *_PATH_TOKEN.findall(argument))]
+    effect = "it runs on this machine"
+    return [HostUse(f"command of identity {name},", path, effect) for path in dict.fromkeys(paths)]
+
+
+def host_uses(path: str | Path) -> list[HostUse]:
+    """Every file the profile would read or run, without reading or running any of them."""
+    _, document, _, base_dir = _read(path)
+    uses: list[HostUse] = []
+    for name, entry in document.identities.items():
+        auth = entry.auth
+        totp = getattr(auth, "totp", None)
+        fields = ("username", "password", "token", "value", "cookies", "client_secret")
+        references = [getattr(auth, field, None) for field in fields]
+        references.append(totp.secret if totp else None)
+        files = [text[5:] for text in references if text and text.startswith("file:")]
+        if isinstance(auth, StorageStateAuth):
+            files.append(auth.file)
+        uses += [
+            HostUse(
+                f"secret file of identity {name},",
+                base_dir / Path(text).expanduser(),
+                "it chooses the account the scan logs in with",
+            )
+            for text in files
+        ]
+        for field in ("otp_command", "magic_link_command"):
+            if hook := getattr(auth, field, None):
+                uses += _command_uses(name, hook, base_dir)
+    return uses
+
+
+def _read(path: str | Path) -> tuple[Path, ProfileFile, bytes, Path]:
+    """The profile as written: its path, content, raw bytes and base directory."""
     file = Path(path).expanduser()
     try:
         with file.open("rb") as handle:
@@ -420,12 +473,19 @@ def load_profile(path: str | Path, *, default_origin: str = "") -> AuthProfile:
         raise ProfileError(f"{file}: cannot be read ({type(exc).__name__})") from None
     if len(raw) > _MAX_FILE_BYTES:
         raise ProfileError(f"{file}: too large")
-    base_dir = file.resolve().parent
     try:
-        document = _parse(text)
+        return file, _parse(text), raw, file.resolve().parent
+    except ProfileError as exc:
+        raise ProfileError(f"{file}: {exc}") from None
+
+
+def load_profile(path: str | Path, *, default_origin: str = "") -> AuthProfile:
+    """Load a profile, resolve its secrets and register them for masking."""
+    file, document, raw, base_dir = _read(path)
+    try:
         if document.allow_plaintext_secrets:
             read_private_file(file)
-    except (ProfileError, SecretError) as exc:
+    except SecretError as exc:
         raise ProfileError(f"{file}: {exc}") from None
 
     identities: dict[str, Identity] = {}
