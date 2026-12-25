@@ -27,7 +27,6 @@ from airaider.authn.manager import AuthManager
 from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets
 from airaider.authn.run import activate_auth
-from airaider.config import loader
 from airaider.core import runner
 from airaider.interface import checkout_copy
 from airaider.interface.findings_cli import run_compare
@@ -143,9 +142,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     for name, password in PASSWORDS.items():
         monkeypatch.setenv(f"PW_{name.upper()}", password)
     monkeypatch.setenv("SEED", SEED)
-    # Settings are cached per process, so an earlier test decides which model they name.
     monkeypatch.setenv("AIRAIDER_LLM", "openai/gpt-4o")
-    monkeypatch.setattr(loader, "_cached", None)
     monkeypatch.setattr(totp, "_wait", lambda _seconds: None)
     monkeypatch.setattr(totp, "_MARGIN", 0.0)
     monkeypatch.setattr(factory, "_EXTRA_TOOLS", [])

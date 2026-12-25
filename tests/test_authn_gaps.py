@@ -14,7 +14,6 @@ from airaider.authn import set_active_auth, set_sandbox_auth, totp
 from airaider.authn.manager import AuthManager
 from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets
-from airaider.config import loader
 from airaider.interface.main import _scan_exit_code, display_completion_message
 from airaider.report.audit import AuditContext, authentication_blocks
 from airaider.report.authentication import authentication_notice, in_gap
@@ -42,7 +41,6 @@ def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
         monkeypatch.setenv(f"PW_{name.upper()}", password)
     monkeypatch.setenv("SEED", SEED)
     monkeypatch.setenv("AIRAIDER_LLM", "openai/gpt-4o")
-    monkeypatch.setattr(loader, "_cached", None)
     monkeypatch.setattr(totp, "_wait", lambda _seconds: None)
     monkeypatch.setattr(totp, "_MARGIN", 0.0)
     monkeypatch.setattr("airaider.agents.factory._EXTRA_TOOLS", [])
