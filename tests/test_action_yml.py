@@ -19,6 +19,8 @@ from typing import Any, NamedTuple
 import pytest
 import yaml
 
+from airaider.interface.cli_args import FAIL_ON_SEVERITIES
+
 
 ACTION = Path(__file__).resolve().parents[1] / "action.yml"
 BASH = shutil.which("bash")
@@ -170,6 +172,37 @@ def test_inputs_reach_the_cli_as_single_arguments(workspace: Path) -> None:
         "--max-budget=$(touch pwned)",
     ]
     assert not (workspace / "pwned").exists()
+
+
+@pytest.mark.parametrize("severity", ["high", '" ; touch pwned; "$(touch pwned)'])
+def test_fail_on_reaches_the_cli_only_when_set(workspace: Path, severity: str) -> None:
+    result = _run_scan_step(workspace, exit_code=0, fail_on=severity)
+
+    assert result.code == 0, result.log
+    assert result.args[-1] == f"--fail-on={severity}"
+    assert not (workspace / "pwned").exists()
+
+
+def test_empty_fail_on_is_not_passed(workspace: Path) -> None:
+    result = _run_scan_step(workspace, exit_code=2, fail_on="")
+
+    assert result.code == 2
+    assert not [arg for arg in result.args if arg.startswith("--fail-on")]
+
+
+def test_invalid_fail_on_fails_the_job(workspace: Path) -> None:
+    # The argument parser rejects it with exit 2 before a run exists.
+    result = _run_scan_step(
+        workspace, exit_code=2, run="", fail_on="severe", fail_on_findings="false"
+    )
+
+    assert result.code == 1
+
+
+def test_fail_on_values_match_the_cli() -> None:
+    description = _action()["inputs"]["fail-on"]["description"]
+
+    assert " | ".join(FAIL_ON_SEVERITIES) in description
 
 
 def test_target_starting_with_a_dash_stays_a_value(workspace: Path) -> None:

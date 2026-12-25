@@ -28,6 +28,10 @@ inputs:
     description: "Fail the job (exit 2) when validated vulnerabilities are found. Only the exact value false turns this off; errors always fail the job."
     required: false
     default: "true"
+  fail-on:
+    description: "Only findings at or above this severity fail the job: critical | high | medium | low | info. Empty means any finding does. Lower findings stay in the report."
+    required: false
+    default: ""
   python-version:
     description: "Python to use."
     required: false
@@ -72,6 +76,7 @@ runs:
         INPUT_SCAN_MODE: ${{ inputs.scan-mode }}
         INPUT_MAX_BUDGET: ${{ inputs.max-budget }}
         INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
       # tests/test_action_yml.py runs this script as GitHub does. Keep it free of
       # expressions and compatible with bash 3.2 (macOS runners).
       run: |
@@ -90,11 +95,16 @@ runs:
         # from the job env — set it there from a secret. Docker is preinstalled on
         # GitHub-hosted Linux runners and powers the sandbox.
         # The `--option=value` form keeps a value that starts with a dash a value.
+        args=(
+          "--target=${INPUT_TARGET}"
+          "--scan-mode=${INPUT_SCAN_MODE}"
+          "--max-budget=${INPUT_MAX_BUDGET}"
+        )
+        if [ -n "$INPUT_FAIL_ON" ]; then
+          args+=("--fail-on=${INPUT_FAIL_ON}")
+        fi
         code=0
-        ai-raider -n \
-          "--target=${INPUT_TARGET}" \
-          "--scan-mode=${INPUT_SCAN_MODE}" \
-          "--max-budget=${INPUT_MAX_BUDGET}" || code=$?
+        ai-raider -n "${args[@]}" || code=$?
 
         run_dir=""
         for dir in ai-raider_runs/*/; do
@@ -113,7 +123,8 @@ runs:
         echo "sarif=${sarif}" >> "$GITHUB_OUTPUT"
         echo "AI-Raider exit code: ${code}"
 
-        # 0 clean, 2 vulnerabilities found, anything else is an error.
+        # 0 clean, 2 vulnerabilities found, anything else is an error (1 includes a
+        # scan that paused with work left).
         if [ "$code" -eq 2 ]; then
           # The argument parser also exits 2, before any run exists. That is a
           # broken configuration, and must not pass as "findings, but allowed".
