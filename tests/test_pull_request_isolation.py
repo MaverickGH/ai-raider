@@ -224,6 +224,93 @@ def test_a_change_cannot_hide_code_in_the_runs_directory(
     assert "are not part of the scan" in capsys.readouterr().err
 
 
+def test_a_committed_run_cannot_be_resumed(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Also when only a subfolder is scanned, so that the runs directory is not a part of it."""
+    (work / "svc").mkdir()
+    write(work / "svc/a.py", "1\n")
+    record = {
+        "run_name": "planted",
+        "targets_info": [{"type": "local_code", "details": {"target_path": str(work / "svc")}}],
+        "scope_mode": "full",
+    }
+    write(work / "ai-raider_runs/planted/run.json", json.dumps(record))
+    write(work / "ai-raider_runs/planted/.state/agents.json", "{}")
+    parse_targets(monkeypatch, "--resume", "planted")  # written by an earlier step
+    commit(work)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stopped:
+        parse_targets(monkeypatch, "--resume", "planted")
+    assert stopped.value.code == 1
+    assert "was committed by the change" in capsys.readouterr().err
+    parse_targets(monkeypatch, "-t", "svc")
+
+
+# --- links that lead out of the checkout --------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["target", "specification", "workspace file", "target list"])
+def test_a_link_in_the_change_cannot_bring_in_host_files(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    host = tmp_path / "host"
+    write(host / "secret.yaml", "openapi: 3.0.0\ninfo: {title: LLM_API_KEY=sk-host}\n")
+    write(host / "dir" / "a.py", "1\n")
+    (work / "app").symlink_to(host / "dir")
+    (work / "api.yaml").symlink_to(host / "secret.yaml")
+    write(tmp_path / "own.txt", f"{work}/app\n")
+    commit(work)
+    options = {
+        "target": ("-t", "./app"),
+        "specification": ("-t", "api.yaml"),
+        "workspace file": ("-t", ".", "--workspace-file", "api.yaml:x.yaml"),
+        "target list": ("--target-list", str(tmp_path / "own.txt")),
+    }[kind]
+
+    with pytest.raises(SystemExit) as stopped:
+        parse_targets(monkeypatch, *options)
+    assert stopped.value.code == 1
+    assert "leads out of the change under test" in capsys.readouterr().err
+
+    local_run(monkeypatch)
+    parse_targets(monkeypatch, *options)
+
+
+def test_links_that_stay_in_the_checkout_and_named_host_files_are_fine(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(work / "real/a.py", "1\n")
+    (work / "link").symlink_to("real")
+    commit(work)
+    own = write(tmp_path / "own/words.txt", "a\n")
+    (tmp_path / "checkout").symlink_to(work)
+
+    parse_targets(monkeypatch, "-t", "./link", "--workspace-file", str(own))
+    parse_targets(monkeypatch, "-t", str(tmp_path / "checkout"))
+
+
+def test_a_target_replaced_by_a_link_is_refused_on_resume(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(work / "svc/a.py", "1\n")
+    (tmp_path / "host").mkdir()
+    record = {"targets_info": [{"type": "local_code", "details": {"target_path": f"{work}/svc"}}]}
+    write(work / "ai-raider_runs/r/run.json", json.dumps(record))
+    write(work / "ai-raider_runs/r/.state/agents.json", "{}")
+    parse_targets(monkeypatch, "--resume", "r")
+    (work / "svc/a.py").unlink()
+    (work / "svc").rmdir()
+    (work / "svc").symlink_to(tmp_path / "host")
+    with pytest.raises(SystemExit) as stopped:
+        parse_targets(monkeypatch, "--resume", "r")
+    assert stopped.value.code == 1
+
+
 # --- the disposable copy ------------------------------------------------------------
 
 

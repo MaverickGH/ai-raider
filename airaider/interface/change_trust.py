@@ -27,10 +27,16 @@ from airaider.interface.triage_guard import (
     git_output,
     git_root,
     is_pull_request,
+    is_unmerged_build,
     read_blob,
     tests_a_diff,
+    within,
 )
-from airaider.interface.utils import _should_activate_auto_scope, collect_local_sources
+from airaider.interface.utils import (
+    _should_activate_auto_scope,
+    collect_local_sources,
+    workspace_file_source,
+)
 from airaider.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
 from airaider.tools.mcp.launch import IsolatedLaunch, McpLaunchError, set_isolated_launch
 from airaider.tools.mcp.loader import config_path as mcp_config_path
@@ -59,6 +65,8 @@ def is_change_scan(args: argparse.Namespace, env: dict[str, str] | None = None) 
         return True
     if not getattr(args, "non_interactive", False):
         return False
+    if is_unmerged_build(env):
+        return True
     scope_mode = getattr(args, "scope_mode", None)
     if scope_mode == "diff" or tests_a_diff(args):
         return True
@@ -77,6 +85,7 @@ def apply_change_trust(args: argparse.Namespace, env: dict[str, str] | None = No
     roots = _roots(args)
     messages: list[str] = getattr(args, "change_trust_notes", None) or []
     args.change_trust_notes = []
+    _refuse_escaping_inputs(args)
     messages += _check_host_config(args, roots)
     messages += _isolate_mcp_servers(args, roots)
     if getattr(args, "resume", None):
@@ -135,7 +144,7 @@ def _inside(roots: list[Path], path: Path) -> bool:
     current = _absolute(path)
     for _ in range(_MAX_LINKS):
         for place in (current, *current.parents):
-            if any(place.resolve().is_relative_to(root) for root in roots):
+            if any(within(place.resolve(), root) for root in roots):
                 return True
         link = next((p for p in (*reversed(current.parents), current) if p.is_symlink()), None)
         if link is None:
@@ -143,7 +152,71 @@ def _inside(roots: list[Path], path: Path) -> bool:
         current = _absolute(link.parent / link.readlink() / current.relative_to(link))
     else:
         return True
-    return any(real.is_relative_to(root) for root in roots)
+    return any(within(real, root) for root in roots)
+
+
+def _escapes(path: Path) -> Path | None:
+    """Where *path* really is, if the change sends it out of its own checkout.
+
+    Every hop of a symlink chain is checked: a link that lies in a checkout was written by
+    the author of the change, and must not point to anything else on this machine.
+    """
+    real = path.expanduser().resolve()
+    current = _absolute(path)
+    for _ in range(_MAX_LINKS):
+        checkout = _checkout_of(current)
+        if checkout is not None and not within(real, checkout):
+            return real
+        link = next((p for p in (*reversed(current.parents), current) if p.is_symlink()), None)
+        if link is None:
+            return None
+        current = _absolute(link.parent / link.readlink() / current.relative_to(link))
+    return real
+
+
+def _checkout_of(path: Path) -> Path | None:
+    """The checkout *path* is written in, without following links below its root."""
+    root = next((parent for parent in path.parents if (parent / ".git").exists()), None)
+    if root is None and not (path / ".git").exists() and git_root(Path.cwd()) is None:
+        # Without git metadata the working directory is the best guess at the checkout.
+        root = Path.cwd() if path.is_relative_to(Path.cwd()) else None
+    return root.resolve() if root is not None else None
+
+
+def refuse_escaping_targets(
+    args: argparse.Namespace, targets: list[str], env: dict[str, str] | None = None
+) -> None:
+    """Refuse targets that the change turned into links to other places on this machine."""
+    env = dict(os.environ if env is None else env)
+    if is_change_scan(args, env):
+        _refuse_escaping([("target", Path(target.strip())) for target in targets if target.strip()])
+
+
+def _refuse_escaping_inputs(args: argparse.Namespace) -> None:
+    named = [("target", Path(str(source["source_path"]))) for source in _sources(args)]
+    for target in getattr(args, "targets_info", None) or []:
+        details = target.get("details") if isinstance(target, dict) else None
+        if isinstance(details, dict) and details.get("target_spec"):
+            named.append(("API specification", Path(str(details["target_spec"]))))
+    files = [workspace_file_source(spec) for spec in getattr(args, "workspace_file", None) or []]
+    # On a resume these were resolved by the first run; a link may stand there by now.
+    files += [Path(item["source_path"]) for item in getattr(args, "workspace_files", None) or []]
+    _refuse_escaping([*named, *(("workspace file", path) for path in files)])
+
+
+def _refuse_escaping(named: list[tuple[str, Path]]) -> None:
+    for what, path in named:
+        try:
+            present = path.expanduser().exists() or path.is_symlink()
+            real = _escapes(path) if present else None
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ChangeTrustError(f"the {what} {path} could not be checked: {exc}") from exc
+        if real is not None:
+            raise ChangeTrustError(
+                f"the {what} {path} leads out of the change under test, to {real}. Its author can "
+                "edit that link, and it would hand files of this machine to the agents. Name the "
+                "real path if you want it."
+            )
 
 
 # --- files that act on the host -----------------------------------------------------
@@ -476,7 +549,9 @@ def _check_committed_runs(args: argparse.Namespace, env: dict[str, str]) -> list
     runs = runs_base_dir().resolve()
     repo = git_root(Path.cwd())
     sources = [Path(str(s["source_path"])).expanduser().resolve() for s in _sources(args)]
-    if repo is None or not any(runs.is_relative_to(source) for source in sources):
+    resume = getattr(args, "resume", None)
+    scanned = any(within(runs, source) for source in sources)
+    if repo is None or not (scanned or resume):
         return []
     name = runs.relative_to(repo).as_posix()
     try:
@@ -486,16 +561,28 @@ def _check_committed_runs(args: argparse.Namespace, env: dict[str, str]) -> list
             repo, getattr(args, "diff_base", None), env, pull_request=is_pull_request(env)
         )
         changed = git_output(
-            repo, "diff-tree", "-r", "--name-only", "-z", commit, "HEAD", "--", name
+            *(repo, "diff-tree", "-r", "--name-only", "-z", "--ignore-submodules=none"),
+            *(commit, "HEAD", "--", name),
         )
     except BaseRevisionError as exc:
         raise ChangeTrustError(f"files committed under {name} could not be checked: {exc}") from exc
-    if changed:
+    resumed = f"{name}/{resume}"
+    if resume and any(
+        path == name or f"{path}/".startswith(f"{resumed}/")
+        for path in changed.decode("utf-8", "replace").split("\0")
+    ):
+        raise ChangeTrustError(
+            f"the run {resume} was committed by the change under test, so its author chose the "
+            "targets, instructions and state it would continue with. Start a new scan."
+        )
+    if changed and scanned:
         raise ChangeTrustError(
             f"the change adds or edits files under {name}. AI-Raider writes its reports there "
             "and does not show that directory to the agents, so those files would not be tested. "
             "Remove them from the change."
         )
+    if not scanned:
+        return []
     return [f"WARNING: files committed under {RUNS_DIR_NAME} are not part of the scan."]
 
 
@@ -505,5 +592,6 @@ __all__ = [
     "apply_change_trust",
     "is_change_scan",
     "pin_target_lists",
+    "refuse_escaping_targets",
     "restrict_api_specs",
 ]

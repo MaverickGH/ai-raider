@@ -8,13 +8,21 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from airaider.interface import scan_setup
-from airaider.interface.triage_guard import is_pull_request, load_configured_triage, pin_triage
+from airaider.interface.change_trust import is_change_scan
+from airaider.interface.triage_guard import (
+    is_pull_request,
+    is_unmerged_build,
+    load_configured_triage,
+    pin_triage,
+    within,
+)
 from airaider.report.fingerprint import identify
 from airaider.report.lifecycle import (
     active_triage,
@@ -429,3 +437,86 @@ def test_named_files_inside_the_change_are_pointed_out(
     # Outside of a change under test the operator owns the directory.
     args.diff_scope = {"active": False}
     assert "lies inside" not in "\n".join(pin_triage(args, {}))
+
+
+def _push(tmp_path: Path, **payload: Any) -> dict[str, str]:
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps(payload), encoding="utf-8")
+    return {
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_REF": "refs/heads/trunk",
+        "GITHUB_EVENT_PATH": str(event),
+    }
+
+
+GITLAB = {
+    "GITLAB_CI": "true",
+    "CI_PIPELINE_SOURCE": "push",
+    "CI_COMMIT_BRANCH": "trunk",
+    "CI_DEFAULT_BRANCH": "trunk",
+}
+BUILDKITE = {
+    "BUILDKITE": "true",
+    "BUILDKITE_SOURCE": "webhook",
+    "BUILDKITE_BRANCH": "trunk",
+    "BUILDKITE_PIPELINE_DEFAULT_BRANCH": "trunk",
+    "BUILDKITE_PULL_REQUEST": "false",
+}
+
+
+def test_only_a_push_build_of_the_default_branch_is_trusted(tmp_path: Path) -> None:
+    trusted = _push(tmp_path, repository={"default_branch": "trunk"})
+    for env in (trusted, GITLAB, BUILDKITE, {}):
+        assert not is_unmerged_build(env)
+    for event in (
+        "pull_request_target",
+        "merge_group",
+        "issue_comment",
+        "workflow_dispatch",
+        "workflow_run",
+        "schedule",
+        "",
+    ):
+        assert is_unmerged_build({**trusted, "GITHUB_EVENT_NAME": event}), event
+    assert is_unmerged_build({**trusted, "GITHUB_REF": "refs/heads/feature"})
+    assert is_unmerged_build({**trusted, "GITHUB_REF": "refs/tags/trunk"})
+    assert is_unmerged_build({**trusted, "GITHUB_EVENT_PATH": str(tmp_path / "missing")})
+    assert is_unmerged_build(_push(tmp_path, repository=[]))
+    assert is_unmerged_build({**GITLAB, "CI_PIPELINE_SOURCE": "merge_request_event"})
+    assert is_unmerged_build({**GITLAB, "CI_DEFAULT_BRANCH": ""})
+    assert is_unmerged_build({**GITLAB, "CI_COMMIT_BRANCH": "feature"})
+    assert is_unmerged_build({**BUILDKITE, "BUILDKITE_SOURCE": "ui"})
+    assert is_unmerged_build({**BUILDKITE, "BUILDKITE_PULL_REQUEST": "7"})
+    # These do not report both the event and the default branch.
+    for name in ("CI", "JENKINS_URL", "CIRCLECI", "TF_BUILD", "TEAMCITY_VERSION"):
+        assert is_unmerged_build({name: "1"}), name
+
+
+@pytest.mark.parametrize("event", ["merge_group", "issue_comment", "workflow_dispatch"])
+def test_other_events_read_decisions_from_the_base_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    old, new = route(), code()
+    work = pull_request(tmp_path, (old,), (old, new))
+    git(work, "checkout", "-q", "--detach")
+    monkeypatch.chdir(work)
+    args = scan_args(work, scope_mode="full", diff_scope={"active": False})
+    env = {"CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": event}
+
+    assert is_change_scan(args, env)
+    run(args, env)
+
+    assert counting(old, new) == [new["id"]]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="inode numbers")
+def test_a_directory_has_one_identity_however_it_is_spelled(tmp_path: Path) -> None:
+    root = tmp_path / "Repo"
+    (root / "sub").mkdir(parents=True)
+    other = tmp_path / "rEPO"
+    if not other.exists():
+        other.symlink_to(root)  # a case-sensitive disk: get a second spelling this way
+    assert within(other / "sub" / "missing.json", root)
+    assert not within(tmp_path / "elsewhere", root)

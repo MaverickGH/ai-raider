@@ -56,8 +56,7 @@ The author of a pull request can edit `.ai-raider/triage.yaml` in it. To keep th
 their own new vulnerability, a scan of a proposed change reads the decisions from the **base
 revision**, not from the working tree.
 
-This applies when CI reports a pull request, when diff-scope is active or was tried and skipped, or
-when you pass `--diff-base`. The scan prints the source, and lists the decisions that exist only in
+This applies to every [change scan](#which-scans-count-as-a-change). The scan prints the source, and lists the decisions that exist only in
 the change:
 
 ```text
@@ -74,8 +73,7 @@ Ignored 1 triage decision(s) that exist only in the change under test. They coun
 
 For a gate you can rely on:
 
-1. Run the check on pull requests and make it required for merging. A push build of a branch has no
-   base revision to compare with when `--scope-mode full` is set, so it reads the working tree.
+1. Run the check on pull requests and make it required for merging.
 2. Require review for `.ai-raider/` and for the workflow file itself, for example with `CODEOWNERS`.
    On GitHub a `pull_request` job runs the workflow from the pull request, so its author can also
    change the command line. A required workflow set by the organization avoids this.
@@ -87,12 +85,29 @@ For a gate you can rely on:
   directory or name your own file, because the default path is relative to the current directory.
 </Warning>
 
+### Which scans count as a change
+
+A headless scan counts as a scan of a proposed change when CI reports a pull request, when diff-scope
+applies, when you pass `--diff-base`, and for **every CI build except a push build of the default
+branch**. That exception needs a CI system that reports both the event and the default branch:
+
+| CI system | Not a change scan | Change scan |
+|-----------|-------------------|-------------|
+| GitHub Actions | `push` to the default branch | `pull_request`, `pull_request_target`, `merge_group`, `issue_comment`, `workflow_dispatch`, `workflow_run`, `schedule`, any other event, pushes to other branches and tags |
+| GitLab CI | `push` pipeline of `CI_DEFAULT_BRANCH` | merge request, scheduled, manual, API and all other pipelines |
+| Buildkite | `webhook` build of the pipeline's default branch | pull requests, builds started in the UI, by the API, by a schedule or by another build |
+| All others (Jenkins, CircleCI, Azure Pipelines, ...) | none | every build |
+
+This decides only what the scan trusts, not how much it tests: a nightly `schedule` run on the default
+branch still scans the whole code base. It does read its triage file, instructions and skills from
+the default branch as fetched, works in a disposable copy, and refuses configuration files inside the
+checkout. Outside of CI nothing changes.
+
 ### What else a pull request can influence
 
 A scan reads no project configuration from the checkout by itself. MCP servers, skills and settings
-come from your home directory, from environment variables or from options. When a headless scan tests
-a proposed change (CI reports a pull request, diff-scope applies, or you pass `--diff-base`),
-AI-Raider also does the following:
+come from your home directory, from environment variables or from options. In a
+[change scan](#which-scans-count-as-a-change) AI-Raider also does the following:
 
 - **Configuration.** An MCP configuration can start programs on the machine, and `--config` chooses
   the sandbox image and where the model key is sent. If one lies inside the change, also through a
@@ -110,6 +125,10 @@ AI-Raider also does the following:
   job. Access tokens in the copy's git configuration are removed. Fixes are part of each finding, and
   edits the agents made are saved as `workspace-changes.patch`. Read it before you apply it. A
   resumed scan starts from a fresh copy. Use `--protect-checkout` for the same copy in a local scan.
+- **Links.** A target, API specification or `--workspace-file` inside the checkout that is a symbolic
+  link to somewhere outside of it stops the scan, because it would hand files of the machine to the
+  agents. Name the real path if you want it.
+- **Resumed runs.** `--resume` refuses a run that the change itself added or edited.
 - **Reports.** `ai-raider_runs` must not be a symbolic link. The agents do not see that directory, so
   a change that adds files to it is refused.
 

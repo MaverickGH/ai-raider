@@ -18,10 +18,15 @@ from typing import TYPE_CHECKING, Any
 from rich.console import Console
 
 from airaider.config import Settings, codex, load_settings
-from airaider.core.paths import run_dir_for
+from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.interface.budget_check import wait_for_reported_costs
-from airaider.interface.change_trust import pin_target_lists, restrict_api_specs
+from airaider.interface.change_trust import (
+    pin_target_lists,
+    refuse_escaping_targets,
+    restrict_api_specs,
+)
 from airaider.interface.utils import (
+    CHANGED_FILES_PATH,
     assign_workspace_subdirs,
     clone_repository,
     collect_local_sources,
@@ -185,6 +190,7 @@ def build_targets_info(args: argparse.Namespace) -> None:
     targets = list(args.target or [])
     for target_list_path in args.target_list or []:
         targets.extend(read_target_list_file(target_list_path))
+    refuse_escaping_targets(args, targets)
 
     for target in targets:
         try:
@@ -269,6 +275,8 @@ def prepare_run(args: argparse.Namespace) -> None:
         non_interactive=args.non_interactive,
     )
     args.diff_scope = diff_scope.metadata
+    if diff_scope.complete_list:
+        _attach_changed_files(args, diff_scope.complete_list)
     if diff_scope.instruction_block:
         if args.instruction:
             args.instruction = f"{diff_scope.instruction_block}\n\n{args.instruction}"
@@ -279,6 +287,28 @@ def prepare_run(args: argparse.Namespace) -> None:
     attach_workspace_mount(args)
     _protect_checkout(args)
     _persist_run_record(args)
+
+
+def _attach_changed_files(args: argparse.Namespace, names: str) -> None:
+    """Hand the agents the whole list of a change too large for the instruction."""
+    from airaider.report.writer import atomic_write_text
+
+    path = runtime_state_dir(run_dir_for(args.run_name)) / "changed-files.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, names)
+    present = list(getattr(args, "workspace_files", None) or [])
+    if any(item["workspace_path"] == CHANGED_FILES_PATH for item in present):
+        raise ValueError(f"--workspace-file cannot use the reserved path {CHANGED_FILES_PATH}")
+    present.append({"source_path": str(path.resolve()), "workspace_path": CHANGED_FILES_PATH})
+    args.workspace_files = present
+    _tell(
+        args,
+        [
+            f"WARNING: the change touches {names.count(chr(10))} files, too many to name each in "
+            "the instruction. The agents get the full list as a file. Large changes are reviewed "
+            "less thoroughly; consider a higher budget or smaller changes."
+        ],
+    )
 
 
 def _pin_triage(args: argparse.Namespace) -> None:

@@ -106,6 +106,13 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- Every CI build except a push build of the default branch now counts as a scan of a proposed change:
+  merge queues, comment triggers, manual and scheduled runs were not covered.
+- In such a scan, a target, API specification or workspace file that a symbolic link sends out of the
+  checkout is refused, and so is `--resume` of a run the change added. `--workspace-file` no longer
+  reads `/proc`, `/sys` or `/dev`.
+- `ignore = all` in `.gitmodules` no longer hides a submodule update from the diff scope, and changes
+  with more than 120 files hand the agents the complete list.
 - A pull request can no longer triage its own findings: scans of a proposed change read
   `.ai-raider/triage.yaml` from the base revision, list decisions that exist only in the change as
   ignored, and apply none when the base revision cannot be read.

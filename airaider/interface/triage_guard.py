@@ -16,6 +16,7 @@ and is used as it is, with a warning when it lies inside the change.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -23,7 +24,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from airaider.interface.terminal_text import sanitize_terminal_text
-from airaider.interface.utils import _is_pr_environment, _resolve_base_ref
+from airaider.interface.utils import (
+    _is_ci_environment,
+    _is_pr_environment,
+    _resolve_base_ref,
+)
 from airaider.report.lifecycle import active_triage, set_active_triage
 from airaider.report.triage import (
     MAX_FILE_BYTES,
@@ -61,6 +66,8 @@ _PULL_REQUEST_VARS = (
     "CHANGE_ID",
     "TRAVIS_PULL_REQUEST",
 )
+# CI systems that the general CI check does not know.
+_OTHER_CI_VARS = ("TF_BUILD", "TEAMCITY_VERSION", "CODEBUILD_BUILD_ID")
 _MAX_LISTED = 20
 
 
@@ -84,9 +91,10 @@ def pin_triage(args: argparse.Namespace, env: dict[str, str] | None = None) -> l
     """
     env = dict(os.environ if env is None else env)
     pull_request = is_pull_request(env)
-    if not (pull_request or tests_a_diff(args)):
+    proposed = pull_request or is_unmerged_build(env)
+    if not (proposed or tests_a_diff(args)):
         return _describe_file()
-    roots = _change_roots(args, include_cwd=pull_request)
+    roots = _change_roots(args, include_cwd=proposed)
     messages = (
         # Already refused, or read from the base revision, by change_trust.
         [] if getattr(args, "change_trust_applied", False) else _warn_options(args, roots, env)
@@ -96,7 +104,7 @@ def pin_triage(args: argparse.Namespace, env: dict[str, str] | None = None) -> l
     inside = any(_contains(root, path) for root in roots)
     if named:
         return messages + _describe_file() + (_warn_named(args, path, env) if inside else [])
-    if not inside and not pull_request:
+    if not inside and not proposed:
         return messages + _describe_file()
     return messages + _use_base_revision(args, path, env, pull_request=pull_request)
 
@@ -137,6 +145,64 @@ def is_pull_request(env: dict[str, str]) -> bool:
     return any(env.get(name, "").lower() not in ("", "false", "0") for name in _PULL_REQUEST_VARS)
 
 
+def is_unmerged_build(env: dict[str, str]) -> bool:
+    """Whether this is CI, and not provably a push build of the default branch.
+
+    Merge queues, comment triggers and manual runs can all test a change without saying
+    that it is one. So the one trusted case is recognized, and everything else, including
+    a CI system that does not report both the event and the default branch, is a change.
+    """
+    if not (_is_ci_environment(env) or any(env.get(name) for name in _OTHER_CI_VARS)):
+        return False
+    if is_pull_request(env):
+        return True
+    if env.get("GITHUB_ACTIONS"):
+        event, trusted = env.get("GITHUB_EVENT_NAME"), "push"
+        branch, default = env.get("GITHUB_REF"), _github_default_branch(env)
+        default = default and f"refs/heads/{default}"
+    elif env.get("GITLAB_CI"):
+        event, trusted = env.get("CI_PIPELINE_SOURCE"), "push"
+        branch, default = env.get("CI_COMMIT_BRANCH"), env.get("CI_DEFAULT_BRANCH", "")
+    elif env.get("BUILDKITE"):
+        event, trusted = env.get("BUILDKITE_SOURCE"), "webhook"
+        branch = env.get("BUILDKITE_BRANCH")
+        default = env.get("BUILDKITE_PIPELINE_DEFAULT_BRANCH", "")
+    else:
+        return True
+    return event != trusted or not default or branch != default
+
+
+def _github_default_branch(env: dict[str, str]) -> str:
+    """The default branch as the runner reports it, not as the checkout claims."""
+    try:
+        payload = json.loads(Path(env.get("GITHUB_EVENT_PATH", "")).read_text(encoding="utf-8"))
+        branch = payload["repository"]["default_branch"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return ""
+    return branch if isinstance(branch, str) else ""
+
+
+def within(path: Path, root: Path) -> bool:
+    """Whether resolved *path* is *root* or lies in it.
+
+    Directories are also compared by identity: on a case-insensitive file system the same
+    directory has several spellings, and one of them must not look like another place.
+    """
+    if path.is_relative_to(root):
+        return True
+    try:
+        wanted = root.stat()
+    except OSError:
+        return False
+    for place in (path, *path.parents):
+        try:
+            if os.path.samestat(place.stat(), wanted):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def tests_a_diff(args: argparse.Namespace) -> bool:
     scope = getattr(args, "diff_scope", None) or {}
     return bool(
@@ -168,7 +234,7 @@ def _change_roots(args: argparse.Namespace, *, include_cwd: bool) -> list[Path]:
 
 
 def _contains(root: Path, path: Path) -> bool:
-    return path.is_relative_to(root) or path.resolve().is_relative_to(root)
+    return within(path, root) or within(path.resolve(), root)
 
 
 def _describe_file() -> list[str]:
@@ -390,8 +456,10 @@ __all__ = [
     "git_output",
     "git_root",
     "is_pull_request",
+    "is_unmerged_build",
     "load_configured_triage",
     "pin_triage",
     "read_blob",
     "tests_a_diff",
+    "within",
 ]

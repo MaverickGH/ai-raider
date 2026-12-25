@@ -578,6 +578,8 @@ class DiffScopeResult:
     mode: str
     instruction_block: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: Every changed file, when the instruction had to leave some out.
+    complete_list: str = ""
 
 
 def _run_git_command(
@@ -878,6 +880,25 @@ def _file_name(path: str) -> str:
     return path if path.isprintable() else json.dumps(path)
 
 
+#: Where the agents find every changed file when the instruction cannot name them all.
+CHANGED_FILES_PATH = "/workspace/ai-raider-changed-files.txt"
+
+
+def _complete_file_list(scopes: list[RepoDiffScope]) -> str:
+    lines: list[str] = []
+    for scope in scopes:
+        repo_name = scope.workspace_subdir or Path(scope.source_path).name or "repository"
+        renamed = [str(rename.get("new_path") or "unknown") for rename in scope.renamed_files]
+        for label, paths in (
+            ("added", scope.added_files),
+            ("modified", scope.modified_files),
+            ("renamed", [path for path in renamed if path not in scope.modified_files]),
+            ("deleted", scope.deleted_files),
+        ):
+            lines.extend(f"{label}\t{repo_name}/{_file_name(path)}" for path in paths)
+    return "\n".join(lines) + "\n"
+
+
 def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
     lines = [
         "The user is requesting a review of a Pull Request.",
@@ -943,6 +964,14 @@ def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
             lines.extend(f"- {_file_name(path)}" for path in deleted_files)
             if deleted_truncated:
                 lines.append(f"- ... ({len(scope.deleted_files) - len(deleted_files)} more files)")
+
+    if any(any(scope.truncated_sections.values()) for scope in scopes):
+        lines.append("")
+        lines.append(
+            f"The lists above are cut. {CHANGED_FILES_PATH} names every changed file, one per "
+            "line with its kind of change. Read it first: files that are only named there are "
+            "in scope as well and need the same review."
+        )
 
     return "\n".join(lines).strip()
 
@@ -1010,6 +1039,8 @@ def _resolve_repo_diff_scope(
         [
             "diff",
             "--name-status",
+            # Otherwise "ignore = all" in the change's own .gitmodules hides an update.
+            "--ignore-submodules=none",
             "-z",
             "--find-renames",
             "--find-copies",
@@ -1122,6 +1153,9 @@ def resolve_diff_scope_context(
         mode=scope_mode,
         instruction_block=instruction_block,
         metadata=metadata,
+        complete_list=_complete_file_list(repo_scopes)
+        if any(any(scope.truncated_sections.values()) for scope in repo_scopes)
+        else "",
     )
 
 
@@ -1745,6 +1779,16 @@ def _workspace_file_dest(spec: str, source: Path) -> str:
     return candidate
 
 
+#: Reading these returns the state of this process and machine, not a file.
+_VIRTUAL_TREES = (Path("/proc"), Path("/sys"), Path("/dev"))
+
+
+def workspace_file_source(spec: str) -> Path:
+    """The host path named by a ``PATH[:DEST]`` spec, before links are followed."""
+    raw, sep, dest = spec.rpartition(":")
+    return Path((raw if sep and dest.strip() else spec).strip()).expanduser()
+
+
 def resolve_workspace_files(specs: list[str] | None) -> list[dict[str, str]]:
     """Validate ``PATH[:DEST]`` specs into source/destination pairs.
 
@@ -1755,9 +1799,14 @@ def resolve_workspace_files(specs: list[str] | None) -> list[dict[str, str]]:
     resolved: list[dict[str, str]] = []
     seen: dict[str, str] = {}
     for spec in specs or []:
-        raw, sep, dest = spec.rpartition(":")
-        source_text = raw if sep and dest.strip() else spec
-        source = Path(source_text.strip()).expanduser()
+        source = workspace_file_source(spec)
+        # is_file() is also true for /proc/self/environ, which holds the model key.
+        if any(
+            _is_within(place, tree)
+            for tree in _VIRTUAL_TREES
+            for place in (source, source.resolve())
+        ):
+            raise ValueError(f"'{source}' is not a regular file: it lies in a virtual file system")
         if not source.is_file():
             raise ValueError(f"'{source}' is not an existing file")
         try:

@@ -210,6 +210,12 @@ ai-raider --target ./my-project --workspace-file ./wordlist.txt
 ai-raider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
 ```
 
+In a scan of changed files the sandbox gets the complete list as
+`/workspace/ai-raider-changed-files.txt` when there are more than 120 of a kind, because the
+instruction names only the first ones. The scan prints a warning then.
+
+`--workspace-file` takes regular files only. Paths under `/proc`, `/sys` and `/dev` are refused.
+
 ## Models without a known price
 
 `--max-budget` only works when the cost of a call is known. AiRaider looks for it in this order: the cost the provider reports, your own `--model-price`, LiteLLM's price list. With a budget set, every model the run can call is checked first: the main model, the ones in `AIRAIDER_EFFORT_LLMS`, and `AIRAIDER_DEDUPE_MODEL`.
