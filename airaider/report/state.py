@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import re
 import subprocess
 import threading
@@ -718,6 +719,20 @@ class ReportState:
 
     def record_observed_llm_cost(self, cost: float) -> None:
         self._llm_usage.record_observed_cost(cost)
+        self._llm_usage_record_stale = True
+
+    def record_unpriced_llm_request(self) -> None:
+        """Count a finished call whose cost nothing could tell."""
+        self._llm_usage.record_unpriced_request()
+        self._llm_usage_record_stale = True
+
+    def unpriced_llm_requests(self) -> int:
+        """Calls without a cost since the operator last accepted them (or the start)."""
+        return self._llm_usage.new_unpriced_requests
+
+    def acknowledge_unpriced_llm_requests(self) -> None:
+        """The operator chose to go on: only further calls without a cost count."""
+        self._llm_usage.acknowledge_unpriced()
 
     def get_total_llm_usage(self) -> dict[str, Any]:
         if self._llm_usage_record_stale:
@@ -805,6 +820,7 @@ class ReportState:
         self.run_record["end_time"] = None
         self.run_record.pop("scan_results", None)
         self.run_record.pop("pause", None)
+        self.run_record.pop("stop", None)
         self.end_time = None
         self.scan_results = None
         self.final_scan_result = None
@@ -845,6 +861,11 @@ class ReportState:
         """Record that the run stopped with work left and can be resumed."""
         self.run_record["pause"] = {"reason": reason, "detail": detail}
         self.save_run_data(status="paused")
+
+    def mark_stopped(self, reason: str, detail: str) -> None:
+        """Record why the run was ended early, for a cause its status does not tell."""
+        self.run_record["stop"] = {"reason": reason, "detail": detail}
+        self.save_run_data()
 
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)
@@ -1121,50 +1142,76 @@ def litellm_cost_callback(
     _end_time: Any = None,
 ) -> None:
     """LiteLLM ``success_callback`` adapter; forwards observed cost to the active scan."""
-    cost: float | None = None
-    raw = kwargs.get("response_cost") if isinstance(kwargs, dict) else None
-    if isinstance(raw, int | float) and raw > 0:
-        cost = float(raw)
+    from airaider.report.model_prices import run_prices
 
+    names = _response_model_names(kwargs, completion_response)
+    # What the provider says it charged beats every price list.
+    cost = _provider_reported_cost(completion_response)
+    if cost is not None:
+        run_prices.note_reported(names)
+    else:
+        cost = _fixed_response_cost(names, completion_response)
     if cost is None:
-        hidden = getattr(completion_response, "_hidden_params", None) or {}
-        candidate = hidden.get("response_cost") if isinstance(hidden, dict) else None
-        if isinstance(candidate, int | float) and candidate > 0:
-            cost = float(candidate)
-        else:
-            headers = hidden.get("additional_headers") or {} if isinstance(hidden, dict) else {}
-            raw = (
-                headers.get("llm_provider-x-litellm-response-cost")
-                if isinstance(headers, dict)
-                else None
-            )
-            try:
-                value = float(raw) if raw is not None else None
-            except (TypeError, ValueError):
-                value = None
-            if value is not None and value > 0:
-                cost = value
-
-    if cost is None:
-        cost = _usage_reported_cost(completion_response)
-
-    # Recover the exact OpenRouter cost the streaming handler stashed for this
-    # response — LiteLLM drops it from streamed usage, so nothing above sees it.
-    if cost is None:
-        cost = streamed_openrouter_costs.take(completion_response)
-
+        cost = _litellm_response_cost(kwargs, completion_response)
     if cost is None:
         cost = _estimate_response_cost(kwargs, completion_response)
 
-    if cost is None or cost <= 0:
-        return
     report_state = get_global_report_state()
     if report_state is None:
         return
     try:
-        report_state.record_observed_llm_cost(cost)
+        if cost is None:
+            report_state.record_unpriced_llm_request()
+        else:
+            report_state.record_observed_llm_cost(cost)
     except Exception:
         logger.exception("Failed to record observed LiteLLM cost")
+
+
+def _provider_reported_cost(completion_response: Any) -> float | None:
+    cost = _usage_reported_cost(completion_response)
+    # Recover the exact OpenRouter cost the streaming handler stashed for this
+    # response: LiteLLM drops it from streamed usage, so nothing above sees it.
+    streamed = streamed_openrouter_costs.take(completion_response)
+    if cost is None:
+        cost = streamed
+    if cost is not None:
+        return cost
+    hidden = getattr(completion_response, "_hidden_params", None) or {}
+    headers = hidden.get("additional_headers") or {} if isinstance(hidden, dict) else {}
+    raw = headers.get("llm_provider-x-litellm-response-cost") if isinstance(headers, dict) else None
+    try:
+        value = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+    return value if value is not None and math.isfinite(value) and value > 0 else None
+
+
+def _litellm_response_cost(kwargs: Any, completion_response: Any) -> float | None:
+    """The cost LiteLLM computed itself, from its price map."""
+    hidden = getattr(completion_response, "_hidden_params", None) or {}
+    for source in (kwargs, hidden):
+        value = source.get("response_cost") if isinstance(source, dict) else None
+        if isinstance(value, int | float) and value > 0:
+            return float(value)
+    return None
+
+
+def _fixed_response_cost(names: list[str], completion_response: Any) -> float | None:
+    """Cost at the operator's own price, or zero for a model nobody bills per token."""
+    from airaider.report.model_prices import fixed_price
+
+    price = fixed_price(names[0]) if names else None
+    if price is None:
+        return None
+    if price.is_free:
+        return 0.0
+    usage = _usage_payload(completion_response)
+    if usage is None:
+        return None
+    return price.cost(
+        int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+    )
 
 
 def _usage_reported_cost(completion_response: Any) -> float | None:
@@ -1199,6 +1246,26 @@ def _usage_reported_cost(completion_response: Any) -> float | None:
     return total if total > 0 else None
 
 
+def _response_model_names(kwargs: Any, completion_response: Any) -> list[str]:
+    """The called model with its provider prefix, then as LiteLLM named it."""
+    model = kwargs.get("model") if isinstance(kwargs, dict) else None
+    if not isinstance(model, str) or not model:
+        if isinstance(completion_response, dict):
+            model = cast("dict[str, Any]", completion_response).get("model")
+        else:
+            model = getattr(completion_response, "model", None)
+    if not isinstance(model, str) or not model:
+        return []
+
+    litellm_params = kwargs.get("litellm_params") if isinstance(kwargs, dict) else None
+    provider = (
+        litellm_params.get("custom_llm_provider") if isinstance(litellm_params, dict) else None
+    )
+    if isinstance(provider, str) and provider and not model.startswith(f"{provider}/"):
+        return [f"{provider}/{model}", model]
+    return [model]
+
+
 def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | None:
     """Best-effort LiteLLM cost-map estimate when no provider-reported cost exists.
 
@@ -1208,30 +1275,14 @@ def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | No
     """
     from litellm import completion_cost
 
-    model = kwargs.get("model") if isinstance(kwargs, dict) else None
-    if not isinstance(model, str) or not model:
-        if isinstance(completion_response, dict):
-            model = cast("dict[str, Any]", completion_response).get("model")
-        else:
-            model = getattr(completion_response, "model", None)
-    if not isinstance(model, str) or not model:
-        return None
-
-    provider = None
-    litellm_params = kwargs.get("litellm_params") if isinstance(kwargs, dict) else None
-    if isinstance(litellm_params, dict):
-        provider = litellm_params.get("custom_llm_provider")
-
+    names = _response_model_names(kwargs, completion_response)
     usage_payload = _usage_payload(completion_response)
-    if usage_payload is None:
+    if not names or usage_payload is None:
         return None
 
-    candidates: list[str] = []
-    if isinstance(provider, str) and provider and not model.startswith(f"{provider}/"):
-        candidates.append(f"{provider}/{model}")
-    candidates.append(model)
-    if "/" in model:
-        candidates.append(model.rsplit("/", 1)[-1])
+    candidates = list(names)
+    if "/" in names[-1]:
+        candidates.append(names[-1].rsplit("/", 1)[-1])
 
     for candidate in candidates:
         resolved = resolve_litellm_model(candidate)

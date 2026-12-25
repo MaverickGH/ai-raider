@@ -226,6 +226,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
                     interactive=bool(getattr(args, "interactive", False)),
                     max_budget_usd=getattr(args, "max_budget_usd", None),
                     budget_policy=getattr(args, "budget_policy", "stop"),
+                    allow_unpriced=getattr(args, "allow_unpriced", False),
                     exit_when_paused=not bool(getattr(args, "interactive", False)),
                     max_turns=getattr(args, "max_turns", DEFAULT_MAX_TURNS),
                     status_sink=_note_startup_phase,

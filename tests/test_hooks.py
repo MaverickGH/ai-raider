@@ -23,6 +23,7 @@ def _make_hooks(max_budget: float | None) -> ReportUsageHooks:
 def _make_report_state(cost: float) -> MagicMock:
     state = MagicMock()
     state.get_total_llm_cost.return_value = cost
+    state.unpriced_llm_requests.return_value = 0
     state.record_sdk_usage = MagicMock()
     return state
 

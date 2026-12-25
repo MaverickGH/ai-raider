@@ -23,6 +23,10 @@ All notable changes to this project are documented here. The format follows
   `fail-on` input. (upstream #1399)
 - `--skills-dir` / `AIRAIDER_SKILLS_DIR` load private skill packs, and `--skills` puts named
   skills in the root agent's prompt from the start. (upstream #1779)
+- `--max-budget` no longer fails open. A run whose model has no known cost is refused before it
+  starts, and stops or pauses when calls keep coming back without a cost. `--model-price`,
+  `AIRAIDER_MODEL_PRICES` or `--allow-unpriced` (action: `model-price`, `allow-unpriced`) let it
+  run; local endpoints count as free. `run.json` counts priced and unpriced requests.
 - `--budget-policy pause` parks every agent at `--max-budget` instead of ending the scan, and
   a scan whose LLM account runs out of quota or credits pauses instead of failing. Headless
   runs end with status `paused`, exit code `1` and a resume command.

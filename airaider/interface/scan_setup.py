@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from airaider.config import Settings, codex, load_settings
 from airaider.core.paths import run_dir_for
+from airaider.interface.budget_check import wait_for_reported_costs
 from airaider.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -131,7 +132,9 @@ async def preflight_model_connection(
         except Exception as exc:
             raise ModelConnectionError(name, exc) from exc
 
-    await asyncio.gather(*(_preflight(name) for name in {model_name, *effort_models}))
+    names = {model_name, *effort_models}
+    await asyncio.gather(*(_preflight(name) for name in names))
+    await wait_for_reported_costs(names)
 
 
 async def _preflight_request(model_name: str, resolved_settings: Settings) -> None:

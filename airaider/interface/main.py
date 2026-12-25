@@ -16,6 +16,11 @@ from rich.text import Text
 
 from airaider.config import codex, load_settings, persist_current
 from airaider.core.paths import run_dir_for
+from airaider.interface.budget_check import (
+    UnpricedModelError,
+    check_budget_prices,
+    wait_for_reported_costs,
+)
 from airaider.interface.cli_args import FAIL_ON_SEVERITIES, parse_arguments
 from airaider.interface.environment import (
     check_docker_installed,
@@ -26,7 +31,7 @@ from airaider.interface.interactive import (
     InteractiveSetupUnavailableError,
     run_tui,
 )
-from airaider.interface.pause_notice import is_paused, pause_notice
+from airaider.interface.pause_notice import is_paused, pause_notice, stop_notice
 from airaider.interface.scan_setup import (
     ModelConnectionError,
     preflight_model_connection,
@@ -252,6 +257,7 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
                 ),
                 timeout=llm.timeout,
             )
+            await wait_for_reported_costs([dedupe_model])
             logger.info("LLM warm-up succeeded for dedupe model %s", dedupe_model)
 
     except ModelConnectionError:
@@ -281,6 +287,8 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
         completion_text.append(f"\n\n{pause_notice(args, report_state.run_record)}")
     else:
         completion_text.append("SESSION ENDED", style="bold #eab308")
+        if report_state and (notice := stop_notice(report_state.run_record)):
+            completion_text.append(f"\n\n{notice}")
 
     target_text = Text()
     target_text.append("Target", style="dim")
@@ -432,6 +440,13 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
         report_error("model_connection_failed", exc)
         _print_model_connection_error(exc, exc.model_name)
         sys.exit(1)
+    try:
+        for note in check_budget_prices(args):
+            Console().print(note, markup=False)
+    except UnpricedModelError as exc:
+        report_error("budget_not_enforceable")
+        _print_error_panel("BUDGET CANNOT BE ENFORCED", str(exc))
+        sys.exit(1)
     persist_current()
     try:
         prepare_run(args)
@@ -467,8 +482,9 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     """Exit code of a headless scan that ended without an error.
 
     2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
-    scan paused with work left, 0 otherwise; the first that applies wins. Triage
-    decides which findings count at all, and ``--fail-on`` then asks how severe they are.
+    scan paused with work left or stopped because its spend was unknown, 0 otherwise; the
+    first that applies wins. Triage decides which findings count at all, and ``--fail-on``
+    then asks how severe they are.
     A withdrawn report is no longer among the findings, so it never counts.
     """
     from airaider.interface.retest_cli import EXIT_INCONCLUSIVE
@@ -490,7 +506,8 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     ):
         return EXIT_INCONCLUSIVE
     # An unfinished scan must never look like a clean one.
-    return 1 if is_paused(report_state.run_record) else 0
+    record = report_state.run_record
+    return 1 if is_paused(record) or stop_notice(record) else 0
 
 
 def main() -> None:

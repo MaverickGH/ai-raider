@@ -22,8 +22,9 @@ nothing from the internet. The connections below are the ones that remain.
 | Model prices: `raw.githubusercontent.com`, at every start | A download of LiteLLM's public price list | `LITELLM_LOCAL_MODEL_COST_MAP=True` |
 
 The price list is downloaded because the copy inside LiteLLM ages. It has no price for models
-released after it, and old prices for some others, so `--max-budget` would stop too late or not at
-all. If you turn the download off, check that your model has a price before you rely on a budget.
+released after it, and old prices for some others, so `--max-budget` could stop too late. Models
+missing from the download are filled in from the copy. If you turn the download off, a scan with
+`--max-budget` refuses to start on a model without a price; set it with `--model-price`.
 
 ## Only when you configure it
 

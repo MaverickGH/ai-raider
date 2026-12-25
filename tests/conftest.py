@@ -10,6 +10,7 @@ import pytest
 
 from airaider.core import paths
 from airaider.report.i18n import set_report_lang
+from airaider.report.model_prices import run_prices
 from airaider.report.state import set_global_report_state
 
 
@@ -36,6 +37,15 @@ def _isolate_mcp_config(
     monkeypatch.setenv("AIRAIDER_MCP_CONFIG", str(missing))
     monkeypatch.delenv("AIRAIDER_MCP_ONLY", raising=False)
     monkeypatch.delenv("AIRAIDER_MCP_EXCLUDE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_model_prices(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Forget prices and reported costs an earlier test left in the process."""
+    monkeypatch.delenv("AIRAIDER_MODEL_PRICES", raising=False)
+    run_prices.clear()
+    yield
+    run_prices.clear()
 
 
 @pytest.fixture(autouse=True)

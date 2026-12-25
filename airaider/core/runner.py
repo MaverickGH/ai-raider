@@ -230,6 +230,7 @@ async def run_airaider_scan(
     max_turns: int = DEFAULT_MAX_TURNS,
     max_budget_usd: float | None = None,
     budget_policy: BudgetPolicy = "stop",
+    allow_unpriced: bool = False,
     model: str | None = None,
     cleanup_on_exit: bool = True,
     event_sink: StreamEventSink | None = None,
@@ -256,6 +257,9 @@ async def run_airaider_scan(
     agent before its next LLM call until the caller resumes the scan through
     ``coordinator.resume_budget()`` (optionally with a higher limit) or cancels
     it. ``coordinator.pause_budget()`` parks a running scan the same way.
+    When calls keep coming back without a cost the limit cannot be checked, and
+    the scan stops or pauses by the same policy; ``allow_unpriced=True`` lets it
+    run on with a limit that only covers the calls that do have a cost.
     When the LLM provider rejects a call because the account is out of quota or
     credits, the scan pauses under either policy: every agent parks with its
     session intact and ``coordinator.pause_reason`` is set. It stays paused until
@@ -462,6 +466,7 @@ async def run_airaider_scan(
             max_turns=max_turns,
             interactive=interactive,
             budget_policy=budget_policy,
+            allow_unpriced=allow_unpriced,
         )
         coordinator.set_budget_limit_setter(hooks.set_max_budget_usd)
         if interactive:
@@ -708,7 +713,11 @@ async def run_airaider_scan(
             event_sink=event_sink,
             hooks=hooks,
         )
-        result = await (run_until_paused(coordinator, loop) if exit_when_paused else loop)
+        result = await (
+            run_until_paused(coordinator, loop, allow_unpriced=allow_unpriced)
+            if exit_when_paused
+            else loop
+        )
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)
             scan_completed = False
@@ -732,7 +741,11 @@ async def run_airaider_scan(
         return result  # noqa: TRY300
     except BudgetExceededError as exc:
         logger.info("Scan %s stopped: %s", scan_id, exc)
-        _note_exit_reason("budget_exceeded")
+        unknown_cost = hooks.unknown_cost_reason
+        _note_exit_reason("budget_unknown" if unknown_cost else "budget_exceeded")
+        report_state = get_global_report_state()
+        if unknown_cost and report_state is not None:
+            report_state.mark_stopped("budget_unknown", unknown_cost)
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")

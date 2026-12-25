@@ -15,8 +15,9 @@ from typing import TYPE_CHECKING, Any
 
 from airaider.config import load_settings, persist_current
 from airaider.core.agents import AgentCoordinator
-from airaider.core.hooks import BudgetExceededError
+from airaider.core.hooks import UNPRICED_REQUEST_LIMIT, BudgetExceededError
 from airaider.core.runner import run_airaider_scan
+from airaider.interface.budget_check import UnpricedModelError, check_budget_prices
 from airaider.interface.scan_setup import (
     build_targets_info,
     preflight_model_connection,
@@ -193,6 +194,7 @@ class GoTuiRuntime:
             candidate.target = list(self.controller.targets)
             candidate.target_list = []
             build_targets_info(candidate)
+        self._check_budget_prices(candidate)
         try:
             prepare_run(candidate)
         except Exception as exc:
@@ -203,6 +205,15 @@ class GoTuiRuntime:
         vars(self.args).update(vars(candidate))
         self.init_run_state()
         self.start_scan()
+
+    def _check_budget_prices(self, args: argparse.Namespace) -> None:
+        try:
+            notes = check_budget_prices(args)
+        except UnpricedModelError:
+            report_error("budget_not_enforceable")
+            raise
+        for note in notes:
+            self.controller.add_message(note)
 
     async def prepare_and_start(self) -> None:
         """Prepare a directly-launched scan once the TUI is on screen.
@@ -220,6 +231,7 @@ class GoTuiRuntime:
             self.controller.fail_preparation(str(exc))
             return
         try:
+            self._check_budget_prices(self.args)
             persist_current()
             prepare_run(self.args)
             telemetry_start(self.args)
@@ -250,6 +262,7 @@ class GoTuiRuntime:
                 max_turns=self.args.max_turns,
                 max_budget_usd=self.args.max_budget_usd,
                 budget_policy=getattr(self.args, "budget_policy", "stop"),
+                allow_unpriced=getattr(self.args, "allow_unpriced", False),
                 event_sink=self.capture_event,
                 mcp_status_sink=self.capture_mcp_status,
             )
@@ -292,9 +305,22 @@ class GoTuiRuntime:
     def _with_provider_pause(
         self, statuses: dict[str, Any], errors: dict[str, str]
     ) -> dict[str, str]:
-        """Label agents parked on an exhausted provider account, so the UI names the cause."""
+        """Label agents the budget limit did not park, so the UI names the real cause."""
         if self.coordinator.pause_reason is None:
-            return errors
+            if (
+                self.report_state is None
+                or getattr(self.args, "max_budget_usd", None) is None
+                or getattr(self.args, "allow_unpriced", False)
+            ):
+                return errors
+            unpriced = self.report_state.unpriced_llm_requests()
+            if unpriced < UNPRICED_REQUEST_LIMIT:
+                return errors
+            message = (
+                f"{unpriced} LLM calls came back without a cost, so the budget cannot be "
+                "enforced. Send a message to go on without counting them"
+            )
+            return {**errors, **{a: message for a, s in statuses.items() if s == "budget_paused"}}
         detail = self.coordinator.pause_detail
         message = "LLM provider account is out of quota or credits" + (
             f": {detail[:300]}" if detail else ""
