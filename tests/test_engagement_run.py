@@ -609,7 +609,7 @@ def test_the_sandbox_gets_the_internal_network_and_nothing_else() -> None:
         ({"Driver": "bridge"}, "IPv4-only"),
         ({"Options": {"parent": "eth0"}}, "IPv4-only"),
         ({"env": True}, "does not control"),
-        ({"image": True}, "build.sh"),
+        ({"image": True}, "build-images.sh egress-gateway"),
         ({"exited": b"nft rejected the ruleset"}, "did not start: nft rejected"),
         ({"exited": b'{"event": "fatal", "error": "no address"}\n'}, "did not start: no address$"),
     ],
