@@ -50,6 +50,7 @@ identities:
     auth: {{method: browser, login_url: /login, username: alice, password: "env:PW_ALICE"{otp}}}
 """
 SELECTORS = {"username": "#u", "password": "#p", "submit": "#go"}
+FOREIGN = "https://sso.example/login"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -79,21 +80,56 @@ class BrowserSandbox(FakeSandbox):
         #: The application keeps its session in localStorage only.
         self.token_only = False
         self.sent: list[tuple[str, str]] = []
+        #: Types of the fields that are not what they should be, and buttons elsewhere.
+        self.types: dict[str, str] = {}
+        self.other_form: set[str] = set()
+        self.posts_to = ""
+        #: The page goes to another site when this was typed, or at this time.
+        self.leaves_after = ""
+        self.leaves_at = float("inf")
+        #: Cookies that the login page gives to everybody.
+        self.visitor: dict[str, str] = {}
+        self.typed: list[tuple[str, str]] = []
+        self.lines: list[str] = []
         self.fail = ""
         self.time_out = ""
 
     async def exec(self, *command: str, timeout: float | None = None) -> ExecResult:
         line = command[0] if len(command) == 1 else shlex.join(command)
-        typed = re.fullmatch(r"value=\$\(cat (\S+)\); rm -f \S+; (agent-browser .*)", line)
+        self.lines.append(line)
+        typed = re.fullmatch(
+            r"\{ rm -f \S+; agent-browser --session (\S+) eval --stdin --json; \} < (\S+)", line
+        )
         if typed is not None:
-            if self.time_out == "type":
+            file = Path(self._local(typed[2]))
+            script = file.read_text(encoding="utf-8")
+            if self.time_out == "type" and '"type": "password"' in script:
                 raise TimeoutError(line)
-            file = Path(self._local(typed.group(1)))
-            value = file.read_text(encoding="utf-8")
             file.unlink()
-            line = typed.group(2).replace('"$value"', shlex.quote(value))
+            return self._answer(await asyncio.to_thread(self._step, typed[1], script))
+        if check := re.fullmatch(
+            r"printf %s (.*) \| agent-browser --session (\S+) eval --stdin --json", line, re.S
+        ):
+            await asyncio.sleep(0)
+            [script] = shlex.split(check[1])
+            return self._answer(await asyncio.to_thread(self._step, check[2], script))
+        if press := re.fullmatch(
+            r"printf %s (.*) \| agent-browser --session (\S+) batch --bail --json; true", line, re.S
+        ):
+            [text] = shlex.split(press[1])
+            (_, script), action = json.loads(text)
+            kind, detail = await asyncio.to_thread(self._step, press[2], script)
+            if kind != "ok":
+                error = f"Uncaught Error: ai-raider-stop {kind} {detail} end"
+                rows = [{"success": False, "error": error}]
+            else:
+                await asyncio.to_thread(self._browse, press[2], action)
+                if self.time_out == action[0]:
+                    raise TimeoutError(line)
+                rows = [{"success": True}, {"success": True}]
+            return ExecResult(stdout=json.dumps(rows).encode(), stderr=b"", exit_code=0)
         batch = re.fullmatch(
-            r"rm -f \S+; printf %s (.*) \| agent-browser --session (\S+) batch --json; .*",
+            r"mkdir .*?; rm -f \S+; printf %s (.*) \| agent-browser --session (\S+) batch --json.*",
             line,
             re.S,
         )
@@ -116,6 +152,38 @@ class BrowserSandbox(FakeSandbox):
             stdout=output.encode(), stderr=b"cannot do that" * failed, exit_code=int(failed)
         )
 
+    def _answer(self, result: tuple[str, str]) -> ExecResult:
+        text = json.dumps({"success": True, "data": {"result": result}})
+        return ExecResult(stdout=text.encode(), stderr=b"", exit_code=0)
+
+    def _step(self, session: str, script: str) -> tuple[str, str]:
+        """What ``_SCRIPT`` of ``page.py`` does; that itself runs in the live tests."""
+        a = json.loads(re.search(r"const a = (.*);\n", script)[1])  # type: ignore[index]
+        page = self.pages[session]
+        if time.monotonic() > self.leaves_at:
+            page["at"]["url"] = FOREIGN
+        here = "/".join(page["at"]["url"].split("/")[:3])
+        if here not in a["origins"]:
+            return "origin", here
+        late = time.monotonic() < self.form_at or page["at"]["status"] >= 400
+        for kind, selector in a["fields"]:
+            if selector == "#missing" or late:
+                return "missing", kind
+        fields = dict(a["fields"])
+        for kind, wanted in a["inputs"]:
+            if kind in fields and wanted not in ("", self.types.get(fields[kind], "password")):
+                return "field", kind
+        if a["same_form"] and fields["submit"] in self.other_form:
+            return "form", "-"
+        if self.posts_to and self.posts_to not in a["origins"]:
+            return "target", self.posts_to
+        if a["type"]:
+            page["fields"][fields[a["type"]]] = a["value"]
+            self.typed.append((a["type"], a["value"]))
+            if a["type"] == self.leaves_after:
+                page["at"]["url"] = FOREIGN
+        return "ok", ""
+
     def _browse(self, session: str, arguments: list[str]) -> str:
         if arguments[0] == "close":
             closed = self.pages.pop(session, None)
@@ -128,6 +196,7 @@ class BrowserSandbox(FakeSandbox):
             case ["open", url]:
                 page["at"]["url"] = url
                 page["at"]["status"] = self.answers.pop(0) if self.answers else 200
+                page["cookies"].update(self.visitor)
                 self.opened += 1
             case ["get", "url"]:
                 return page["at"]["url"]
@@ -135,13 +204,6 @@ class BrowserSandbox(FakeSandbox):
                 headers = {"Retry-After": "120"}
                 row = {"resourceType": "Document", "status": page["at"]["status"]}
                 return json.dumps({"data": {"requests": [{**row, "responseHeaders": headers}]}})
-            case ["get", "count", _] if page["at"]["status"] >= 400:
-                return "0"
-            case ["get", "count", selector]:
-                late = time.monotonic() < self.form_at
-                return "0" if selector == "#missing" or late else "1"
-            case ["fill", selector, value]:
-                page["fields"][selector] = value
             case ["network", "requests", "--clear"]:
                 page["at"]["requests"] = []
             case ["click", _]:
@@ -362,3 +424,151 @@ async def test_failed_repeated_login_does_not_hide_the_end_of_the_session(
     assert sandbox.manager.refresh("user_a").status == "lost"
     assert state.session is None
     assert [gap["to"] for gap in sandbox.manager.record()["gaps"]] == [None]
+
+
+# --- where a secret may be typed ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("trap", "message", "attempts"),
+    [
+        ({"form_at": 1e9, "leaves_at": 0.2}, "browser is on https://sso.example,", 0),
+        ({"leaves_after": "username"}, "browser is on https://sso.example,", 0),
+        ({"leaves_after": "password"}, "browser is on https://sso.example,", 1),
+        ({"posts_to": "https://sso.example"}, "posts to https://sso.example,", 0),
+    ],
+)
+async def test_page_of_another_origin_gets_no_password(
+    tmp_path: Path, app: AuthApp, trap: dict[str, Any], message: str, attempts: int
+) -> None:
+    sandbox, browser = _sandbox(app, tmp_path)
+    for name, value in trap.items():
+        setattr(browser, name, value + time.monotonic() if name == "leaves_at" else value)
+    with pytest.raises(IdentityUnavailableError, match=message) as failed:
+        await sandbox.browser_login("user_a", SELECTORS)
+    assert "declare it as auth_origin" in str(failed.value)
+    assert browser.sent == []
+    assert ("password" in dict(browser.typed)) is bool(attempts)
+    assert sandbox.manager.state("user_a").failed_attempts == attempts
+    assert _left_behind(browser) == []
+
+
+async def test_page_that_leaves_during_the_command_for_the_code_gets_no_code(
+    tmp_path: Path, app: AuthApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.totp_users.add("alice")
+    sandbox, browser = _sandbox(app, tmp_path, ', totp: {secret: "env:SEED"}')
+
+    def slow_code(*_args: Any) -> str:
+        browser.leaves_at = 0.0
+        return "424242"
+
+    monkeypatch.setattr(sandbox_module, "one_time_code", slow_code)
+    with pytest.raises(IdentityUnavailableError, match=r"browser is on https://sso\.example,"):
+        await sandbox.browser_login("user_a", {**SELECTORS, "otp": "#code"})
+    assert "otp" not in dict(browser.typed)
+    assert [path for path, _ in browser.sent] == ["/login"]
+
+
+async def test_secrets_are_on_no_command_line(
+    tmp_path: Path, app: AuthApp, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    caplog.set_level("DEBUG")
+    app.totp_users.add("alice")
+    codes: list[str] = []
+    generate = sandbox_module.one_time_code
+
+    def noted(*args: Any) -> str:
+        codes.append(generate(*args))
+        return codes[-1]
+
+    monkeypatch.setattr(sandbox_module, "one_time_code", noted)
+    sandbox, browser = _sandbox(app, tmp_path, ', totp: {secret: "env:SEED"}')
+    answer = await sandbox.browser_login("user_a", {**SELECTORS, "otp": "#code"})
+    assert dict(browser.typed) == {
+        "username": "alice", "password": PASSWORDS["alice"], "otp": codes[0]
+    }  # fmt: skip
+    for secret in (PASSWORDS["alice"], codes[0]):
+        assert not [line for line in browser.lines if secret in line]
+        assert secret not in caplog.text
+        assert secret not in json.dumps(answer)
+
+
+@pytest.mark.parametrize(
+    ("knob", "value", "message"),
+    [
+        ("types", {"#p": "textarea"}, "password selector does not lead to an input"),
+        ("other_form", {"#go"}, "not in the form of the password field"),
+    ],
+)
+async def test_agent_cannot_choose_a_public_form_for_the_password(
+    tmp_path: Path, app: AuthApp, knob: str, value: Any, message: str
+) -> None:
+    sandbox, browser = _sandbox(app, tmp_path)
+    setattr(browser, knob, value)
+    with pytest.raises(IdentityUnavailableError, match=message):
+        await sandbox.browser_login("user_a", SELECTORS)
+    assert browser.typed == []
+    assert sandbox.manager.state("user_a").failed_attempts == 0
+    # The owner of the profile knows the page and may say otherwise.
+    own = ", password_selector: '#p', submit_selector: '#go'"
+    (tmp_path / "own").mkdir()
+    sandbox, browser = _sandbox(app, tmp_path / "own", own)
+    setattr(browser, knob, value)
+    await sandbox.browser_login("user_a", {"username": "#u"})
+    assert _owner(app, sandbox, "user_a") == ["alice"]
+
+
+async def test_check_that_accepts_a_visitor_stops_the_browser_login(
+    tmp_path: Path, app: AuthApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.sessions["visitor-session-1"] = "visitor"
+    monkeypatch.setenv("PW_ALICE", "wrong-password")
+    sandbox, browser = _sandbox(app, tmp_path)
+    browser.visitor = {"sid": "visitor-session-1"}
+    with pytest.raises(IdentityUnavailableError, match=r"add check\.user or check\.text"):
+        await sandbox.browser_login("user_a", SELECTORS)
+    state = sandbox.manager.state("user_a")
+    assert (state.session, state.failed_attempts) == (None, 0)
+    assert browser.typed == []
+
+
+@pytest.mark.parametrize("own_name", ["localhost", "127.0.0.1"])
+async def test_two_names_of_this_machine_in_one_profile(
+    tmp_path: Path, app: AuthApp, monkeypatch: pytest.MonkeyPatch, own_name: str
+) -> None:
+    other = {"localhost": "127.0.0.1", "127.0.0.1": "localhost"}[own_name]
+    origin = app.url.replace("127.0.0.1", own_name)
+    login = app.url.replace("127.0.0.1", other)
+    text = PROFILE.replace("role: customer", f"role: customer\n    auth_origin: '{login}'")
+    monkeypatch.setattr("tests.test_authn_browser.PROFILE", text)
+    monkeypatch.setattr(app, "url", origin)
+    sandbox, _ = _sandbox(app, tmp_path)
+    await sandbox.browser_login("user_a", SELECTORS)
+    assert _owner(app, sandbox, "user_a") == ["alice"]
+
+
+async def test_archive_of_an_upload_that_broke_off_is_removed(tmp_path: Path, app: AuthApp) -> None:
+    sandbox, browser = _sandbox(app, tmp_path)
+    run, reached = browser.exec, asyncio.Event()
+
+    async def hangs(*command: str, timeout: float | None = None) -> ExecResult:
+        if command[0] == "sh" and sandbox.manager.state("user_a").failed_attempts:
+            reached.set()
+            await asyncio.sleep(30)
+        return await run(*command, timeout=timeout)
+
+    browser.exec = hangs  # type: ignore[method-assign]
+    task = asyncio.create_task(sandbox.browser_login("user_a", SELECTORS))
+    await asyncio.wait_for(reached.wait(), 20)
+    files = [file for file in browser.root.rglob("*") if file.is_file()]
+    assert any(PASSWORDS["alice"].encode() in file.read_bytes() for file in files)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [file for file in browser.root.rglob("*") if file.is_file()] == []
+
+    archive = browser.root / ".airaider-extra-files.tar"
+    archive.write_text(PASSWORDS["alice"], encoding="utf-8")
+    await sandbox.remove_files()
+    assert not archive.exists()

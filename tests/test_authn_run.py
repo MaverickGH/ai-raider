@@ -102,12 +102,20 @@ def look(step):
     cookies = [{{"name": k, "value": v, "domain": "host.docker.internal", "path": "/"}}
                for k, v in data["cookies"].items()]
     pathlib.Path(step[2]).write_text(json.dumps({{"cookies": cookies, "origins": []}}))
+def step(script):
+    given = json.loads(re.search(r"const a = (.*);\\n", script)[1])
+    if given["type"]: data["fields"][dict(given["fields"])[given["type"]]] = given["value"]
+    return ["ok", ""]
+if args[:2] == ["batch", "--bail"]:
+    (_, script), action = json.load(sys.stdin)
+    args = action
+    print('[{{"success": true}}]')
 if args[0] == "batch":
     print(json.dumps([{{"success": True, "result": look(s)}} for s in json.load(sys.stdin)]))
 elif args[0] == "open": data["url"] = args[1]
 elif args[:2] == ["get", "url"]: print({landing!r} or data["url"])
-elif args[:2] == ["get", "count"]: print(1)
-elif args[0] == "fill": data["fields"][args[1]] = args[2]
+elif args[0] == "eval":
+    print(json.dumps({{"data": {{"result": step(sys.stdin.read())}}}}))
 elif args[0] == "click":
     submit("/login", {{"email": data["fields"]["#u"], "pw": data["fields"]["#p"]}})
 elif args[0] == "press": submit("/login/otp", {{"code": data["fields"]["#code"]}})
@@ -491,6 +499,7 @@ async def _browser_run(
             )
         )
         if listing is not None:
+            assert json.loads(answers[0])["success"] is True, answers[0]
             folder = tmp_path / "workspace" / ".ai-raider-auth"
             listing.extend(file.name for file in folder.iterdir())
 
@@ -521,7 +530,7 @@ async def test_browser_login_types_nothing_on_another_host(
     answer, sandbox = await _browser_run(monkeypatch, tmp_path, app, "https://idp.example/login")
     assert answer["success"] is False
     assert "nothing was typed" in answer["error"]
-    assert not any(" fill " in command for command in sandbox.commands)
+    assert not any(" eval " in command for command in sandbox.commands)
 
 
 def test_failed_required_identity_stops_the_scan(
