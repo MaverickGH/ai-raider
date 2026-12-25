@@ -13,7 +13,8 @@ as a router and a DNS server. Three jobs:
 * **Exclusions.** Every address an excluded name was ever seen at stays closed until the
   end of the run. A name that cannot be looked up at the start stops the scan.
 * **Caido relay.** Passes the host's connection through to the proxy in the sandbox,
-  which has no published ports of its own.
+  which has no published ports of its own. Other containers on the uplink network cannot
+  use it: Docker hands over the host's connections from the bridge's own address.
 
 When this process ends the container ends, and the sandbox has no route left. A firewall
 update that fails ends it too. The end of the testing window is also a firewall rule, so
@@ -59,7 +60,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
 
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
 UPSTREAM_DNS = ("127.0.0.11", 53)  # Docker's embedded resolver on the uplink network
 DNS_TIMEOUT_S = 4.0
 EXCLUDED_LOOKUP_TRIES = 3
@@ -288,6 +289,7 @@ def render_base(
     sandbox_subnet: str,
     uplink_if: str,
     relay_port: int,
+    host_addresses: list[str],
     never: list[str],
     rate: float | None,
     deadline: float | None = None,
@@ -340,7 +342,7 @@ table inet airaider {{
     iifname "lo" accept
     ct state established,related accept
     iifname "{sandbox_if}" ip saddr {sandbox_subnet} meta l4proto {{ tcp, udp }} th dport 53 accept
-    iifname "{uplink_if}" tcp dport {relay_port} accept
+    iifname "{uplink_if}" ip saddr {{ {", ".join(host_addresses)} }} tcp dport {relay_port} accept
   }}
   chain output {{
     type filter hook output priority filter; policy drop;
@@ -838,6 +840,7 @@ def main() -> None:
             sandbox_subnet=config["sandbox_subnet"],
             uplink_if=uplink_if,
             relay_port=int(config["relay_port"]),
+            host_addresses=config["host_addresses"],
             never=[str(n) for n in ipaddress.collapse_addresses(map(ipaddress.ip_network, never))],
             rate=config.get("rate"),
             deadline=config.get("deadline"),

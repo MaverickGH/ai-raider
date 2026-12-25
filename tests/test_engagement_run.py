@@ -680,6 +680,14 @@ def test_only_stacks_of_dead_local_processes_are_reaped(monkeypatch: pytest.Monk
     assert removed == ["dead"]
 
 
+@pytest.mark.usefixtures("_clean_env")
+def test_an_uplink_without_a_host_address_is_refused() -> None:
+    client = fake_docker()
+    client.networks.create.return_value.attrs["IPAM"] = {"Config": [{"Subnet": "172.30.0.0/16"}]}
+    with pytest.raises(egress.EgressError, match="no IPv4 gateway address"):
+        stack_for(client).start()
+
+
 def test_other_backends_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     async def backend(**_kwargs: Any) -> tuple[Any, Any]:
         raise AssertionError("started unconfined")

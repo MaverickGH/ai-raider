@@ -196,7 +196,7 @@ docker network ls --filter label=airaider.egress.stack
 
 | Variable | Purpose |
 | --- | --- |
-| `AIRAIDER_EGRESS_GATEWAY_IMAGE` | Use another gateway image instead of `ai-raider-egress-gateway:2` |
-| `AIRAIDER_EGRESS_UPLINK_NETWORK` | Attach the gateway to an existing Docker network, to test containers on it. List their addresses in `scope.networks` |
+| `AIRAIDER_EGRESS_GATEWAY_IMAGE` | Use another gateway image instead of `ai-raider-egress-gateway:3` |
+| `AIRAIDER_EGRESS_UPLINK_NETWORK` | Attach the gateway to an existing Docker network, to test containers on it. List their addresses in `scope.networks`. This network is not compared with the scope |
 
 `AIRAIDER_DOCKER_SANDBOX_NETWORK` cannot be combined with `--engagement`.

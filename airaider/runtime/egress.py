@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 # The tag's number is the gateway's config version; containers/egress-gateway/build.sh
 # builds the same tag.
-GATEWAY_CONFIG_VERSION = 2
+GATEWAY_CONFIG_VERSION = 3
 DEFAULT_GATEWAY_IMAGE = f"ai-raider-egress-gateway:{GATEWAY_CONFIG_VERSION}"
 GATEWAY_IMAGE_ENV = "AIRAIDER_EGRESS_GATEWAY_IMAGE"
 UPLINK_NETWORK_ENV = "AIRAIDER_EGRESS_UPLINK_NETWORK"
@@ -170,6 +170,9 @@ class EgressStack:
             for entry in uplink.attrs["IPAM"]["Config"] or []
             if entry.get("Gateway") and ":" not in entry["Gateway"]
         ]
+        if not host_addresses:
+            # The gateway lets only this address use the relay to the sandbox's proxy.
+            raise EgressError(f"the Docker network {uplink.name} has no IPv4 gateway address")
 
         self._gateway = self.client.containers.create(
             self.image,

@@ -375,6 +375,7 @@ def test_rendered_base_drops_by_default() -> None:
             sandbox_subnet="172.30.0.0/16",
             uplink_if="eth0",
             relay_port=48080,
+            host_addresses=["172.31.0.1"],
             never=["169.254.0.0/16"],
             rate=rate,
             deadline=deadline,
@@ -393,6 +394,21 @@ def test_rendered_base_drops_by_default() -> None:
     assert timed.index("meta time >= 1798183990 ") < timed.index("meta nfproto ipv6")
     assert "limit rate over 300/minute burst 5 packets" in render(5)
     assert "limit rate over 30/minute burst 1 packets" in render(0.5)
+
+
+def test_only_the_host_may_use_the_relay_to_the_sandboxs_proxy() -> None:
+    text = gateway.render_base(
+        sandbox_if="eth1",
+        sandbox_subnet="172.30.0.0/16",
+        uplink_if="eth0",
+        relay_port=48080,
+        host_addresses=["172.31.0.1"],
+        never=["169.254.0.0/16"],
+        rate=None,
+    )
+    rules_in = text[text.index("chain input") : text.index("chain output")].splitlines()
+    [relay] = [line.strip() for line in rules_in if "48080" in line]
+    assert relay == 'iifname "eth0" ip saddr { 172.31.0.1 } tcp dport 48080 accept'
 
 
 async def test_a_name_with_other_bytes_is_refused_without_the_idna_package(

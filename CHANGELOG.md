@@ -162,6 +162,8 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- Other containers on `AIRAIDER_EGRESS_UPLINK_NETWORK` can no longer connect to the sandbox's Caido
+  through the gateway. The gateway image changes: build `ai-raider-egress-gateway:3`.
 - The title of an API specification reaches the agents as one short quoted line that names the file as
   its source, and a base URL with spaces or line breaks is ignored. Both could pose as instructions.
 - Pull request scans read `--engagement` from the base revision, and refuse a policy that only the

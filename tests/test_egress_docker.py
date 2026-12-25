@@ -361,11 +361,20 @@ def test_root_in_the_sandbox_cannot_get_around_the_gateway(world: Any, confined:
     assert probe(sandbox, ("tcp", world.allowed_ip, 8000)) == [True]
 
 
-def test_the_sandbox_proxy_port_is_reachable_from_the_host_only(confined: Any) -> None:
+def test_the_sandbox_proxy_port_is_reachable_from_the_host_only(world: Any, confined: Any) -> None:
     host, port = confined.stack.relay_endpoint
     assert host == "127.0.0.1"
     with urllib.request.urlopen(f"http://{host}:{port}/", timeout=10) as reply:
         assert reply.status == 200
+    # Another container on the uplink network could read the captured traffic there.
+    confined.stack._gateway.reload()
+    uplink = world.address(confined.stack._gateway)
+    assert probe(world.control, ("tcp", uplink, 48080), ("tcp", world.allowed_ip, 8000)) == [
+        False,
+        True,
+    ]
+
+
 def test_a_name_that_is_not_ascii_is_answered(confined: Any) -> None:
     script = (
         "import socket, sys\n"
