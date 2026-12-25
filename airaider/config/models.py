@@ -43,6 +43,7 @@ from airaider.config.tool_call_arguments import repair_input
 from airaider.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from airaider.config.tool_call_limits import TurnToolCallLimiter
 from airaider.llm.provider_errors import ProviderFailure, classify_provider_failure
+from airaider.llm.unfinished_stream import StreamMeter
 
 
 if TYPE_CHECKING:
@@ -289,6 +290,10 @@ class _TurnGuardModel(Model):
     not covered by the request timeout, which resets on any byte (keepalives
     included). ``LLM_STREAM_IDLE_TIMEOUT`` bounds the gap between events so the
     turn fails instead of hanging, and the existing retry path replays it.
+
+    Unfinished streams: a reply that stalls, breaks or is cancelled never
+    reports its tokens, so its cost is estimated here (see
+    :mod:`airaider.llm.unfinished_stream`).
     """
 
     def __init__(
@@ -297,8 +302,10 @@ class _TurnGuardModel(Model):
         *,
         max_tool_calls_per_turn: int = 0,
         stream_idle_timeout: float = 0.0,
+        model_name: str | None = None,
     ) -> None:
         self._inner = inner
+        self._model_name = model_name
         self._max_tool_calls_per_turn = max_tool_calls_per_turn
         self._stream_idle_timeout = stream_idle_timeout
 
@@ -381,10 +388,20 @@ class _TurnGuardModel(Model):
             conversation_id=conversation_id,
             prompt=prompt,
         )
-        async for event in _with_idle_timeout(stream, self._stream_idle_timeout):
-            guarded = _guard_event(event, rewriter, limiter)
-            if guarded is not None:
-                yield guarded
+        meter = StreamMeter(
+            self._model_name,
+            instructions=system_instructions,
+            model_input=sanitized,
+            tools=[*tools, *handoffs],
+        )
+        try:
+            async for event in _with_idle_timeout(stream, self._stream_idle_timeout):
+                meter.see(event)
+                guarded = _guard_event(event, rewriter, limiter)
+                if guarded is not None:
+                    yield guarded
+        finally:
+            meter.close()
         self._log_dropped(limiter)
 
 
@@ -591,6 +608,7 @@ class AiRaiderProvider(MultiProvider):
             model,
             max_tool_calls_per_turn=llm.max_tool_calls_per_turn,
             stream_idle_timeout=idle_timeout,
+            model_name=model_name,
         )
 
 

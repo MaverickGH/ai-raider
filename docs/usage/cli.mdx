@@ -231,6 +231,8 @@ instruction names only the first ones. The scan prints a warning then.
 
 `run.json` counts both kinds of calls in `llm_usage.priced_requests` and `llm_usage.unpriced_requests`. Any unpriced call means the real spend is higher than `llm_usage.cost`. `llm_usage.cost_is_estimate` is `true` when some calls were priced from AiRaider's own list; `llm_usage.reference_priced_requests` and `llm_usage.reference_priced_cost` tell how many calls and how much of the cost.
 
+A streamed answer that stalls, breaks off or is cancelled never reports its tokens, but the provider may bill it. AiRaider adds an estimate from the input and the text received so far, so the limit holds and `llm_usage.cost_is_estimate` becomes `true`. `llm_usage.unfinished_requests` and `llm_usage.unfinished_cost` tell how many such calls there were and what was added for them; their tokens are not in the token totals. Without a price such a call counts as unpriced.
+
 ## Paused scans
 
 A headless run (`-n`) ends as *paused* instead of failing or hanging when it cannot go on but can be continued later:

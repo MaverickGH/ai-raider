@@ -100,6 +100,10 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- A streamed model answer that stalls, breaks off or is cancelled counts toward `--max-budget`, as an
+  estimate from its input and the text received so far, or as a call without a cost when no price is
+  known. Such calls were missing completely while the turn was repeated. `run.json` has them in
+  `llm_usage.unfinished_requests` and `unfinished_cost`.
 - The coverage ledger refuses to close a check as clean when its evidence says, in the usual English
   or Russian wording, that the check did not run or its tool was missing. It knew one exact phrase.
   "No issue found" without evidence is shown as "no evidence given" in the reports, SARIF, the TUI

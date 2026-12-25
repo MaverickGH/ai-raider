@@ -698,6 +698,12 @@ class ReportState:
             self._llm_usage_record_stale = True
             self._save_usage_soon()
 
+    def record_unfinished_llm_stream(self, *, model: str, usage: "Usage", estimated: bool) -> None:
+        """Count a streamed call that ended before its final usage arrived."""
+        self._llm_usage.record_unfinished(model=model, usage=usage, estimated=estimated)
+        self._llm_usage_record_stale = True
+        self._save_usage_soon()
+
     def _save_usage_soon(self) -> None:
         """Persist new usage now, or once the save interval has passed.
 
