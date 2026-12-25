@@ -24,7 +24,12 @@ from airaider.config import load_settings
 from airaider.core.run_files import in_run_directory, read_bytes
 from airaider.interface.terminal_text import sanitize_terminal_block, sanitize_terminal_text
 from airaider.report.i18n import t
-from airaider.report.severity import count_severities, serious_withdrawals, severity_of
+from airaider.report.severity import (
+    count_severities,
+    reduced_severity,
+    serious_reductions,
+    serious_withdrawals,
+)
 from airaider.report.url_masking import mask_urls
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
@@ -299,17 +304,20 @@ def _build_vulnerability_stats(stats_text: Text, report_state: Any) -> None:
 
 
 def _build_withdrawal_notice(stats_text: Text, report_state: Any) -> None:
-    """Name the serious reports the agents withdrew; the owner should check the reasons."""
-    withdrawn = serious_withdrawals(getattr(report_state, "run_record", None) or {})
-    if not withdrawn:
-        return
-    stats_text.append(f"{t('withdrawn_serious')}: {len(withdrawn)}\n", style="bold #fbbf24")
-    for entry in withdrawn:
-        severity = t(f"sev_{severity_of({'severity': entry['peak_severity']})}")
-        author = entry.get("agent_name") or entry.get("agent_id") or t("agent")
-        parts = (entry.get("id"), severity, entry.get("title"), author, entry.get("reason"))
-        line = " · ".join(sanitize_terminal_text(str(part or "—"))[:200] for part in parts)
-        stats_text.append(f"  {mask_urls(line)}\n", style="#fbbf24")
+    """Name the serious reports the agents withdrew or lowered; the owner checks the reasons."""
+    record = getattr(report_state, "run_record", None) or {}
+    for heading, entries in (
+        ("withdrawn_serious", serious_withdrawals(record)),
+        ("reduced_serious", serious_reductions(record)),
+    ):
+        if entries:
+            stats_text.append(f"{t(heading)}: {len(entries)}\n", style="bold #fbbf24")
+        for entry in entries:
+            author = entry.get("agent_name") or entry.get("agent_id") or t("agent")
+            severity = reduced_severity(entry)
+            parts = (entry.get("id"), severity, entry.get("title"), author, entry.get("reason"))
+            line = " · ".join(sanitize_terminal_text(str(part or "—"))[:200] for part in parts)
+            stats_text.append(f"  {mask_urls(line)}\n", style="#fbbf24")
 
 
 def _llm_usage(report_state: Any) -> dict[str, Any]:

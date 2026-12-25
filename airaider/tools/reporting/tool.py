@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
-from airaider.report.severity import is_serious, peak_severity
+from airaider.report.severity import is_serious, peak_severity, severity_of
 from airaider.tools.nullish import clean_optional
 from airaider.tools.proxy.tools import existing_request_ids
 
@@ -621,26 +621,33 @@ def _read_revision(
     return changes, None
 
 
-def _do_update(
+def _is_author(report_state: ReportState, report_id: str, agent_id: str | None) -> bool:
+    report = next((r for r in report_state.vulnerability_reports if r.get("id") == report_id), {})
+    return bool(agent_id) and report.get("agent_id") == agent_id
+
+
+def _do_update(  # noqa: PLR0911
     *,
     report_id: str,
     update_reason: str,
     fields: dict[str, Any],
     agent_id: str | None = None,
     agent_name: str | None = None,
+    is_root: bool = False,
 ) -> dict[str, Any]:
     """Apply an agent's own revision to a report it can name.
 
     Editing a finding is its own operation and the only way a filed finding
     changes. Deduplication never reaches this path: it only decides whether a
-    new candidate is a finding already on file.
+    new candidate is a finding already on file. As with a withdrawal, only the
+    author or the root agent may take a serious report below high.
     """
     report_id = (report_id or "").strip()
     changes, rejection = _read_revision(report_id, update_reason, fields)
     if rejection is not None:
         return rejection
 
-    from airaider.report.state import get_global_report_state
+    from airaider.report.state import ReductionRefusedError, get_global_report_state
 
     report_state = get_global_report_state()
     if report_state is None:
@@ -660,7 +667,19 @@ def _do_update(
             update_reason=update_reason,
             updated_by_agent_id=agent_id,
             updated_by_agent_name=agent_name,
+            may_reduce=is_root or _is_author(report_state, report_id, agent_id),
         )
+    except ReductionRefusedError:
+        return {
+            "success": False,
+            "error": (
+                f"Report '{report_id}' was filed as high or critical, so only the agent that "
+                "filed it or the root agent can lower it, or change what identifies it so that "
+                "a triage decision covers it. Send your evidence to the root agent. Nothing was "
+                "changed; you can still revise the other fields."
+            ),
+            "report_id": report_id,
+        }
     except Exception as e:
         logger.exception("update_vulnerability_report persistence failed")
         return {
@@ -734,18 +753,17 @@ def _do_delete(
         }
 
     report = next((r for r in report_state.vulnerability_reports if r.get("id") == report_id), None)
-    if report is not None and not is_root and is_serious(peak_severity(report)):
-        filed_by = report.get("agent_id")
-        if not filed_by or filed_by != agent_id:
-            return {
-                "success": False,
-                "error": (
-                    f"Report '{report_id}' was filed as high or critical, so only the agent that "
-                    "filed it or the root agent can withdraw it. Send your evidence to the root "
-                    "agent. The report is still on file."
-                ),
-                "report_id": report_id,
-            }
+    may_withdraw = is_root or _is_author(report_state, report_id, agent_id)
+    if report is not None and is_serious(peak_severity(report)) and not may_withdraw:
+        return {
+            "success": False,
+            "error": (
+                f"Report '{report_id}' was filed as high or critical, so only the agent that "
+                "filed it or the root agent can withdraw it. Send your evidence to the root "
+                "agent. The report is still on file."
+            ),
+            "report_id": report_id,
+        }
 
     try:
         deleted = report_state.delete_vulnerability_report(
@@ -817,6 +835,25 @@ async def _check_duplicate_of_filed(
         if dedupe.get("is_duplicate"):
             return dedupe, existing
         checked.update(r.get("id") for r in unchecked)
+
+
+def _is_covered_by(report_state: ReportState, candidate: dict[str, Any], duplicate_id: str) -> bool:
+    """Whether dropping *candidate* as a duplicate loses nothing that fails the build.
+
+    A model compares the texts, and text from a target can steer it. So a high or critical
+    finding is filed all the same when the report it resembles is rated lower, or is hidden
+    by a triage decision that does not cover the new one.
+    """
+    if not is_serious(severity_of(candidate)):
+        return True
+    from airaider.report.lifecycle import active_triage, annotate, is_suppressed
+
+    store = active_triage()
+    filed = annotate(report_state.get_existing_vulnerabilities(), store)
+    existing = next((r for r in filed if r.get("id") == duplicate_id), {})
+    if is_suppressed(existing):
+        return is_suppressed(annotate([candidate], store)[0])
+    return is_serious(severity_of(existing))
 
 
 async def _do_create(
@@ -953,8 +990,8 @@ async def _do_create(
         }
 
         dedupe, existing = await _check_duplicate_of_filed(report_state, candidate)
-        if dedupe.get("is_duplicate"):
-            duplicate_id = str(dedupe.get("duplicate_id") or "")
+        duplicate_id = str(dedupe.get("duplicate_id") or "")
+        if dedupe.get("is_duplicate") and _is_covered_by(report_state, report_fields, duplicate_id):
             duplicate_title = next(
                 (r.get("title", "Unknown") for r in existing if r.get("id") == duplicate_id),
                 "",
@@ -999,7 +1036,21 @@ async def _do_create(
             "report_id": report_id,
             "severity": severity,
             "cvss_score": cvss_score,
+            **_similar_note(dedupe),
         }
+
+
+def _similar_note(dedupe: dict[str, Any]) -> dict[str, Any]:
+    if not dedupe.get("is_duplicate"):
+        return {}
+    similar = dedupe.get("duplicate_id")
+    return {
+        "similar_to": similar,
+        "note": (
+            f"It resembles {similar}, which is rated lower or triaged. Both stay on file. Tell the "
+            "root agent if they are one vulnerability."
+        ),
+    }
 
 
 def _is_root(ctx: RunContextWrapper) -> bool:
@@ -1553,6 +1604,12 @@ async def update_vulnerability_report(
     finding you can revise. Call ``list_reports`` or ``get_report`` first
     to find the id and read what the report already says.
 
+    A report that was high or critical at any time can be taken below high
+    only by the agent that filed it or by the root agent. The same holds for
+    a change of target, location or weakness after which a triage decision
+    covers it. Otherwise send your evidence to the root agent. These changes
+    are listed in the final report.
+
     Pass only the fields you want to replace. Every other field stays as
     it is. Reporting rules of ``create_vulnerability_report`` apply to
     every field you pass, including the markdown and tone rules.
@@ -1669,6 +1726,7 @@ async def update_vulnerability_report(
         fields=fields,
         agent_id=agent_id,
         agent_name=agent_name,
+        is_root=_is_root(ctx),
     )
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
 
@@ -2071,8 +2129,9 @@ async def _do_create_dependency(  # noqa: PLR0912
             "technical_analysis": technical_analysis,
         }
         dedupe, _ = await _check_duplicate_of_filed(report_state, candidate)
-        if dedupe.get("is_duplicate"):
-            duplicate_id = dedupe.get("duplicate_id", "")
+        duplicate_id = str(dedupe.get("duplicate_id") or "")
+        rated = {**candidate, "severity": severity, "cwe": cwe}
+        if dedupe.get("is_duplicate") and _is_covered_by(report_state, rated, duplicate_id):
             return {
                 "success": False,
                 "error": (
@@ -2126,6 +2185,7 @@ async def _do_create_dependency(  # noqa: PLR0912
             "report_id": report_id,
             "severity": severity,
             "cve": parsed_cve,
+            **_similar_note(dedupe),
         }
 
 

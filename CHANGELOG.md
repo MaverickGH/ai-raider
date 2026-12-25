@@ -140,6 +140,9 @@ All notable changes to this project are documented here. The format follows
 - Raw HTML and images in agent text no longer work in the Markdown report and the finding cards.
 - Only the agent that filed a report, or the root agent, can withdraw it if it was high or critical at
   any time. The console summary and the report list these withdrawals with the reason.
+- The same rule and lists now cover lowering such a report below high, and changing it so that a
+  triage decision covers it. A high or critical finding is no longer dropped as a duplicate of a
+  report that is rated lower or triaged.
 - The management summary says again how many findings its table leaves out.
 - User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including

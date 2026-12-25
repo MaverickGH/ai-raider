@@ -26,6 +26,8 @@ from airaider.report.lifecycle import without_withdrawn
 from airaider.report.severity import (
     SEVERITIES,
     count_severities,
+    reduced_severity,
+    serious_reductions,
     serious_withdrawals,
     severity_of,
     severity_rank,
@@ -264,21 +266,26 @@ def management_blocks(context: AuditContext) -> list[Block]:
         ]
         if len(active) > len(ordered):
             blocks.append(Block("note", t("mgmt_more_fmt").format(n=len(active) - len(ordered))))
-    if withdrawn := serious_withdrawals(context.record):
-        columns = ("ID", t("severity"), t("finding"), t("withdrawn_by"), t("withdrawn_reason"))
+    for kind, entries in (
+        ("withdrawn", serious_withdrawals(context.record)),
+        ("reduced", serious_reductions(context.record)),
+    ):
+        if not entries:
+            continue
+        columns = ("ID", t("severity"), t("finding"), t(f"{kind}_by"), t("withdrawn_reason"))
         gone = tuple(
             (
                 _clip(entry.get("id")),
-                t(f"sev_{severity_of({'severity': entry['peak_severity']})}"),
+                reduced_severity(entry),
                 _clip(entry.get("title") or t("untitled_finding")),
                 _clip(entry.get("agent_name") or entry.get("agent_id") or t("agent")),
                 _clip(entry.get("reason")),
             )
-            for entry in withdrawn
+            for entry in entries
         )
         blocks += [
-            Block("heading", t("withdrawn_serious")),
-            Block("text", t("withdrawn_note")),
+            Block("heading", t(f"{kind}_serious")),
+            Block("text", t(f"{kind}_note")),
             Block("table", head=columns, rows=gone, widths=(13, 13, 27, 15, 32)),
         ]
     return blocks

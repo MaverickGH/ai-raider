@@ -437,6 +437,18 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "withdrawn_by": {"en": "Withdrawn by", "ru": "Кто отозвал"},
     "withdrawn_reason": {"en": "Reason", "ru": "Причина"},
+    "reduced_serious": {
+        "en": "Lowered high and critical reports",
+        "ru": "Пониженные отчёты высокой и критической важности",
+    },
+    "reduced_note": {
+        "en": "These reports were high or critical, and an agent later rated them lower or changed "
+        "them so that a triage decision covers them. Check the reasons.",
+        "ru": "Эти отчёты имели высокую или критическую важность, а затем агент понизил её или "
+        "изменил отчёт так, что на него распространяется решение триажа. Проверьте причины.",
+    },
+    "reduced_by": {"en": "Changed by", "ru": "Кто изменил"},
+    "reduced_triaged": {"en": "triaged", "ru": "закрыта триажем"},
     "lim_withdrawn_fmt": {
         "en": "Reports withdrawn by the agents as disproved: {n}. They are not counted here. The "
         "reasons are in run.json.",
