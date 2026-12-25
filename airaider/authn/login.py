@@ -7,14 +7,17 @@ history or the model.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 from urllib.parse import quote, urljoin
 
 from airaider.authn import scope
@@ -26,7 +29,8 @@ from airaider.authn.client import (
     Session,
     domain_matches,
 )
-from airaider.authn.redaction import add_secret
+from airaider.authn.redaction import MIN_SECRET_LENGTH, add_secret
+from airaider.config.loader import load_settings
 
 
 if TYPE_CHECKING:
@@ -38,6 +42,23 @@ if TYPE_CHECKING:
 #: Shorter cookie values are flags and languages, not session identifiers.
 _MIN_SESSION_VALUE = 8
 _MAX_STEPS = 5
+#: A code or a link is one short line.
+_MAX_HOOK_OUTPUT = 64 * 1024
+#: Variables that give access to the models and services AI-Raider itself uses.
+_MODEL_SECRETS = frozenset(
+    {
+        "LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "LLM_EXTRA_HEADERS",
+        "DEDUPE_LLM_API_KEY",
+        "DEDUPE_LLM_EXTRA_HEADERS",
+        "PERPLEXITY_API_KEY",
+        "EXA_API_KEY",
+        "POSTMAN_API_KEY",
+    }
+)
 _TEXT_TYPES = frozenset({"text", "email", "tel", "number", "password", ""})
 _USER_HINT = re.compile(r"user|e-?mail|login|account|identifier", re.IGNORECASE)
 _OTP_HINT = re.compile(r"otp|2fa|mfa|two.?factor|passcode|verif|one.?time|^code$", re.IGNORECASE)
@@ -121,24 +142,74 @@ def _forms(page: Page) -> list[_Form]:
     return parser.forms
 
 
+def _hook_environment(identity: Identity) -> dict[str, str]:
+    """The environment of the operator, without the keys that pay for the models.
+
+    The rest stays: password manager commands need their session variables.
+    """
+    settings = load_settings()
+    models = (settings.llm.model, settings.dedupe.model)
+    # openrouter/vendor/model takes its key from OPENROUTER_API_KEY, and so on.
+    own = {f"{model.partition('/')[0].upper()}_API_KEY" for model in models if model}
+    hidden = _MODEL_SECRETS | own
+    environment = {key: value for key, value in os.environ.items() if key.upper() not in hidden}
+    return {**environment, "AIRAIDER_IDENTITY": identity.name}
+
+
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill a command together with everything it started."""
+    with contextlib.suppress(OSError):
+        if hasattr(os, "killpg"):
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+
+
 def run_hook(hook: Hook, identity: Identity, base_dir: Path) -> str:
     """Run an operator command and return the first line it prints."""
+    output = bytearray()
+
+    def read(stream: IO[bytes]) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            while chunk := stream.read(4096):
+                output.extend(chunk)
+                if len(output) > _MAX_HOOK_OUTPUT:
+                    _stop_group(process)
+                    return
+
     try:
-        result = subprocess.run(  # noqa: S603 - the operator's own command, without a shell
+        process = subprocess.Popen(  # noqa: S603 - the operator's own command, without a shell
             hook.command,
             cwd=base_dir,
-            env={**os.environ, "AIRAIDER_IDENTITY": identity.name},
+            env=_hook_environment(identity),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=hook.timeout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+            # A process group of its own, so a timeout also ends what the command started.
+            start_new_session=True,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise LoginError(f"the OTP command failed ({type(exc).__name__})") from None
-    lines = result.stdout.strip().splitlines()
-    if result.returncode != 0 or not lines:
-        raise LoginError(f"the OTP command printed no code (exit {result.returncode})")
+    reader = threading.Thread(target=read, args=(process.stdout,), daemon=True)
+    reader.start()
+    try:
+        code = process.wait(timeout=hook.timeout)
+    except subprocess.TimeoutExpired:
+        raise LoginError(f"the OTP command did not finish in {hook.timeout} s") from None
+    finally:
+        if process.returncode is None:
+            _stop_group(process)
+            process.wait()
+        # A background process of a finished command may hold the pipe open for longer.
+        reader.join(timeout=2)
+        if process.stdout is not None and not reader.is_alive():
+            process.stdout.close()
+    if len(output) > _MAX_HOOK_OUTPUT:
+        raise LoginError(f"the OTP command printed more than {_MAX_HOOK_OUTPUT} bytes")
+    lines = bytes(output).decode("utf-8", "replace").strip().splitlines()
+    if code != 0 or not lines:
+        raise LoginError(f"the OTP command printed no code (exit {code})")
     return lines[0].strip()
 
 
@@ -152,6 +223,9 @@ def one_time_code(identity: Identity, base_dir: Path) -> str:
         raise LoginError(
             "the site asks for a one-time code, but the identity has neither totp nor otp_command"
         )
+    if len(code) < MIN_SECRET_LENGTH:
+        # Too short to be masked in what the scan writes, and no service sends such codes.
+        raise LoginError(f"the one-time code has fewer than {MIN_SECRET_LENGTH} characters")
     add_secret(code, f"{identity.name} one-time code", code=code.isdigit())
     return code
 

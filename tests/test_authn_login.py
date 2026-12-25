@@ -15,11 +15,12 @@ import pytest
 from airaider.authn import totp
 from airaider.authn.cli import run_auth_check
 from airaider.authn.client import _proxies, retry_after
-from airaider.authn.login import jwt_expiry
+from airaider.authn.login import LoginError, jwt_expiry, run_hook
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
 from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets, redact
 from airaider.authn.sandbox_client import main as sandbox_main
+from airaider.config import loader
 from airaider.interface.main import main
 from tests.auth_app import PASSWORDS, SEED, AuthApp
 
@@ -556,6 +557,63 @@ def test_identities_of_one_account_share_the_limit(
 
 
 # --- limits of commands and network -----------------------------------------
+
+
+def _hook(manager: Callable[..., AuthManager], code: str, timeout: int = 20) -> AuthManager:
+    command = json.dumps([sys.executable, "-c", code])
+    return manager(f"{FORM}, otp_command: {{command: {command}, timeout: {timeout}}}")
+
+
+def _run_hook(auth_manager: AuthManager) -> str:
+    identity = auth_manager.state("user_a").identity
+    return run_hook(identity.auth.otp_command, identity, auth_manager.profile.path.parent)
+
+
+def test_hook_timeout_also_ends_child_processes(
+    manager: Callable[..., AuthManager], tmp_path: Path
+) -> None:
+    child = "import time,pathlib; time.sleep(4); pathlib.Path('alive').touch()"
+    code = f"import subprocess,sys,time; subprocess.Popen([sys.executable, '-c', {child!r}]); "
+    code += "time.sleep(60)"
+    started = time.monotonic()
+    with pytest.raises(LoginError, match=r"did not finish in 2 s|TimeoutExpired"):
+        _run_hook(_hook(manager, code, timeout=2))
+    assert time.monotonic() - started < 15
+    time.sleep(5)
+    assert not (tmp_path / "alive").exists()
+
+
+def test_hook_output_is_limited(manager: Callable[..., AuthManager]) -> None:
+    code = "print('1' * 2_000_000)"
+    started = time.monotonic()
+    with pytest.raises(LoginError, match="printed more than"):
+        _run_hook(_hook(manager, code))
+    assert time.monotonic() - started < 15
+
+
+def test_hook_gets_the_environment_without_model_keys(
+    manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIRAIDER_LLM", "deepseek/some-model")
+    monkeypatch.setattr(loader, "_cached", None)
+    hidden = ("LLM_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEDUPE_LLM_API_KEY")
+    for name in hidden:
+        monkeypatch.setenv(name, "model-key-1234")
+    monkeypatch.setenv("OP_SESSION_team", "vault")
+    code = (
+        "import os; print(os.environ['OP_SESSION_team'], os.environ['AIRAIDER_IDENTITY'], "
+        "[k for k, v in os.environ.items() if v == 'model-key-1234'])"
+    )
+    assert _run_hook(_hook(manager, code)) == "vault user_a []"
+
+
+def test_short_code_is_refused_because_it_cannot_be_masked(
+    app: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    app.totp_users.add("alice")
+    state = _hook(manager, "print(123)").check_all()[0]
+    assert "fewer than 4 characters" in state.reason
+    assert not any(path == "/login/otp" for _, path, _ in app.requests)
 
 
 def test_local_login_does_not_use_a_proxy(
