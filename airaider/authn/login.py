@@ -65,6 +65,8 @@ _OTP_HINT = re.compile(r"otp|2fa|mfa|two.?factor|passcode|verif|one.?time|^code$
 _ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 _JWT = re.compile(r"(?<![\w-])[\w-]{8,}\.[\w-]{8,}\.[\w-]*")
 _TOKEN = re.compile(r"[\w.~+/=:|!*%-]{16,}")
+#: Shorter, but upper case, lower case and digits together are rarely a word.
+_SHORT_TOKEN = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[\w.~+/=:|!*%-]{8,15}")
 _DATE = re.compile(r"\d{4}-\d\d-\d\d(T|$)")
 _DATE_OR_TIME = re.compile(
     r"(?:\d{4}[-/.]\d\d?[-/.]\d\d?|\d\d?[-/.]\d\d?[-/.]\d{4}|(?:19|20)\d\d[01]\d[0-3]\d)?"
@@ -93,6 +95,10 @@ _SESSION_NAME = re.compile(
     r"sess|token|jwt|bearer|credential|secret|passw|remember|csrf|xsrf|api.?key|signature|otp"
     r"|(?:^|[^a-z])(?:auth|sid|ssid|sso|key|code|pwd|pin)(?:$|[^a-z])|(?:auth|sid)$",
     re.IGNORECASE,
+)
+#: Only for masking. "last_access" says nothing about whose session it is.
+_SECRET_NAME = re.compile(
+    rf"{_SESSION_NAME.pattern}|ticket|access|refresh|login|sso", re.IGNORECASE
 )
 _CSRF_NAME = re.compile(r"csrf|xsrf", re.IGNORECASE)
 #: Cookies of load balancers, bot protection and statistics. They change on their own.
@@ -587,12 +593,14 @@ def _is_random(text: str) -> bool:
         return False
     if text.isdigit():
         return len(text) >= 12
-    return _TOKEN.fullmatch(text) is not None and "://" not in text
+    if "://" in text:
+        return False
+    return _TOKEN.fullmatch(text) is not None or _SHORT_TOKEN.fullmatch(text) is not None
 
 
 def _tokens_in(value: str, identity: Identity, name: str = "", depth: int = 0) -> set[str]:
     """What has to be masked of a value: all of it, the tokens in it, or nothing."""
-    session = bool(_SESSION_NAME.search(name))
+    session = bool(_SECRET_NAME.search(name))
     if _is_harmless(value, identity, session=session):
         return set()
     try:
@@ -607,7 +615,8 @@ def _tokens_in(value: str, identity: Identity, name: str = "", depth: int = 0) -
     while waiting:
         key, item = waiting.pop()
         if isinstance(item, dict):
-            waiting.extend(item.items())
+            # A name around it still counts: auth = {"value": ...}.
+            waiting.extend((f"{key} {inner}", entry) for inner, entry in item.items())
         elif isinstance(item, list):
             waiting.extend((key, entry) for entry in item)
         elif isinstance(item, str):
@@ -675,7 +684,7 @@ def register_session(identity: Identity, session: Session) -> None:
     for cookie in session.cookies:
         value, name = str(cookie["value"]), str(cookie["name"])
         decoded = unquote(value)
-        marked = bool(cookie.get("httpOnly") or _SESSION_NAME.search(name))
+        marked = bool(cookie.get("httpOnly") or _SECRET_NAME.search(name))
         if _is_harmless(decoded, identity, session=marked):
             continue  # Its encoded form would look like a random value.
         for form in (value, decoded, unquote(decoded)):

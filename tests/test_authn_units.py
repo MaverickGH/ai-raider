@@ -530,6 +530,13 @@ def test_harmless_values_of_a_session_stay_readable(http_only: bool) -> None:
         ("x", "8273645546372819", False),
         ("remember_me", "three-plain-words", False),
         ("x", "aBcDeFgHiJkLmNoPqR", False),
+        ("ticket", "q7zkp2mw9x", False),
+        ("MYSAPSSO2", "q7zkp2mw9x", False),
+        ("login", "q7zkp2mw9x", False),
+        ("access", "q7zkp2mw9x", False),
+        ("refresh", "maple-tiger-cloud", False),
+        ("x", "q7ZkP2mW", False),
+        ("id", "q7ZkP2mW9xT4", False),
     ],
 )
 def test_values_that_may_be_a_token_are_masked(name: str, value: str, http_only: bool) -> None:
@@ -555,6 +562,10 @@ def test_token_inside_a_harmless_looking_value_is_masked() -> None:
         assert redact("role customer on page 2") == "role customer on page 2"
     clear_secrets()
     _registered([], {"app": json.dumps({"refresh_token": "tok-sh0rt"})})
+    assert "tok-sh0rt" not in redact("x tok-sh0rt")
+    # The outer name counts for everything inside it.
+    clear_secrets()
+    _registered([], {"auth": json.dumps({"a": {"value": "tok-sh0rt"}, "role": "customer"})})
     assert "tok-sh0rt" not in redact("x tok-sh0rt")
 
 
