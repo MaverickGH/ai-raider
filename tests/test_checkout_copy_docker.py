@@ -191,3 +191,57 @@ def test_sandbox_writes_stay_in_the_copy(tmp_path: Path, monkeypatch: pytest.Mon
     assert "+evil" in patch
     assert "planted.sh" in patch
     assert "workspace-changes.patch" in message
+
+
+LOCK = """
+cd /workspace/work && echo agent >> build.sh
+mkdir -p a/b/c && touch a/b/c/f && chmod 000 a/b/c/f a/b/c a/b a
+for i in 1 2 3; do mkdir -p z$i/y; chmod 000 z$i; done
+mkdir w && chmod 600 w
+sudo mkdir r && sudo cp ignored.env r/copied.env && sudo chmod 700 r; echo "made=$?"
+"""
+
+
+def test_directories_without_permissions_cost_no_edits(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = _prepare(monkeypatch)
+    assert "made=0" in _in_sandbox(args, LOCK)
+    messages = finish_checkout_copies()
+    assert "workspace-changes.patch" in messages[0]
+    assert "+agent" in (run_dir_for(args.run_name) / "workspace-changes.patch").read_text("utf-8")
+    assert not list(project.parent.glob("ai-raider-checkout-*"))
+    assert not any("could not be deleted" in message for message in messages)
+
+
+@pytest.mark.usefixtures("project")
+def test_files_of_root_get_the_owner_of_the_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a directory of the container, because mounts hide the owner on macOS."""
+    args = _prepare(monkeypatch)
+
+    async def run() -> str:
+        try:
+            bundle = await session_manager.create_or_reuse(
+                args.run_name,
+                image=load_settings().runtime.image,
+                local_sources=args.local_sources,
+            )
+            session = bundle["session"]
+            script = (
+                "mkdir /workspace/x && cd /workspace/x && sudo mkdir -m 700 r && "
+                "sudo touch r/f /tmp/outside && sudo ln -s /tmp/outside r/link"
+            )
+            assert (await session.exec("sh", "-c", script, timeout=30)).ok()
+            owner = (await session.exec("stat", "-c", "%u:%g", "/workspace/x")).stdout.decode()
+            await session_manager._hand_back_copies(session, {"/workspace/x": owner.strip()})
+            found = await session.exec(
+                "sh", "-c", "find /workspace/x /tmp/outside -printf '%f=%u '", timeout=30
+            )
+            return str(found.stdout.decode())
+        finally:
+            await session_manager.cleanup(args.run_name)
+
+    assert set(asyncio.run(run()).split()) == {
+        *("x=pentester", "r=pentester", "f=pentester", "link=pentester"),
+        "outside=root",
+    }

@@ -6,7 +6,11 @@ AI-Рейдер — интерфейс агента (форк Strix)
 import argparse
 import asyncio
 import contextlib
+import functools
+import signal
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -428,6 +432,40 @@ def _print_model_connection_error(exc: BaseException, model_name: str) -> None:
     console.print()
 
 
+def _finish_step(step: Callable[[], list[str]]) -> None:
+    """Run one step after the scan. A problem in it must not change how the scan ended."""
+    try:
+        messages = step()
+    except Exception as exc:
+        logger.exception("a step after the scan failed")
+        messages = [f"WARNING: a step after the scan failed: {exc}"]
+    for message in messages:
+        # The terminal may be closed by now.
+        with contextlib.suppress(OSError, ValueError):
+            Console().print(message, markup=False, highlight=False, soft_wrap=True)
+
+
+def _stop_on_signals() -> None:
+    """End in an orderly way when the terminal closes, so that the disposable copy is deleted."""
+
+    def stop(_number: int, _frame: object) -> None:
+        for name in signals:
+            # One is enough; another one would interrupt the cleanup.
+            signal.signal(name, signal.SIG_IGN)
+        sys.exit(1)
+
+    signals = [
+        number
+        for name in ("SIGTERM", "SIGHUP")
+        if (number := getattr(signal, name, None)) is not None
+        # As under nohup.
+        and signal.getsignal(number) != signal.SIG_IGN
+    ]
+    if threading.current_thread() is threading.main_thread():
+        for number in signals:
+            signal.signal(number, stop)
+
+
 def _bootstrap_scan(args: argparse.Namespace) -> None:
     """Warm up the model and prepare the run for a non-interactive scan.
 
@@ -585,6 +623,7 @@ def main() -> None:
 
     activate_retest(args)
 
+    _stop_on_signals()
     if args.non_interactive:
         _bootstrap_scan(args)
 
@@ -617,11 +656,12 @@ def main() -> None:
     finally:
         # The sandbox is gone by now, so its copy of the checkout can be read and removed.
         with contextlib.suppress(KeyboardInterrupt):
-            messages = finish_checkout_copies()
-            messages += check_live_checkout()
-            messages += check_runs_dir(args.run_name)
-            for message in messages:
-                Console().print(message, markup=False, highlight=False, soft_wrap=True)
+            for step in (
+                finish_checkout_copies,
+                check_live_checkout,
+                functools.partial(check_runs_dir, args.run_name),
+            ):
+                _finish_step(step)
         report_state = get_global_report_state()
         if report_state:
             status = {"interrupted": "interrupted", "error": "failed"}.get(

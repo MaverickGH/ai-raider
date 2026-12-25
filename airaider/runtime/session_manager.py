@@ -7,6 +7,7 @@ import atexit
 import io
 import logging
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -53,6 +54,7 @@ _EXTRA_FILE_ARCHIVE_REL = ".airaider-extra-files.tar"
 _EXTRA_FILE_ARCHIVE = f"{_WORKSPACE_ROOT}/{_EXTRA_FILE_ARCHIVE_REL}"
 _EXTRA_FILE_EXTRACT_TIMEOUT_S = 120
 _EXTRA_FILE_MODE = 0o644
+_HAND_BACK_TIMEOUT = 60
 
 # Scanners in the sandbox must not report usage of the scanned project to their vendors.
 _SCANNER_PRIVACY_ENV = {
@@ -458,6 +460,7 @@ async def create_or_reuse(
         "client": client,
         "session": session,
         "caido_client": caido_client,
+        "owned_copies": await _owners_of_copies(session, local_sources),
     }
     _SESSION_CACHE[scan_id] = bundle
     logger.info("Sandbox session for scan %s ready and cached", scan_id)
@@ -483,6 +486,48 @@ async def _check_copies(session: BaseSandboxSession, sources: list[dict[str, Any
                 f"reach {source['source_path']}. Set TMPDIR to a directory it can reach, or use "
                 "--live-checkout"
             )
+
+
+async def _owners_of_copies(
+    session: BaseSandboxSession, sources: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Each disposable copy in the sandbox and its ``uid:gid`` there, before agents are at work.
+
+    Only on Linux: elsewhere all files in a mount belong to the user of the host anyway.
+    """
+    platform_name: str = sys.platform
+    if platform_name != "linux":
+        return {}
+    owners = {}
+    for source in sources:
+        if not source.get("original_path") or not source.get("workspace_subdir"):
+            continue
+        target = f"{_WORKSPACE_ROOT}/{source['workspace_subdir']}"
+        try:
+            result = await session.exec("stat", "-c", "%u:%g", target, timeout=_HAND_BACK_TIMEOUT)
+        except Exception:  # noqa: BLE001
+            logger.warning("the owner of %s is not known", target, exc_info=True)
+            continue
+        owner = result.stdout.decode("utf-8", errors="replace").strip()
+        if result.ok() and re.fullmatch(r"\d+:\d+", owner):
+            owners[target] = owner
+    return owners
+
+
+async def _hand_back_copies(session: BaseSandboxSession, owners: dict[str, str]) -> None:
+    """Give files that agents made as root to the user, who could not read or delete them."""
+    for target, owner in owners.items():
+        uid = owner.split(":")[0]
+        try:
+            await session.exec(
+                *("find", target, "!", "-uid", uid, "-exec", "chown", "-h", owner, "{}", "+"),
+                shell=False,
+                user="root",
+                timeout=_HAND_BACK_TIMEOUT,
+            )
+        except Exception:  # noqa: BLE001
+            # The user is told when the copy cannot be deleted.
+            logger.warning("handing %s back to the user failed", target, exc_info=True)
 
 
 async def _discard_session(client: Any, session: Any) -> None:
@@ -514,6 +559,7 @@ async def cleanup(scan_id: str) -> None:
             logger.debug("cleanup(%s): caido_client.aclose() raised", scan_id, exc_info=True)
 
     client = bundle["client"]
+    await _hand_back_copies(bundle["session"], bundle.get("owned_copies") or {})
     try:
         await client.delete(bundle["session"])
         logger.info("Cleaned up sandbox session for scan %s", scan_id)
