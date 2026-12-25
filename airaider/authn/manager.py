@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import itertools
+import json
 import logging
 import math
 import re
@@ -48,6 +49,8 @@ Health = Literal["ok", "expired", "error"]
 _FRESH_SECONDS = 30.0
 #: Renew a token this long before it expires.
 _EXPIRY_MARGIN = 45.0
+
+_JSON_ESCAPE = re.compile(r"(?:\\u[0-9a-fA-F]{4})+|\\[^u]")
 
 #: Problems of an identity, worst first, as they appear in run.json.
 PROBLEMS = ("locked", "failed", "lost", "unverified", "not_checked", "unused")
@@ -156,10 +159,21 @@ def _count(value: Any) -> int:
     return value if isinstance(value, int) and value > 0 else 0
 
 
+def _decode_escapes(match: re.Match[str]) -> str:
+    try:
+        return str(json.loads(f'"{match.group()}"'))
+    except ValueError:
+        return match.group()
+
+
 def _names_user(page: str, user: str) -> bool:
     """Whether the page shows ``user`` as a word of its own: ``al`` is not in ``alice``."""
-    word = rf"(?<![\w@+-])(?<!\w\.){re.escape(user)}(?![\w@+-]|\.\w)"
-    return re.search(word, html.unescape(page), re.IGNORECASE) is not None
+    before, after = r"(?<![\w@+-])(?<!\w\.)", r"(?![\w@+-]|\.\w|\\u[0-9a-f]{4})"
+    word = re.compile(before + re.escape(user) + after, re.IGNORECASE)
+    # As HTML, and as JSON, which may write "+" as \u002B. JSON also occurs inside of HTML.
+    return any(
+        word.search(text) for text in (html.unescape(page), _JSON_ESCAPE.sub(_decode_escapes, page))
+    )
 
 
 class AuthManager:

@@ -8,6 +8,7 @@ import json
 import shlex
 import subprocess
 import sys
+import time
 import types
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, quote_plus
@@ -17,6 +18,7 @@ import pytest
 from airaider.authn import scope, secret_refs, totp
 from airaider.authn.client import Session
 from airaider.authn.login import register_session
+from airaider.authn.manager import _names_user
 from airaider.authn.profile import ProfileError, load_profile
 from airaider.authn.redaction import (
     Redactor,
@@ -24,6 +26,7 @@ from airaider.authn.redaction import (
     clear_secrets,
     redact,
     redact_bytes,
+    redact_data,
     redact_file_text,
 )
 from airaider.authn.secret_refs import SecretError, resolve
@@ -391,7 +394,9 @@ def test_every_form_of_a_stored_session_is_masked(tmp_path: Path) -> None:
         cookies=[{"name": "sid", "value": signed}],
         storage=[{"origin": "x", "localStorage": [{"name": "app", "value": stored}]}],
     )
-    identity: Any = types.SimpleNamespace(name="user_a")
+    identity: Any = types.SimpleNamespace(
+        name="user_a", origin="https://app.example.com", login_origin="https://app.example.com"
+    )
     register_session(identity, session)
     for secret in (
         signed, "s:aBcD1234efGH5678.s1gnatur3+value", "aBcD1234efGH5678",
@@ -472,3 +477,123 @@ def test_user_name_from_a_reference_is_masked(
     assert redact("ann.secret@corp.example opened /admin") == (
         "[REDACTED:one user name] opened /admin"
     )
+
+
+# --- what of a session is masked ----------------------------------------------
+
+
+def _registered(cookies: list[dict[str, Any]], stored: dict[str, str] | None = None) -> None:
+    items = [{"name": name, "value": value} for name, value in (stored or {}).items()]
+    identity: Any = types.SimpleNamespace(
+        name="user_a", origin="https://app1.example.com", login_origin="https://sso.example.com"
+    )
+    session = Session(cookies=cookies, storage=[{"origin": "x", "localStorage": items}])
+    register_session(identity, session)
+
+
+HARMLESS = (
+    "2026-12-25", "2026-12-25T12:43:51", "12:43:51", "20261225", "25.12.2026", "1766666666",
+    "Fri, 25 Dec 2026 12:43:51 GMT", "/orders/", "/orders/1001", "src/orders/views.py",
+    "https://app1.example.com", "https://app1.example.com/orders/1001", "app1.example.com",
+    "https://sso.example.com/login", "customer", "administrator", "dark-mode", "eu-west-1",
+    "vuln-0001", "America/New_York",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("http_only", [False, True])
+def test_harmless_values_of_a_session_stay_readable(http_only: bool) -> None:
+    # With HttpOnly, a number or a numbered word may be a session, so these are masked.
+    doubtful = ("1766666666", "eu-west-1", "vuln-0001") if http_only else ()
+    values = [value for value in HARMLESS if value not in doubtful]
+    _registered(
+        [{"name": f"c{i}", "value": v, "httpOnly": http_only} for i, v in enumerate(values)]
+        + [{"name": f"e{i}", "value": quote(v, safe="")} for i, v in enumerate(values)],
+        {f"k{i}": value for i, value in enumerate(values)},
+    )
+    for value in values:
+        assert redact(f"at {value} end") == f"at {value} end"
+    record = {
+        "start_time": "2026-12-25T12:43:51.123456+00:00", "file": "src/orders/views.py:20",
+        "target": "https://app1.example.com/orders/2002", "id": "vuln-0001",
+    }  # fmt: skip
+    assert redact_data(record) == record
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "http_only"),
+    [
+        ("sid", "abcdefgh1", False),
+        ("app_session", "12345678", False),
+        ("x", "short-0ne", True),
+        ("x", "9f8e7d6c5b4a39281706", False),
+        ("x", "kqjxzvbtplmwqqrsaa", False),
+        ("x", "8273645546372819", False),
+        ("remember_me", "three-plain-words", False),
+        ("x", "aBcDeFgHiJkLmNoPqR", False),
+    ],
+)
+def test_values_that_may_be_a_token_are_masked(name: str, value: str, http_only: bool) -> None:
+    _registered([{"name": name, "value": value, "httpOnly": http_only}])
+    assert value not in redact(f"a {value} b")
+    clear_secrets()
+    if not http_only:
+        _registered([], {name: value})
+        assert value not in redact(f"a {value} b")
+
+
+def test_token_inside_a_harmless_looking_value_is_masked() -> None:
+    token = "abcDEF123456789xyz"
+    for value in (
+        f"https://app1.example.com/cb?token={token}&page=2",
+        f"/reset/{token}",
+        f'a:1:{{s:10:"session_id";s:18:"{token}";}}',
+        json.dumps({"role": "customer", "nested": {"access": token}}),
+    ):
+        clear_secrets()
+        _registered([{"name": "state", "value": value}])
+        assert token not in redact(f"Bearer {token}"), value
+        assert redact("role customer on page 2") == "role customer on page 2"
+    clear_secrets()
+    _registered([], {"app": json.dumps({"refresh_token": "tok-sh0rt"})})
+    assert "tok-sh0rt" not in redact("x tok-sh0rt")
+
+
+def test_times_of_the_program_survive_a_code_that_looks_like_a_part_of_them() -> None:
+    add_secret("123456", "user_a one-time code", code=True)
+    times = {"from": "2026-12-25T12:43:51.123456+00:00", "at": "2026-12-25 12:43:51 UTC"}
+    assert redact_data(times) == times
+    assert redact_data({"note": "code 123456"}) == {"note": "code [REDACTED:user_a one-time code]"}
+
+
+@pytest.mark.parametrize(
+    "run", ["\\", "%25", "&amp;", "a", "aA", "a-", "=", "a=", "/a", "a.", "[", "12:"]
+)
+def test_long_runs_are_masked_in_linear_time(run: str) -> None:
+    """The target chooses these texts, and must not stop the scan with one."""
+    add_secret("!Secret2024x", "user_a password")
+    add_secret("Secret2024x&", "user_a other")
+    text = run * (40_000 // len(run))
+    started = time.process_time()
+    assert "Secret2024x" not in redact(f"{text}!Secret2024x")
+    redact(f"{text}Secret2024x{text}")
+    # Longer than any cookie that a browser accepts.
+    _registered([{"name": "x", "value": text[:5000]}, {"name": "sid", "value": f"{text[:5000]}!"}])
+    assert time.process_time() - started < 4
+
+
+@pytest.mark.parametrize(
+    ("page", "user", "found"),
+    [
+        ('{"email":"alice\\u002Btest@example.com"}', "alice+test@example.com", True),
+        ('{"name":"Jos\\u00e9"}', "José", True),
+        ('{"u":"CORP\\\\alice"}', "CORP\\alice", True),
+        ('{"url":"a\\/alice"}', "alice", True),
+        ('<script>me={"m":"al\\u0040x.org"}</script>', "al@x.org", True),
+        ('{"icon":"\\ud83d\\ude00", "u":"alice"}', "alice", True),
+        ("<b>alice&#64;x.org</b>", "alice@x.org", True),
+        ('{"email":"malice\\u002Btest@example.com"}', "alice+test@example.com", False),
+        ('{"email":"alice\\u002Btest@example.com"}', "alice", False),
+    ],
+)
+def test_check_user_reads_escaped_names(page: str, user: str, found: bool) -> None:
+    assert _names_user(page, user) is found
