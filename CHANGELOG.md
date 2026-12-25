@@ -111,6 +111,9 @@ All notable changes to this project are documented here. The format follows
 - When Caido fails to start, a pass-through proxy keeps the sandbox's traffic working, and the
   failure is logged.
 - Cancelling a scan while its sandbox is being created no longer leaves the container behind.
+- A severity that is not on the scale fails the build, but was shown as "info" or "low". It is now
+  "Unknown" in the console and every report, and `warning` in SARIF. The PDF counts "info" findings
+  separately. `informational` is the same as `info` for `--fail-on`.
 - Two runs that save their settings at the same moment no longer break each other's
   `cli-config.json`.
 - The benchmark harness records every setting that changes results, including
@@ -154,6 +157,27 @@ All notable changes to this project are documented here. The format follows
 ### Security
 - Pull request scans read `--engagement` from the base revision, and refuse a policy that only the
   change has, or a recorded run that the change committed. Its author could otherwise widen the scope.
+- Files in a run directory are read and written without following links, in any part of their path
+  below the runs directory, and only when they are regular files. A sandbox that can write to a
+  scanned checkout could redirect reports, logs, databases and the patch to other files of the user.
+  `.ai-raider/triage.yaml` behind a link is refused too.
+- The sandbox sees an empty read-only directory in place of `ai-raider_runs`, whichever mounted
+  target it lies in. A target inside the runs directory is mounted read-only.
+- Git on the host runs no program that a scanned repository names and fetches nothing for it. A
+  sandbox could make a repository claim missing objects whose "remote" is a command, which ran at
+  the next diff scope or triage lookup. Partial clones get a diff scope without rename detection.
+- In a scan of a live checkout, `npx`, `uvx` and other launchers of MCP servers start in an empty
+  directory, because the agents can write an `.npmrc` or `uv.toml` to the current one. Keep such
+  settings in your home directory. Skills inside the target are read from a copy made at the start,
+  and links in them that leave the target are ignored.
+- `.ai-raider/` of a target is read-only in the sandbox. A `.git`, `.agents`, `.codex` or
+  `.ai-raider` that appears during a scan is reported, and so are configuration files that the
+  agents can edit.
+- API specifications and Postman collections are staged in a directory only you can enter.
+- The web viewer shows a severity off the scale as unknown instead of low.
+- Raw HTML and images in agent text no longer work in the Markdown report and the finding cards.
+- Only the agent that filed a report, or the root agent, can withdraw it if it was high or critical at
+  any time. The console summary and the report list these withdrawals with the reason.
 - User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including
   the log, databases and patch, are readable only by their owner. `run.json` keeps the real target.

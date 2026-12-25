@@ -13,6 +13,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import in_run_directory, read_bytes, remove, write_bytes
 from airaider.interface.retest_cli import resolve_run
 from airaider.interface.terminal_text import has_terminal_control, sanitize_terminal_text
 from airaider.report.branding import (
@@ -179,7 +180,7 @@ def _sign(args: argparse.Namespace) -> int:
             raise SignoffError(f"Run {run.name} already has a sign-off; use --replace to sign anew")
         if path.is_symlink() or not path.is_file():
             raise SignoffError(f"{path} is not a plain file; remove it before signing")
-        previous = path.read_bytes()
+        previous = read_bytes(path)
         try:
             earlier = load_signoff(run.path)
         except SignoffError as exc:
@@ -201,9 +202,9 @@ def _sign(args: argparse.Namespace) -> int:
     except Exception:
         # A half-written sign-off must not look like a finished one.
         if previous is None:
-            path.unlink(missing_ok=True)
+            remove(path)
         else:
-            path.write_bytes(previous)
+            write_bytes(path, previous)
         raise
 
     states = [item["review"] for item in document["findings"]]
@@ -285,8 +286,11 @@ def _render(args: argparse.Namespace) -> int:
 
         path = args.pdf.expanduser()
         pdf = generate_report_pdf(run.path)
-        make_private(path)
-        path.write_bytes(pdf)
+        if in_run_directory(path):
+            write_bytes(path, pdf)
+        else:
+            make_private(path)
+            path.write_bytes(pdf)
         _out(f"Wrote {path} (not encrypted)")
     return EXIT_INTACT
 

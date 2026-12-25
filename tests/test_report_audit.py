@@ -17,6 +17,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 from airaider.audit import AuditLog
+from airaider.core import run_files
 from airaider.interface import report_cli
 from airaider.interface.completions import completion_candidates
 from airaider.interface.findings_cli import run_findings
@@ -204,7 +205,8 @@ def test_a_paused_run_is_shown_as_incomplete(tmp_path: Path, lang: str) -> None:
 
 def test_withdrawn_reports_are_counted_nowhere(tmp_path: Path) -> None:
     state = ReportState("app")
-    state.vulnerability_reports = [route(title="Real one"), code(title="Disproved one")]
+    low = code(title="Disproved one", severity="low")
+    state.vulnerability_reports = [route(title="Real one"), low]
     state.save_run_data()
     assert state.delete_vulnerability_report("vuln-0002", delete_reason="escaped")
     state.update_scan_final_fields("Summary.", "Method.", "Analysis.", "Advice.")
@@ -402,12 +404,23 @@ def _watch_open(event: str, args: tuple[Any, ...]) -> None:
         _opened.append(str(args[0]))
 
 
-def test_the_sign_off_covers_every_file_the_reports_are_made_from(tmp_path: Path) -> None:
+def test_the_sign_off_covers_every_file_the_reports_are_made_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     global _opened  # noqa: PLW0603
     run_dir = _retested(tmp_path)
     (run_dir / "coverage.json").write_text('{"entries": []}', encoding="utf-8")
     logo = str(_png(tmp_path / "logo.png"))
     assert run_report(["render", "app", "--client-name", "C", "--client-logo", logo]) == 0
+    # The helper opens names relative to a directory handle, so the hook cannot see where.
+    open_regular = run_files._open_regular
+
+    def watched(path: Path, *args: Any) -> int:
+        if _opened is not None:
+            _opened.append(str(path))
+        return open_regular(path, *args)
+
+    monkeypatch.setattr(run_files, "_open_regular", watched)
     sys.addaudithook(_watch_open)
     _opened = []
     try:

@@ -32,6 +32,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
 from airaider.engagement.restrictions import (
     HELD_BACK,
     HELD_BACK_KEY,
@@ -175,7 +176,7 @@ def read_agent_graph(state_dir: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text(path))
     except (OSError, json.JSONDecodeError):
         logger.warning("agent graph snapshot at %s is unreadable", path, exc_info=True)
         return {}

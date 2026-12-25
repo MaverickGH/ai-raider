@@ -142,7 +142,7 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(path.expanduser()))  # noqa: PTH100 - links are followed below
 
 
-def _inside(roots: list[Path], path: Path) -> bool:
+def inside(roots: list[Path], path: Path) -> bool:
     """Whether *path*, or any symlink on the way to its file, lies inside the change."""
     path = path.expanduser()
     real = path.resolve()
@@ -240,7 +240,7 @@ def _check_host_config(args: argparse.Namespace, roots: list[Path]) -> list[str]
                 "actions run without approval",
             ),
         )
-        if (path.exists() or path.is_symlink()) and _inside(roots, path)
+        if (path.exists() or path.is_symlink()) and inside(roots, path)
     ]
     if found and not getattr(args, "trust_config_from_change", False):
         raise _untrusted("; ".join(found))
@@ -260,9 +260,9 @@ def _isolate_mcp_servers(args: argparse.Namespace, roots: list[Path]) -> list[st
     if not servers:
         return []
     isolation = IsolatedLaunch(
-        directory=_private_directory(roots),
+        directory=private_directory(roots, "mcp-"),
         origin=Path.cwd(),
-        untrusted=lambda path: _inside(roots, path),
+        untrusted=lambda path: inside(roots, path),
         trust_change=bool(getattr(args, "trust_config_from_change", False)),
     )
     notes = [
@@ -277,20 +277,20 @@ def _isolate_mcp_servers(args: argparse.Namespace, roots: list[Path]) -> list[st
     return notes
 
 
-def _private_directory(roots: list[Path]) -> Path:
+def private_directory(roots: list[Path], prefix: str) -> Path:
     # Launchers also look into the parents, so a shared place like /tmp comes second.
     for parent in (Path.home() / ".ai-raider", Path(tempfile.gettempdir())):
-        if _inside(roots, parent):
+        if inside(roots, parent):
             continue
         try:
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            directory = Path(tempfile.mkdtemp(prefix="mcp-", dir=parent)).resolve()
+            directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent)).resolve()
         except OSError:
             continue
         atexit.register(shutil.rmtree, directory, ignore_errors=True)
         return directory
     raise ChangeTrustError(
-        "there is no private directory outside the change to start MCP servers in; set TMPDIR"
+        "there is no private directory outside the target for files of this scan; set TMPDIR"
     )
 
 
@@ -328,7 +328,7 @@ def _unreadable(what: str, path: Path, problem: object) -> ChangeTrustError:
 
 def _pin_instruction(args: argparse.Namespace, roots: list[Path], env: dict[str, str]) -> list[str]:
     named = getattr(args, "instruction_file", None)
-    if not named or not _inside(roots, path := Path(named)):
+    if not named or not inside(roots, path := Path(named)):
         return []
     try:
         repo, name, commit, source = _base(args, path, roots, env)
@@ -358,7 +358,7 @@ def pin_engagement(
         return None
     roots = _roots(args)
     path = Path(named)
-    if not _inside(roots, path):
+    if not inside(roots, path):
         # Checked again once every target is known: a list can name the directory that holds it.
         return None
     args.engagement_checked = True
@@ -382,7 +382,7 @@ def pin_engagement(
 def _check_engagement(args: argparse.Namespace, roots: list[Path]) -> None:
     """Now that every target is known: the active policy must not have come from the change."""
     named = getattr(args, "engagement", None)
-    if not named or getattr(args, "engagement_checked", False) or not _inside(roots, Path(named)):
+    if not named or getattr(args, "engagement_checked", False) or not inside(roots, Path(named)):
         return
     problem = _ENGAGEMENT_PROBLEM.format(path=named)
     if not getattr(args, "trust_config_from_change", False):
@@ -401,7 +401,7 @@ def refuse_run_from_change(
     if not is_change_scan(args, env) or getattr(args, "trust_config_from_change", False):
         return
     roots = _roots(args)
-    if not _inside(roots, run_dir):
+    if not inside(roots, run_dir):
         return
     try:
         for path in dict.fromkeys((_absolute(run_dir), run_dir.expanduser().resolve())):
@@ -431,7 +431,7 @@ def _pin_skills(args: argparse.Namespace, roots: list[Path], env: dict[str, str]
     messages: list[str] = []
     directories: list[str] = []
     for path in env_skill_dirs():
-        if not _inside(roots, path):
+        if not inside(roots, path):
             directories.append(str(path))
             continue
         try:
@@ -481,7 +481,7 @@ def pin_target_lists(args: argparse.Namespace, env: dict[str, str] | None = None
     pinned = []
     for named in lists:
         path = Path(named)
-        if not named.strip() or not _inside(roots, path):
+        if not named.strip() or not inside(roots, path):
             pinned.append(named)
             continue
         try:
@@ -514,7 +514,7 @@ def restrict_api_specs(args: argparse.Namespace, env: dict[str, str] | None = No
         if not spec["details"].get("from_change")
         and spec["details"].get("source") != "postman_api"
         and any(
-            _inside(roots, Path(str(path)))
+            inside(roots, Path(str(path)))
             for path in (spec.get("original"), spec["details"].get("target_spec"))
             if path
         )
@@ -683,9 +683,11 @@ __all__ = [
     "OVERRIDE_FLAG",
     "ChangeTrustError",
     "apply_change_trust",
+    "inside",
     "is_change_scan",
     "pin_engagement",
     "pin_target_lists",
+    "private_directory",
     "refuse_escaping_targets",
     "refuse_run_from_change",
     "restrict_api_specs",

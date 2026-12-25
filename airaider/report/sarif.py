@@ -55,6 +55,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+from airaider.report.severity import severity_of
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 
@@ -86,7 +87,8 @@ _SEVERITY_TO_LEVEL = {
     "medium": "warning",
     "low": "note",
     "info": "note",
-    "informational": "note",
+    # Not on the scale. It fails the build, so it must not look harmless here.
+    "unknown": "warning",
 }
 
 # GitHub code-scanning reads ``rule.properties['security-severity']`` (a
@@ -98,7 +100,7 @@ _SEVERITY_TO_SCORE = {
     "medium": "5.5",
     "low": "3.0",
     "info": "1.0",
-    "informational": "1.0",
+    "unknown": "5.5",
 }
 
 
@@ -1155,8 +1157,7 @@ def _help_uri_for(rule_id: str) -> str | None:
 
 def _sarif_level(severity: Any) -> str:
     """Map AiRaider severity labels to SARIF result levels."""
-    normalised = (_string_value(severity) or "").lower()
-    return _SEVERITY_TO_LEVEL.get(normalised, "note")
+    return _SEVERITY_TO_LEVEL[severity_of({"severity": severity})]
 
 
 def _security_severity(report: dict[str, Any]) -> str:
@@ -1170,8 +1171,7 @@ def _security_severity(report: dict[str, Any]) -> str:
             return f"{float(cvss):.1f}"
         except (TypeError, ValueError):
             pass
-    normalised = (_string_value(report.get("severity")) or "info").lower()
-    return _SEVERITY_TO_SCORE.get(normalised, "1.0")
+    return _SEVERITY_TO_SCORE[severity_of(report)]
 
 
 def _help_text(report: dict[str, Any], fallback: str) -> str:

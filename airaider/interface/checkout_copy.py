@@ -27,8 +27,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from airaider.core.paths import run_dir_for, runs_base_dir
-from airaider.utils.git_command import GIT
-from airaider.utils.secret_files import make_private
+from airaider.core.run_files import write_bytes
+from airaider.utils.git_command import run_git
 
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 PATCH_NAME = "workspace-changes"
 # Mounted read-only by the sandbox, so the agents cannot change them.
-_METADATA = frozenset({".git", ".agents", ".codex"})
+_METADATA = frozenset({".git", ".agents", ".codex", ".ai-raider"})
 _MAX_FILE_BYTES = 1024 * 1024
 _MAX_PATCH_FILES = 500
 _MAX_PATCH_INPUT = 20 * 1024 * 1024
@@ -141,14 +141,25 @@ def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
 
 def _skipped(directory: str, names: list[str]) -> set[str]:
     """Leave out the runs directory, and entries that are no file, directory or link."""
-    runs = runs_base_dir()
-    skipped = {runs.name} if Path(directory) == runs.parent.resolve() else set()
+    # By identity: it may be a link to a directory elsewhere in the checkout.
+    runs = {(info.st_dev, info.st_ino) for info in _runs_dir_entries()}
+    skipped = set()
     for name in names:
         with contextlib.suppress(OSError):
-            mode = os.lstat(os.path.join(directory, name)).st_mode  # noqa: PTH118
+            info = os.lstat(os.path.join(directory, name))  # noqa: PTH118
+            mode = info.st_mode
+            if (info.st_dev, info.st_ino) in runs:
+                skipped.add(name)
             if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
                 skipped.add(name)
     return skipped
+
+
+def _runs_dir_entries() -> Iterator[os.stat_result]:
+    runs = runs_base_dir()
+    with contextlib.suppress(OSError):
+        yield runs.lstat()
+        yield runs.stat()
 
 
 def _clean_repositories(tree: Path) -> None:
@@ -201,20 +212,15 @@ def _rebuild_config(path: Path) -> None:
 
 def _config_entries(path: Path) -> list[tuple[str, str]]:
     try:
-        result = subprocess.run(  # noqa: S603
-            [*GIT, "config", "--file", str(path), "--no-includes", "-z", "--list"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="surrogateescape",
-            check=False,
-            timeout=_GIT_TIMEOUT,
-        )
+        result = run_git(None, "config", "--file", str(path), "--no-includes", "-z", "--list")
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"its git configuration could not be read: {exc}") from exc
     if result.returncode != 0:
-        raise ValueError(f"its git configuration could not be read: {result.stderr.strip()}")
-    pairs = (entry.partition("\n") for entry in result.stdout.split("\0") if entry)
+        raise ValueError(
+            f"its git configuration could not be read: {os.fsdecode(result.stderr).strip()}"
+        )
+    listing = result.stdout.decode("utf-8", errors="surrogateescape")
+    pairs = (entry.partition("\n") for entry in listing.split("\0") if entry)
     # A key without a value is a boolean that is on.
     return [(key, value if separator else "true") for key, separator, value in pairs]
 
@@ -393,8 +399,7 @@ def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
         note.append(f"Left out: {len(omitted)} link(s), large or unreadable file(s):")
         note += [f"  {json.dumps(name)}" for name in omitted[:_MAX_LISTED]]
     path = _free_name(run_dir, copy.label)
-    make_private(path)
-    path.write_bytes("\n".join([*note, "", ""]).encode() + diff)
+    write_bytes(path, "\n".join([*note, "", ""]).encode() + diff)
     return path
 
 
@@ -419,13 +424,8 @@ def _ignored(original: Path, names: list[str]) -> set[str]:
     if not names:
         return set()
     try:
-        result = subprocess.run(  # noqa: S603
-            [*GIT, "-C", str(original), "check-ignore", "-z", "--stdin"],
-            input=b"\0".join(os.fsencode(name) for name in names) + b"\0",
-            capture_output=True,
-            check=False,
-            timeout=_GIT_TIMEOUT,
-        )
+        data = b"\0".join(os.fsencode(name) for name in names) + b"\0"
+        result = run_git(original, "check-ignore", "-z", "--stdin", data=data)
     except (OSError, subprocess.SubprocessError):
         return set()
     return {os.fsdecode(name) for name in result.stdout.split(b"\0") if name}
@@ -456,10 +456,10 @@ def _diff(scratch: Path) -> bytes:
 def _free_name(run_dir: Path, label: str) -> Path:
     """A name no earlier part of a resumed run, or other target, has used."""
     path = run_dir / f"{PATCH_NAME}.patch"
-    if path.exists() and label:
+    if os.path.lexists(path) and label:
         path = run_dir / f"{PATCH_NAME}-{label}.patch"
     number = 2
-    while path.exists():
+    while os.path.lexists(path):
         path = run_dir / f"{PATCH_NAME}-{number}.patch"
         number += 1
     return path

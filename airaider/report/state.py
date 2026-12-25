@@ -18,6 +18,7 @@ from airaider.audit import get_active_audit_log
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.run_files import make_dir, move, read_text
 from airaider.engagement import get_active_policy
 from airaider.engagement.restrictions import HELD_BACK_KEY
 from airaider.engagement.run import ENFORCEMENT_LOST_KEY, enforcement_was_lost
@@ -36,6 +37,7 @@ from airaider.report.markdown import write_markdown_report
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
+from airaider.report.severity import peak_severity
 from airaider.report.signoff import CHANGED, SIGNED
 from airaider.report.unfinished import STATUS_REASONS, is_finished
 from airaider.report.writer import (
@@ -46,7 +48,7 @@ from airaider.report.writer import (
     write_vulnerabilities,
 )
 from airaider.telemetry import posthog, scarf
-from airaider.utils.git_command import GIT
+from airaider.utils.git_command import run_git
 from airaider.utils.surrogates import writable
 
 
@@ -192,18 +194,12 @@ def _git_head(repo_path: str) -> tuple[str | None, str | None]:
 
     def _run(args: list[str]) -> str | None:
         try:
-            result = subprocess.run(  # noqa: S603
-                [*GIT, "-C", str(path), *args],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=5,
-            )
+            result = run_git(path, *args, timeout=5)
         except (OSError, subprocess.SubprocessError):
             return None
         if result.returncode != 0:
             return None
-        return result.stdout.strip() or None
+        return result.stdout.decode("utf-8", errors="replace").strip() or None
 
     commit = _run(["rev-parse", "HEAD"])
     branch = _run(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -288,7 +284,7 @@ class ReportState:
         if self._run_dir is None:
             run_dir_name = self.run_name if self.run_name else self.run_id
             self._run_dir = run_dir_for(run_dir_name)
-            self._run_dir.mkdir(parents=True, exist_ok=True)
+            make_dir(self._run_dir)
 
         return self._run_dir
 
@@ -330,7 +326,7 @@ class ReportState:
         json_path = run_dir / "vulnerabilities.json"
         if json_path.exists():
             try:
-                data = json.loads(json_path.read_text(encoding="utf-8"))
+                data = json.loads(read_text(json_path))
             except (OSError, json.JSONDecodeError) as exc:
                 raise RuntimeError(
                     f"vulnerabilities.json at {json_path} is corrupt ({exc}); "
@@ -609,10 +605,9 @@ class ReportState:
     ) -> dict[str, Any] | None:
         """Withdraw a report from the run, keeping a record of the withdrawal.
 
-        Returns the removed report, or ``None`` when the id is unknown. Every
-        agent in a run shares one trust boundary, so any of them may withdraw
-        any report (just as any of them may revise one); the run record keeps
-        who filed it, who withdrew it and why. The report leaves
+        Returns the removed report, or ``None`` when the id is unknown. The
+        tool that agents call decides who may withdraw a report; the run record
+        keeps who filed it, who withdrew it, its highest severity and why. The report leaves
         ``vulnerability_reports`` and its rendered artifacts, and its id is
         never reissued.
 
@@ -630,6 +625,7 @@ class ReportState:
             "id": report_id,
             "title": report.get("title"),
             "severity": report.get("severity"),
+            "peak_severity": peak_severity(report),
             "filed_at": report.get("timestamp"),
             "deleted_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "reason": delete_reason.strip()[:500],
@@ -680,8 +676,7 @@ class ReportState:
         withdrawn_dir = runtime_state_dir(run_dir) / "withdrawn"
         try:
             if md_path.exists():
-                withdrawn_dir.mkdir(parents=True, exist_ok=True)
-                md_path.replace(withdrawn_dir / md_path.name)
+                move(md_path, withdrawn_dir / md_path.name)
         except OSError:
             logger.exception("could not move %s out of the findings", md_path)
 
@@ -1038,7 +1033,7 @@ class ReportState:
 
     def _write_artifacts_now(self) -> None:
         run_dir = self.get_run_dir()
-        run_dir.mkdir(parents=True, exist_ok=True)
+        make_dir(run_dir)
         audit_log = get_active_audit_log()
         if audit_log is not None and audit_log.run_dir == run_dir and audit_log.held_back.count:
             self.run_record[HELD_BACK_KEY] = audit_log.held_back.record()

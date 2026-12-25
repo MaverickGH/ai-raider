@@ -50,6 +50,7 @@ from airaider.interface.utils import (
     build_final_stats_text,
 )
 from airaider.llm.warmup import start_import_warmup, wait_for_import_warmup
+from airaider.report.severity import UNKNOWN, severity_of
 from airaider.telemetry import posthog, report_error, scarf, set_scan_phase
 from airaider.telemetry.logging import configure_dependency_logging
 
@@ -368,10 +369,10 @@ def findings_fail_build(reports: list[dict[str, Any]], fail_on: str | None) -> b
         return True
     threshold = FAIL_ON_SEVERITIES.index(fail_on)
     for report in reports:
-        severity = str(report.get("severity") or "").strip().lower()
-        if severity == "none":
+        if str(report.get("severity") or "").strip().lower() == "none":
             continue
-        if severity not in FAIL_ON_SEVERITIES:
+        severity = severity_of(report)
+        if severity == UNKNOWN:
             return True
         if FAIL_ON_SEVERITIES.index(severity) <= threshold:
             return True
@@ -611,6 +612,7 @@ def main() -> None:
         _bootstrap_scan(args)
 
     from airaider.interface.checkout_copy import finish_checkout_copies
+    from airaider.interface.live_checkout import find_new_metadata
     from airaider.report.state import get_global_report_state
 
     exit_reason = "user_exit"
@@ -638,7 +640,7 @@ def main() -> None:
     finally:
         # The sandbox is gone by now, so its copy of the checkout can be read and removed.
         with contextlib.suppress(KeyboardInterrupt):
-            for message in finish_checkout_copies():
+            for message in [*finish_checkout_copies(), *find_new_metadata()]:
                 Console().print(message, markup=False, highlight=False, soft_wrap=True)
         report_state = get_global_report_state()
         if report_state:

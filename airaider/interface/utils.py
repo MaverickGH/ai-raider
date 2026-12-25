@@ -1,3 +1,4 @@
+import contextlib
 import ipaddress
 import json
 import logging
@@ -5,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,10 +22,15 @@ from rich.panel import Panel
 from rich.text import Text
 
 from airaider.config import load_settings
+from airaider.core.run_files import in_run_directory, read_bytes
 from airaider.interface.terminal_text import sanitize_terminal_block, sanitize_terminal_text
+from airaider.report.i18n import t
+from airaider.report.severity import count_severities, serious_withdrawals, severity_of
+from airaider.report.url_masking import mask_urls
 from airaider.telemetry import report_error
 from airaider.utils.api_spec import detect_spec_format
-from airaider.utils.git_command import GIT
+from airaider.utils.git_command import PARTIAL_CLONE_HINT, is_partial_clone, run_git
+from airaider.utils.secret_files import make_private
 
 
 logger = logging.getLogger(__name__)
@@ -263,17 +270,12 @@ def _build_vulnerability_stats(stats_text: Text, report_state: Any) -> None:
     vuln_count = len(report_state.vulnerability_reports)
 
     if vuln_count > 0:
-        severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-        for report in report_state.vulnerability_reports:
-            severity = report.get("severity", "").lower()
-            if severity in severity_counts:
-                severity_counts[severity] += 1
+        severity_counts = count_severities(report_state.vulnerability_reports)
 
         stats_text.append("Vulnerabilities  ", style="bold red")
 
         severity_parts = []
-        for severity in ["critical", "high", "medium", "low", "info"]:
-            count = severity_counts[severity]
+        for severity, count in severity_counts.items():
             if count > 0:
                 severity_color = get_severity_color(severity)
                 severity_text = Text()
@@ -295,6 +297,20 @@ def _build_vulnerability_stats(stats_text: Text, report_state: Any) -> None:
         stats_text.append("0", style="bold white")
         stats_text.append(" (No exploitable vulnerabilities detected)", style="dim green")
         stats_text.append("\n")
+
+
+def _build_withdrawal_notice(stats_text: Text, report_state: Any) -> None:
+    """Name the serious reports the agents withdrew; the owner should check the reasons."""
+    withdrawn = serious_withdrawals(getattr(report_state, "run_record", None) or {})
+    if not withdrawn:
+        return
+    stats_text.append(f"{t('withdrawn_serious')}: {len(withdrawn)}\n", style="bold #fbbf24")
+    for entry in withdrawn:
+        severity = t(f"sev_{severity_of({'severity': entry['peak_severity']})}")
+        author = entry.get("agent_name") or entry.get("agent_id") or t("agent")
+        parts = (entry.get("id"), severity, entry.get("title"), author, entry.get("reason"))
+        line = " · ".join(sanitize_terminal_text(str(part or "—"))[:200] for part in parts)
+        stats_text.append(f"  {mask_urls(line)}\n", style="#fbbf24")
 
 
 def _llm_usage(report_state: Any) -> dict[str, Any]:
@@ -408,6 +424,7 @@ def build_final_stats_text(report_state: Any) -> Text:
         return stats_text
 
     _build_vulnerability_stats(stats_text, report_state)
+    _build_withdrawal_notice(stats_text, report_state)
     _build_llm_usage_stats(stats_text, report_state)
 
     return stats_text
@@ -431,15 +448,10 @@ def build_live_stats_text(report_state: Any) -> Text:
     stats_text.append(f"{vuln_count}", style="white")
     stats_text.append("\n")
     if vuln_count > 0:
-        severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-        for report in report_state.vulnerability_reports:
-            severity = report.get("severity", "").lower()
-            if severity in severity_counts:
-                severity_counts[severity] += 1
+        severity_counts = count_severities(report_state.vulnerability_reports)
 
         severity_parts = []
-        for severity in ["critical", "high", "medium", "low", "info"]:
-            count = severity_counts[severity]
+        for severity, count in severity_counts.items():
             if count > 0:
                 severity_color = get_severity_color(severity)
                 severity_text = Text()
@@ -614,25 +626,30 @@ class DiffScopeResult:
     complete_list: str = ""
 
 
-def _run_git_command(
-    repo_path: Path, args: list[str], check: bool = True
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603
-        [*GIT, "-C", str(repo_path), *args],
-        capture_output=True,
-        text=True,
-        check=check,
+def _run_git_command(repo_path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    result = run_git(repo_path, *args, timeout=None)
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.decode("utf-8", errors="replace"),
+        result.stderr.decode("utf-8", errors="replace"),
     )
 
 
-def _run_git_command_raw(
-    repo_path: Path, args: list[str], check: bool = True
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(  # noqa: S603
-        [*GIT, "-C", str(repo_path), *args],
-        capture_output=True,
-        check=check,
-    )
+def _changed_names(repo_path: Path, merge_base: str) -> subprocess.CompletedProcess[bytes]:
+    # Without the first option "ignore = all" in the change's own .gitmodules hides an update.
+    command = ("diff", "--name-status", "--ignore-submodules=none", "-z")
+    commits = f"{merge_base}...HEAD"
+    result = run_git(repo_path, *command, "--find-renames", "--find-copies", commits, timeout=None)
+    if result.returncode != 0 and is_partial_clone(repo_path):
+        # Finding renames needs file contents, which a partial clone may lack. A renamed
+        # file is then listed as a deleted and an added one.
+        result = run_git(repo_path, *command, "--no-renames", commits, timeout=None)
+    return result
+
+
+def _partial_clone_note(repo_path: Path) -> str:
+    return f" {PARTIAL_CLONE_HINT}" if is_partial_clone(repo_path) else ""
 
 
 def _is_ci_environment(env: dict[str, str]) -> bool:
@@ -663,12 +680,12 @@ def _is_pr_environment(env: dict[str, str]) -> bool:
 
 
 def _is_git_repo(repo_path: Path) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--is-inside-work-tree"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--is-inside-work-tree"])
     return result.returncode == 0 and result.stdout.strip().lower() == "true"
 
 
 def _is_repo_shallow(repo_path: Path) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--is-shallow-repository"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--is-shallow-repository"])
     if result.returncode == 0:
         value = result.stdout.strip().lower()
         if value in {"true", "false"}:
@@ -690,14 +707,12 @@ def _is_repo_shallow(repo_path: Path) -> bool:
 
 
 def _git_ref_exists(repo_path: Path, ref: str) -> bool:
-    result = _run_git_command(repo_path, ["rev-parse", "--verify", "--quiet", ref], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--verify", "--quiet", ref])
     return result.returncode == 0
 
 
 def _resolve_origin_head_ref(repo_path: Path) -> str | None:
-    result = _run_git_command(
-        repo_path, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], check=False
-    )
+    result = _run_git_command(repo_path, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
     if result.returncode != 0:
         return None
     ref = result.stdout.strip()
@@ -783,7 +798,7 @@ def _resolve_base_ref(repo_path: Path, diff_base: str | None, env: dict[str, str
 
 
 def _get_current_branch_name(repo_path: Path) -> str | None:
-    result = _run_git_command(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"], check=False)
+    result = _run_git_command(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"])
     if result.returncode != 0:
         return None
     branch_name = result.stdout.strip()
@@ -1051,12 +1066,13 @@ def _resolve_repo_diff_scope(
         )
 
     base_ref = _resolve_base_ref(repo_path, diff_base, env)
-    merge_base_result = _run_git_command(repo_path, ["merge-base", base_ref, "HEAD"], check=False)
+    merge_base_result = _run_git_command(repo_path, ["merge-base", base_ref, "HEAD"])
     if merge_base_result.returncode != 0:
         stderr = merge_base_result.stderr.strip()
         raise ValueError(
             f"Unable to compute merge-base against '{base_ref}' for '{source_path}'. "
             f"{stderr or 'Ensure the base branch history is fetched and reachable.'}"
+            f"{_partial_clone_note(repo_path)}"
         )
 
     merge_base = merge_base_result.stdout.strip()
@@ -1066,25 +1082,13 @@ def _resolve_repo_diff_scope(
             "Ensure the base branch history is fetched and reachable."
         )
 
-    diff_result = _run_git_command_raw(
-        repo_path,
-        [
-            "diff",
-            "--name-status",
-            # Otherwise "ignore = all" in the change's own .gitmodules hides an update.
-            "--ignore-submodules=none",
-            "-z",
-            "--find-renames",
-            "--find-copies",
-            f"{merge_base}...HEAD",
-        ],
-        check=False,
-    )
+    diff_result = _changed_names(repo_path, merge_base)
     if diff_result.returncode != 0:
         stderr = diff_result.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(
             f"Unable to resolve changed files for '{source_path}'. "
             f"{stderr or 'Ensure the repository has enough history for diff-scope.'}"
+            f"{_partial_clone_note(repo_path)}"
         )
 
     entries = _parse_name_status_z(diff_result.stdout)
@@ -1577,15 +1581,31 @@ def rewrite_localhost_targets(targets_info: list[dict[str, Any]], host_gateway: 
 API_SPEC_WORKSPACE_SUBDIR = "api-specs"
 
 
+def _spec_staging() -> Path:
+    """A directory for API specifications that other users of this machine cannot enter."""
+    staging = Path(tempfile.gettempdir()) / "airaider_api_specs"
+    with contextlib.suppress(FileExistsError):
+        staging.mkdir(mode=0o700)
+    info = staging.lstat()
+    if sys.platform != "win32":
+        # The name is known, so somebody else may have made it first.
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return Path(tempfile.mkdtemp(prefix="airaider_api_specs-"))
+        staging.chmod(0o700)
+    return staging
+
+
 def write_fetched_collection(collection: dict[str, Any], collection_uid: str) -> str:
     """Write a collection fetched from the Postman API to a local file.
 
     Returns the file path, so a ``postman://`` target continues as an ordinary
     spec file from here on and the API key never leaves the host.
     """
-    staging = Path(tempfile.gettempdir()) / "airaider_api_specs" / "fetched"
-    staging.mkdir(parents=True, exist_ok=True)
+    staging = _spec_staging() / "fetched"
+    staging.mkdir(mode=0o700, exist_ok=True)
     path = staging / f"{sanitize_name(collection_uid)}.postman_collection.json"
+    path.unlink(missing_ok=True)
+    make_private(path)
     path.write_text(json.dumps(collection, indent=2), encoding="utf-8")
     return str(path)
 
@@ -1602,8 +1622,10 @@ def stage_api_specs(targets_info: list[dict[str, Any]], run_name: str) -> list[d
     if not specs:
         return []
 
-    staging = Path(tempfile.gettempdir()) / "airaider_api_specs" / run_name
-    staging.mkdir(parents=True, exist_ok=True)
+    staging = _spec_staging() / run_name
+    staging.mkdir(exist_ok=True)
+    # Only this directory is mounted. The user in the sandbox may be another one.
+    staging.chmod(0o755)
 
     used: set[str] = set()
     for target in specs:
@@ -1616,7 +1638,8 @@ def stage_api_specs(targets_info: list[dict[str, Any]], run_name: str) -> list[d
             count += 1
             name = f"{stem}-{count}{suffix}"
         used.add(name)
-        shutil.copy2(source, staging / name)
+        shutil.copyfile(source, staging / name)
+        (staging / name).chmod(0o644)
         details["workspace_path"] = f"/workspace/{API_SPEC_WORKSPACE_SUBDIR}/{name}"
 
     return [
@@ -1875,7 +1898,7 @@ def read_workspace_files(workspace_files: list[dict[str, str]] | None) -> list[d
         entries.append(
             {
                 "workspace_path": workspace_file["workspace_path"],
-                "content": source.read_bytes(),
+                "content": read_bytes(source) if in_run_directory(source) else source.read_bytes(),
             }
         )
     return entries

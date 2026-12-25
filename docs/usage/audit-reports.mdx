@@ -111,6 +111,14 @@ Do not share these files. They hold the real target address, your instructions, 
 `workspace-changes.patch` and the `.state` directory. All files of a run are readable only by the user who
 started it.
 
+## Withdrawn reports
+
+An agent can withdraw a report it disproved. If the report was high or critical at any time, only the
+agent that filed it or the root agent can do so, and the summary for management lists it with its
+highest severity, who withdrew it and the reason. The console summary lists the same. A withdrawn
+report is not a finding and does not change the exit code, so check the reasons. The full write-up is
+in `.state/withdrawn/`.
+
 ## Engagement data
 
 Dates, scan mode, tool version, AI models and triage source come from `run.json`. If the run used an

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image
 
+from airaider.core.run_files import read_text
 from airaider.report.writer import atomic_write_text
 
 
@@ -122,7 +123,7 @@ def load_branding(run_dir: Path) -> Branding:
     if not path.is_file():
         return Branding()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_text(path))
     except (OSError, ValueError, RecursionError):
         logger.warning("%s is unreadable; the report has no branding", path)
         return Branding()

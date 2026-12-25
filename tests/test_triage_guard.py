@@ -31,7 +31,7 @@ from airaider.report.lifecycle import (
     set_active_triage,
 )
 from airaider.report.state import ReportState
-from airaider.report.triage import TriageEntry, TriageStore, load_triage
+from airaider.report.triage import TriageEntry, TriageError, TriageStore, load_triage
 from tests.lifecycle_helpers import code, route
 
 
@@ -244,7 +244,10 @@ def test_symlink_in_the_change_is_not_followed(
     (work / ".ai-raider").symlink_to("sub/.ai-raider")
     commit(work, "symlink")
     monkeypatch.chdir(work)
-    run(scan_args(work), GITHUB_PR)
+    # The scan stops with this message before anything runs, as for a malformed file.
+    with pytest.raises(TriageError, match="symbolic link"):
+        load_configured_triage(scan_args(work))
+    pin_triage(scan_args(work), GITHUB_PR)
     assert counting(NEW) == [NEW["id"]]
 
 

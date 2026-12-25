@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
 from airaider.report.audit import (
     AuditContext,
     Block,
@@ -23,6 +24,7 @@ from airaider.report.audit import (
     standards_blocks,
 )
 from airaider.report.i18n import set_report_lang, t
+from airaider.report.md_text import md_prose
 from airaider.report.retest import load_retest_document
 from airaider.report.url_masking import mask_data, mask_urls
 from airaider.report.writer import (
@@ -85,16 +87,16 @@ def render_markdown_report(
         parts.append(render_blocks([Block("fields", rows=fields)]))
     parts += [f"# {t('part_management')}", render_blocks(management_blocks(context))]
     if summary:
-        parts += [f"# {t('exec_summary')}", f"*{t('ai_written')}*", summary]
+        parts += [f"# {t('exec_summary')}", f"*{t('ai_written')}*", md_prose(summary)]
     elif not details and text.strip():
-        parts += [f"*{t('ai_written')}*", _BODY, text.strip(), _BODY_END]
+        parts += [f"*{t('ai_written')}*", _BODY, md_prose(text.strip()), _BODY_END]
     parts += [
         f"# {t('part_technical')}",
         f"# {t('part_engagement')}",
         render_blocks(engagement_blocks(context)),
     ]
     for label, value in details:
-        parts += [f"# {label}", f"*{t('ai_written')}*", value]
+        parts += [f"# {label}", f"*{t('ai_written')}*", md_prose(value)]
     parts += [
         f"# {t('part_coverage')}",
         render_blocks(coverage_blocks(context)),
@@ -118,7 +120,7 @@ def write_markdown_report(
 def read_prose(run_dir: Path) -> str:
     """The agent's prose from an existing report, for runs whose record does not hold it."""
     try:
-        text = (run_dir / REPORT_FILENAME).read_text(encoding="utf-8")
+        text = read_text(run_dir / REPORT_FILENAME)
     except (OSError, UnicodeDecodeError):
         return ""
     if _BODY in text:
@@ -137,11 +139,11 @@ def read_prose(run_dir: Path) -> str:
 
 def write_markdown_report_from_dir(run_dir: Path) -> Path:
     """Render the Markdown report again from the files of a run."""
-    record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    record = json.loads(read_text(run_dir / "run.json"))
     if lang := record.get("report_lang"):
         set_report_lang(lang)
     try:
-        findings = json.loads((run_dir / "vulnerabilities.json").read_text(encoding="utf-8"))
+        findings = json.loads(read_text(run_dir / "vulnerabilities.json"))
     except FileNotFoundError:
         findings = []
     context = load_context(run_dir, record, findings)

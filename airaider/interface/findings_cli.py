@@ -10,7 +10,6 @@ import argparse
 import getpass
 import json
 import re
-import shutil
 import subprocess
 import sys
 from datetime import timedelta
@@ -18,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import latest_run_dir
+from airaider.core.run_files import read_text
 from airaider.interface.retest_cli import resolve_run
 from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.report.fingerprint import FINGERPRINT_RE, SAME, compare_identities, identify_all
@@ -49,6 +49,7 @@ from airaider.report.triage import (
 )
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text, md_inline, write_vulnerabilities
+from airaider.utils.git_command import run_git
 
 
 if TYPE_CHECKING:
@@ -169,17 +170,13 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _default_author() -> str:
-    git = shutil.which("git")
-    if git:
-        try:
-            result = subprocess.run(  # noqa: S603
-                [git, "config", "user.name"], capture_output=True, text=True, check=False, timeout=5
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-        else:
-            if name := result.stdout.strip():
-                return name
+    try:
+        result = run_git(None, "config", "user.name", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    else:
+        if name := result.stdout.decode("utf-8", errors="replace").strip():
+            return name
     try:
         return getpass.getuser()
     except (OSError, KeyError, ImportError):
@@ -286,7 +283,7 @@ def _refresh_sarif(path: Path, findings: list[dict[str, Any]]) -> None:
     """Edit suppressions in place: a rebuild would lose the scanned commit."""
     if not path.is_file():
         return
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(read_text(path))
     by_id = {finding["id"]: finding for finding in findings}
     for run in document["runs"]:
         for result in run["results"]:

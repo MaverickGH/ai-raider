@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import logging
 import os
 import re
 import sys
 import warnings
 from contextvars import ContextVar
-from pathlib import Path  # noqa: TC003  used at runtime by ``setup_scan_logging``
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from airaider.utils.secret_files import make_private
+from airaider.core.run_files import make_dir, open_append
 
 
 if TYPE_CHECKING:
@@ -138,6 +139,13 @@ def _silence_urllib3_finalizer_noise() -> None:
     sys.unraisablehook = hook
 
 
+class _RunLogHandler(logging.FileHandler):
+    """The scanned code may have put a link in place of the log, also before a resume."""
+
+    def _open(self) -> io.TextIOWrapper:
+        return io.TextIOWrapper(open_append(Path(self.baseFilename)), encoding="utf-8")
+
+
 def setup_scan_logging(run_dir: Path, *, debug: bool | None = None) -> Callable[[], None]:
     """Attach scan-scoped handlers; return a teardown callable.
 
@@ -164,14 +172,13 @@ def setup_scan_logging(run_dir: Path, *, debug: bool | None = None) -> Callable[
             "on",
         }
 
-    run_dir.mkdir(parents=True, exist_ok=True)
+    make_dir(run_dir)
     log_path = run_dir / "ai-raider.log"
 
     formatter = logging.Formatter(_FORMAT, datefmt=_DATEFMT)
     context_filter = _AiRaiderContextFilter()
 
-    make_private(log_path)
-    file_handler = logging.FileHandler(log_path, mode="a", encoding="utf-8")
+    file_handler = _RunLogHandler(log_path, mode="a", encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(formatter)
     file_handler.addFilter(context_filter)

@@ -148,6 +148,8 @@ export async function fetchAll(runName?: string | null): Promise<LoadedRun> {
 export interface RunSeverityCounts {
   critical: number;
   high: number;
+  // Only sent when it occurs.
+  unknown?: number;
   medium: number;
   low: number;
 }

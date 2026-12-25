@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from airaider.core.run_files import read_text
 from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack
 from airaider.engagement.run import enforcement_was_lost
 from airaider.report.branding import Branding, load_branding
@@ -24,6 +25,13 @@ from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matr
 from airaider.report.engagement import EngagementView, read_engagement
 from airaider.report.i18n import LABELS, t
 from airaider.report.lifecycle import proves_absence, without_withdrawn
+from airaider.report.severity import (
+    SEVERITIES,
+    count_severities,
+    serious_withdrawals,
+    severity_of,
+    severity_rank,
+)
 from airaider.report.signoff import (
     NOT_REVIEWED,
     REVIEW_STATES,
@@ -41,7 +49,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-SEVERITIES = ("critical", "high", "medium", "low", "info")
 _KEY_FINDINGS = 10
 _CELL = 300
 
@@ -122,7 +129,7 @@ def load_context(
 
 def read_coverage(run_dir: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads((run_dir / "coverage.json").read_text(encoding="utf-8"))
+        data = json.loads(read_text(run_dir / "coverage.json"))
     except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -157,11 +164,6 @@ def _time(raw: Any) -> str:
 
 def _filled(rows: list[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
     return tuple(row for row in rows if row[1])
-
-
-def severity_of(finding: dict[str, Any]) -> str:
-    severity = str(finding.get("severity") or "").strip().lower()
-    return severity if severity in SEVERITIES else "info"
 
 
 def _suppressed(finding: dict[str, Any]) -> bool:
@@ -240,7 +242,7 @@ def branding_fields(context: AuditContext) -> tuple[tuple[str, str], ...]:
 def management_blocks(context: AuditContext) -> list[Block]:
     """Facts for a reader who will not open the technical part."""
     active = [finding for finding in context.findings if not _suppressed(finding)]
-    counts = {name: sum(severity_of(f) == name for f in active) for name in SEVERITIES}
+    counts = count_severities(active)
     matrix = context.matrix
     coverage = ", ".join(f"{t(f'cov_{s}').lower()}: {matrix.count(s)}" for s in STATUSES)
     fields = (
@@ -252,7 +254,7 @@ def management_blocks(context: AuditContext) -> list[Block]:
     blocks = [Block("fields", rows=fields)]
     if line := unfinished_line(context.record):
         blocks.insert(0, Block("warning", line))
-    ordered = sorted(active, key=lambda f: SEVERITIES.index(severity_of(f)))[:_KEY_FINDINGS]
+    ordered = sorted(active, key=severity_rank)[:_KEY_FINDINGS]
     if ordered:
         rows = tuple(
             (
@@ -267,6 +269,23 @@ def management_blocks(context: AuditContext) -> list[Block]:
         blocks += [
             Block("heading", t("mgmt_key_findings")),
             Block("table", head=head, rows=rows, widths=(14, 17, 47, 22)),
+        ]
+    if withdrawn := serious_withdrawals(context.record):
+        columns = ("ID", t("severity"), t("finding"), t("withdrawn_by"), t("withdrawn_reason"))
+        gone = tuple(
+            (
+                _clip(entry.get("id")),
+                t(f"sev_{severity_of({'severity': entry['peak_severity']})}"),
+                _clip(entry.get("title") or t("untitled_finding")),
+                _clip(entry.get("agent_name") or entry.get("agent_id") or t("agent")),
+                _clip(entry.get("reason")),
+            )
+            for entry in withdrawn
+        )
+        blocks += [
+            Block("heading", t("withdrawn_serious")),
+            Block("text", t("withdrawn_note")),
+            Block("table", head=columns, rows=gone, widths=(13, 13, 27, 15, 32)),
         ]
         if len(active) > len(ordered):
             blocks.append(Block("note", t("mgmt_more_fmt").format(n=len(active) - len(ordered))))
