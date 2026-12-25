@@ -33,6 +33,11 @@ _cached: Settings | None = None
 _LINKED_LLM_FIELDS = ("model", "api_key", "api_base")
 
 
+def default_config_path() -> Path:
+    """The settings file used when no other one is named."""
+    return _DEFAULT_PATH
+
+
 def load_settings() -> Settings:
     """Resolve settings from env + JSON file + defaults. Memoized.
 

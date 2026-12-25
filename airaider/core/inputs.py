@@ -105,6 +105,20 @@ def _render_workspace_files(scan_config: dict[str, Any]) -> list[str]:
     ]
 
 
+def _directory_note(scan_config: dict[str, Any]) -> str:
+    sources = scan_config.get("local_sources") or []
+    if any(source.get("original_path") for source in sources if isinstance(source, dict)):
+        return (
+            "this is a disposable copy of the user's directory, writable; edits are "
+            "saved as a patch, and the copy is deleted after the scan — "
+            ".git/.agents/.codex are read-only)"
+        )
+    return (
+        "this is the user's real directory, mounted live and writable — "
+        ".git/.agents/.codex are read-only)"
+    )
+
+
 def build_root_task(scan_config: dict[str, Any]) -> str:
     targets = scan_config.get("targets", []) or []
     diff_scope = scan_config.get("diff_scope") or {}
@@ -133,9 +147,7 @@ def build_root_task(scan_config: dict[str, Any]) -> str:
         elif ttype == "local_code":
             path = details.get("target_path", "unknown")
             sections["Local Codebases"].append(
-                f"- {path} (available at: {workspace_path}; "
-                "this is the user's real directory, mounted live and writable — "
-                ".git/.agents/.codex are read-only)"
+                f"- {path} (available at: {workspace_path}; {_directory_note(scan_config)}"
             )
         elif ttype == "web_application":
             sections["URLs"].append(f"- {details.get('target_url', '')}")
@@ -157,9 +169,7 @@ def build_root_task(scan_config: dict[str, Any]) -> str:
         workspace_path = f"/workspace/{subdir}" if subdir else "/workspace"
         parts.append("\n\nWorking Directory:")
         parts.append(
-            f"- {workspace_mount} (available at: {workspace_path}; "
-            "this is the user's real directory, mounted live and writable — "
-            ".git/.agents/.codex are read-only)"
+            f"- {workspace_mount} (available at: {workspace_path}; {_directory_note(scan_config)}"
         )
         parts.append(
             "- No scan target was set. This directory is where you work, not a "

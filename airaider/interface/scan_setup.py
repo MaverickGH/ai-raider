@@ -243,6 +243,7 @@ def prepare_run(args: argparse.Namespace) -> None:
 
     if args.resume:
         _pin_triage(args)
+        _protect_checkout(args)
         return
 
     for target_info in args.targets_info:
@@ -269,6 +270,7 @@ def prepare_run(args: argparse.Namespace) -> None:
     _pin_triage(args)
 
     attach_workspace_mount(args)
+    _protect_checkout(args)
     _persist_run_record(args)
 
 
@@ -276,7 +278,20 @@ def _pin_triage(args: argparse.Namespace) -> None:
     """Drop triage decisions the change under test could have written itself."""
     from airaider.interface.triage_guard import pin_triage
 
-    for message in pin_triage(args):
+    _tell(args, pin_triage(args))
+
+
+def _protect_checkout(args: argparse.Namespace) -> None:
+    """Keep the agents away from the checkout when they test a proposed change."""
+    from airaider.interface.change_trust import is_change_scan
+    from airaider.interface.checkout_copy import protect_checkout
+
+    if getattr(args, "protect_checkout", False) or is_change_scan(args):
+        _tell(args, protect_checkout(args))
+
+
+def _tell(args: argparse.Namespace, messages: list[str]) -> None:
+    for message in messages:
         logger.info("%s", message)
         if args.non_interactive:
             Console().print(message, markup=False, highlight=False, soft_wrap=True)
@@ -344,6 +359,8 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         # Persisted so --resume can remount the workspace: it is not a target,
         # so it cannot be rebuilt from targets_info.
         "workspace_mount": getattr(args, "workspace_mount", None),
+        # Persisted so --resume keeps the agents in a copy as well.
+        "protect_checkout": bool(getattr(args, "protect_checkout", False)),
         "diff_scope": getattr(args, "diff_scope", {"active": False}),
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,

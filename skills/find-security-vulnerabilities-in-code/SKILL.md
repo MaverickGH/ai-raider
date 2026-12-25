@@ -29,7 +29,7 @@ ai-raider -n -t ./services/checkout --max-budget 20
 ai-raider -n -t ./ --scope-mode diff --diff-base origin/main --max-budget 10
 ```
 
-A local path is mounted into the sandbox **writable**, so the agents can modify it. Run against a clean checkout.
+A local path is mounted into the sandbox **writable**, so the agents can modify it. Run against a clean checkout, or add `--protect-checkout` to give them a disposable copy.
 
 Two things sharply improve results:
 

@@ -41,6 +41,8 @@ All notable changes to this project are documented here. The format follows
 - Skills `internal_network`, `query_language_injection` and `opengrep`. The default sandbox
   image still ships Semgrep, so `semgrep` stays the default and `opengrep` falls back to it.
   (upstream #1897, #1720, #1625)
+- `--protect-checkout` lets the agents work in a disposable copy of local directories; their edits
+  are saved as `workspace-changes.patch` in the run directory.
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
@@ -98,8 +100,13 @@ All notable changes to this project are documented here. The format follows
   uses a virtual environment outside of the checkout. If you install with `uv` in your own workflow,
   add `--no-config`.
 - A change can no longer hide its files from diff-scope with a git repository committed as plain
-  files, or add lines to the agents' instructions through file names. Pull request scans warn about
-  MCP, skill, instruction and configuration files that lie inside the change.
+  files, or add lines to the agents' instructions through file names.
+- Pull request scans refuse an MCP configuration or `--config` that lies inside the change (exit
+  code `1`), unless `--dangerously-trust-config-from-change` is given. They read instruction files
+  and skills there from the base revision.
+- In pull request scans the agents work in a disposable copy, so they can no longer change files
+  that later CI steps run. Git access tokens are removed from the copy, `ai-raider_runs` is not
+  shown to the agents, and reports are not written through a symbolic link.
 - LiteLLM no longer loads a `.env` file from the scanned directory at import.
 - Other web pages can no longer frame the local run viewer.
 - The viewer loads nothing from other servers: an image URL in scan output is shown as a link, and

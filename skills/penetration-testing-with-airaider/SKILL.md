@@ -55,7 +55,7 @@ ai-raider -n --target-list ./targets.txt --max-budget 30
 ai-raider -n -t https://staging.example.com --workspace-file ./wordlist.txt --max-budget 20
 ```
 
-A local path passed with `-t` is mounted into the sandbox **writable** — the agents can read and modify it, so point at a clean checkout, not uncommitted work you care about.
+A local path passed with `-t` is mounted into the sandbox **writable** — the agents can read and modify it, so point at a clean checkout, not uncommitted work you care about, or add `--protect-checkout` to give them a disposable copy.
 
 Key flags:
 

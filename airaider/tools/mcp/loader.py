@@ -44,6 +44,11 @@ def _resolve_path(path: Path | None) -> Path:
     return _DEFAULT_PATH
 
 
+def config_path() -> Path:
+    """The MCP servers file this run would read."""
+    return _resolve_path(None)
+
+
 def _dedupe_by_name(configs: list[McpConnectionConfig]) -> list[McpConnectionConfig]:
     """Keep the first connection of each name, dropping later duplicates.
 

@@ -571,6 +571,7 @@ def main() -> None:
     if args.non_interactive:
         _bootstrap_scan(args)
 
+    from airaider.interface.checkout_copy import finish_checkout_copies
     from airaider.report.state import get_global_report_state
 
     exit_reason = "user_exit"
@@ -596,6 +597,10 @@ def main() -> None:
         report_error("unhandled_exception", exc)
         raise
     finally:
+        # The sandbox is gone by now, so its copy of the checkout can be read and removed.
+        with contextlib.suppress(KeyboardInterrupt):
+            for message in finish_checkout_copies():
+                Console().print(message, markup=False, highlight=False, soft_wrap=True)
         report_state = get_global_report_state()
         if report_state:
             status = {"interrupted": "interrupted", "error": "failed"}.get(

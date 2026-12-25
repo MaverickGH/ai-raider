@@ -81,16 +81,33 @@ For a gate you can rely on:
 ### What else a pull request can influence
 
 A scan reads no project configuration from the checkout by itself. MCP servers, skills and settings
-come from your home directory, from environment variables or from options. These cases need care:
+come from your home directory, from environment variables or from options. When a headless scan tests
+a proposed change (CI reports a pull request, diff-scope applies, or you pass `--diff-base`),
+AI-Raider also does the following:
 
-- `--mcp-config`, `--config`, `--skills-dir` and `--instruction-file` are used as you give them. A
-  file inside the checkout belongs to the author of the change, and an MCP configuration can start
-  programs on the machine that runs the scan. A pull request scan warns about such paths.
+- **Configuration.** An MCP configuration can start programs on the machine, and `--config` chooses
+  the sandbox image and where the model key is sent. If one lies inside the change, also through a
+  symbolic link, the scan stops with exit code `1`. Keep it outside the checkout.
+  `--dangerously-trust-config-from-change` uses it anyway.
+- **Instructions and skills.** `--instruction-file` and `--skills-dir` inside the change are read
+  from the base revision, like triage decisions. If they do not exist there, the scan stops.
+- **Your files.** The agents work in a disposable copy, so nothing they do reaches later steps of the
+  job. Access tokens in the copy's git configuration are removed. Fixes are part of each finding, and
+  edits the agents made are saved as `workspace-changes.patch`. Read it before you apply it. A
+  resumed scan starts from a fresh copy. Use `--protect-checkout` for the same copy in a local scan.
+- **Reports.** `ai-raider_runs` must not be a symbolic link. The agents do not see that directory, so
+  a change that adds files to it is refused.
+
+These cases still need care:
+
 - `uv` follows a `uv.toml` or `pyproject.toml` in the current or a parent directory. Install
   AI-Raider with `uv pip install --no-config`, or the pull request can choose the package index. Do
   not run `uv run ai-raider` inside the checkout.
-- The sandbox mounts the scanned directory **writable**, except for `.git`. Use a separate job for
-  later steps that build or deploy the same checkout, and give the scan job no other secrets.
+- MCP servers start in the current directory. Tools such as `npx` and `uvx` then follow an `.npmrc` or
+  `uv.toml` of the pull request. Start the scan from another directory and name the checkout with
+  `--target`.
+- A `--target-list` or an API specification inside the change lets its author choose which hosts are
+  tested. Keep them outside the checkout, or limit the network of the job.
 - Text and code in the change reach the AI agents, and scanners in the sandbox follow files such as
   `.semgrepignore` or `nosemgrep` comments. A clean result is evidence, not proof.
 

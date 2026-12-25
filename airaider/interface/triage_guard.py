@@ -84,10 +84,13 @@ def pin_triage(args: argparse.Namespace, env: dict[str, str] | None = None) -> l
     """
     env = dict(os.environ if env is None else env)
     pull_request = is_pull_request(env)
-    if not (pull_request or _tests_a_diff(args)):
+    if not (pull_request or tests_a_diff(args)):
         return _describe_file()
     roots = _change_roots(args, include_cwd=pull_request)
-    messages = _warn_options(args, roots, env)
+    messages = (
+        # Already refused, or read from the base revision, by change_trust.
+        [] if getattr(args, "change_trust_applied", False) else _warn_options(args, roots, env)
+    )
     path, named = resolve_triage_path(getattr(args, "triage_file", None))
     path = Path(os.path.abspath(path))  # noqa: PTH100 - symlinks are compared separately
     inside = any(_contains(root, path) for root in roots)
@@ -134,7 +137,7 @@ def is_pull_request(env: dict[str, str]) -> bool:
     return any(env.get(name, "").lower() not in ("", "false", "0") for name in _PULL_REQUEST_VARS)
 
 
-def _tests_a_diff(args: argparse.Namespace) -> bool:
+def tests_a_diff(args: argparse.Namespace) -> bool:
     scope = getattr(args, "diff_scope", None) or {}
     return bool(
         scope.get("active")
@@ -143,7 +146,7 @@ def _tests_a_diff(args: argparse.Namespace) -> bool:
     )
 
 
-def _git_root(start: Path) -> Path | None:
+def git_root(start: Path) -> Path | None:
     """The checkout holding *start*.
 
     Found on disk instead of by asking git: git also fails for reasons such as a checkout
@@ -161,7 +164,7 @@ def _change_roots(args: argparse.Namespace, *, include_cwd: bool) -> list[Path]:
     ]
     if include_cwd:
         sources.append(Path.cwd())
-    return [root for source in sources for root in (source.resolve(), _git_root(source)) if root]
+    return [root for source in sources for root in (source.resolve(), git_root(source)) if root]
 
 
 def _contains(root: Path, path: Path) -> bool:
@@ -178,7 +181,7 @@ def _describe_file() -> list[str]:
 # --- reading the base revision ------------------------------------------------------
 
 
-def _git(repo: Path, *args: str) -> bytes:
+def git_output(repo: Path, *args: str) -> bytes:
     try:
         result = subprocess.run(  # noqa: S603
             [*GIT, "-C", str(repo), "--literal-pathspecs", *args],
@@ -197,7 +200,11 @@ def _git(repo: Path, *args: str) -> bytes:
 
 def _commit(repo: Path, ref: str) -> str:
     spec = f"{ref}^{{commit}}"
-    return _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", spec).decode().strip()
+    return (
+        git_output(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", spec)
+        .decode()
+        .strip()
+    )
 
 
 def _commit_or_none(repo: Path, ref: str) -> str | None:
@@ -219,7 +226,7 @@ def _base_ref(repo: Path, diff_base: str | None, env: dict[str, str]) -> str:
         raise BaseRevisionError(str(exc)) from exc
 
 
-def _base_commit(
+def base_commit(
     repo: Path, diff_base: str | None, env: dict[str, str], *, pull_request: bool
 ) -> tuple[str, str]:
     ref = _base_ref(repo, diff_base, env)
@@ -237,18 +244,18 @@ def _base_commit(
     return ref, commit
 
 
-def _read_blob(repo: Path, commit: str, name: str) -> str | None:
+def read_blob(repo: Path, commit: str, name: str) -> str | None:
     """Text of *name* at *commit*, or ``None`` when that revision has no such file."""
-    listing = _git(repo, "ls-tree", "--full-tree", "-z", commit, "--", name)
+    listing = git_output(repo, "ls-tree", "--full-tree", "-z", commit, "--", name)
     if not listing:
         return None
     mode, kind, blob = listing.split(b"\t", 1)[0].decode().split()
     if kind != "blob" or mode == "120000":
         raise BaseRevisionError(f"{name} is not a regular file at {commit[:12]}")
-    if int(_git(repo, "cat-file", "-s", blob)) > MAX_FILE_BYTES:
+    if int(git_output(repo, "cat-file", "-s", blob)) > MAX_FILE_BYTES:
         raise BaseRevisionError(f"{name} is too large at {commit[:12]}")
     try:
-        return _git(repo, "cat-file", "blob", blob).decode("utf-8")
+        return git_output(repo, "cat-file", "blob", blob).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise BaseRevisionError(f"{name} is not UTF-8 at {commit[:12]}") from exc
 
@@ -256,17 +263,17 @@ def _read_blob(repo: Path, commit: str, name: str) -> str | None:
 def _base_store(
     args: argparse.Namespace, path: Path, env: dict[str, str], *, pull_request: bool
 ) -> tuple[TriageStore | None, dict[str, Any]]:
-    repo = _git_root(Path.cwd())
+    repo = git_root(Path.cwd())
     if repo is None:
         raise BaseRevisionError("there is no git repository here to read the base revision from")
     # The directory is resolved like the repository root; the file name is kept, so a
     # symlink the change put in place of the file or its directory is not followed.
     name = (Path.cwd().resolve() / ".ai-raider" / path.name).relative_to(repo).as_posix()
-    ref, commit = _base_commit(
+    ref, commit = base_commit(
         repo, getattr(args, "diff_base", None), env, pull_request=pull_request
     )
     source = {"kind": "base_revision", "path": name, "ref": ref, "commit": commit}
-    text = _read_blob(repo, commit, name)
+    text = read_blob(repo, commit, name)
     if text is None:
         return None, source
     try:
@@ -349,14 +356,12 @@ def _only_in_change(path: Path, base: TriageStore | None) -> list[TriageEntry]:
 
 def _warn_named(args: argparse.Namespace, path: Path, env: dict[str, str]) -> list[str]:
     changed = ""
-    repo = _git_root(path.parent)
+    repo = git_root(path.parent)
     try:
         if repo is not None:
-            _, commit = _base_commit(
-                repo, getattr(args, "diff_base", None), env, pull_request=False
-            )
+            _, commit = base_commit(repo, getattr(args, "diff_base", None), env, pull_request=False)
             name = (path.parent.resolve() / path.name).relative_to(repo).as_posix()
-            if _read_blob(repo, commit, name) != path.read_text(encoding="utf-8"):
+            if read_blob(repo, commit, name) != path.read_text(encoding="utf-8"):
                 changed = " It differs from the base revision, so the change edits it."
     except (BaseRevisionError, OSError, UnicodeDecodeError, ValueError):
         changed = " It could not be compared with the base revision."
@@ -379,4 +384,14 @@ def _warn_named(args: argparse.Namespace, path: Path, env: dict[str, str]) -> li
     return [sanitize_terminal_text(message)]
 
 
-__all__ = ["BaseRevisionError", "is_pull_request", "load_configured_triage", "pin_triage"]
+__all__ = [
+    "BaseRevisionError",
+    "base_commit",
+    "git_output",
+    "git_root",
+    "is_pull_request",
+    "load_configured_triage",
+    "pin_triage",
+    "read_blob",
+    "tests_a_diff",
+]
