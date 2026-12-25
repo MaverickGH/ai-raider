@@ -13,8 +13,9 @@ All notable changes to this project are documented here. The format follows
   are checked before and during a scan; a lost one makes the coverage incomplete and the exit
   code `1`. `ai-raider auth-check` tries a profile without a scan or an LLM. Coverage entries can
   name the identities used, and the IDOR and BFLA skills compare access between them. A retest
-  takes the profile too, and never calls a finding fixed when a login failed. Pull request scans
-  refuse a profile, secret file or command from the change.
+  takes the profile too, and never calls a finding fixed when a login failed. Results recorded
+  while a session did not work stay open until they are repeated. Pull request scans refuse a
+  profile or secret file from the change, and commands in a profile.
 - Audit-ready reports (en, ru; Markdown, HTML, PDF): a summary for management, engagement and
   methodology, a WSTG coverage matrix, mapping to OWASP Top 10, API Top 10, WSTG, ASVS and PCI DSS
   from fixed tables, and client and tester branding. `ai-raider report sign` and `verify` record a

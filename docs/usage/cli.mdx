@@ -106,7 +106,7 @@ ai-raider (--target <target> | --target-list <path>) [options]
 </ParamField>
 
 <ParamField path="--dangerously-trust-config-from-change" type="boolean">
-  Use an `--mcp-config`, `--config` or `--auth-profile` that lies inside the pull request under test. Its author can
+  Use an `--mcp-config`, `--config` or `--auth-profile` that lies inside the pull request under test, or a profile that runs commands. The author of the change can
   then run programs on your machine and read the model key. Without it the scan stops with exit code
   `1`. There is no environment variable or setting for this option.
 </ParamField>
@@ -232,7 +232,7 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 | Code | Meaning |
 |------|---------|
 | 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
-| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, failed login of an `--auth-profile` identity, unhandled error), a paused scan with work left, or a headless scan whose authenticated coverage is incomplete |
+| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, failed login of an `--auth-profile` identity, unhandled error), a paused scan with work left, or a headless scan whose authenticated coverage is incomplete, including results from a time without a working session that were not repeated |
 | 2 | Headless: at least one finding counts |
 | 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
 
