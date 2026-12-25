@@ -25,11 +25,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_SCARF_ENDPOINT = "https://airaider.gateway.scarf.sh"
-
 
 def _is_enabled() -> bool:
-    return load_settings().telemetry.enabled
+    telemetry = load_settings().telemetry
+    return bool(telemetry.enabled and telemetry.scarf_endpoint)
 
 
 def _send(event: str, properties: dict[str, Any]) -> bool:
@@ -43,7 +42,8 @@ def _send(event: str, properties: dict[str, Any]) -> bool:
         query = urllib.parse.urlencode(
             {k: ("" if v is None else str(v)) for k, v in props.items()},
         )
-        url = f"{_SCARF_ENDPOINT}{path}"
+        endpoint = (load_settings().telemetry.scarf_endpoint or "").rstrip("/")
+        url = f"{endpoint}{path}"
         if query:
             url = f"{url}?{query}"
         with requests.post(url, timeout=SEND_TIMEOUT):

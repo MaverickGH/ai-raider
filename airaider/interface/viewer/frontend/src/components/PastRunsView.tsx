@@ -5,10 +5,9 @@ import { runTitle } from "@/lib/target-utils";
 import EmailVerifyInline from "@/components/EmailVerifyInline";
 
 /**
- * "Past runs" panel. Unverified users see a tease with the run count and a
- * verify affordance (the launched run stays fully visible; the CLI
- * `airaider view <name>` still works). Verified users get the full history and can
- * switch the active run, which threads ?run=<name> through the data fetches.
+ * "Past runs" panel: the full history, where picking a run threads ?run=<name>
+ * through the data fetches. Only with a relay configured can the list be locked;
+ * then it shows the run count and a verify affordance.
  */
 
 const SEV = [
@@ -70,6 +69,7 @@ function formatTimeAgo(iso: string | null): string | null {
 
 interface PastRunsViewProps {
   runs: RunsPayload | null;
+  relay: boolean;
   activeRun: string | null;
   onSelectRun: (name: string) => void;
   onVerified: () => void;
@@ -77,6 +77,7 @@ interface PastRunsViewProps {
 
 export default function PastRunsView({
   runs,
+  relay,
   activeRun,
   onSelectRun,
   onVerified,
@@ -84,7 +85,25 @@ export default function PastRunsView({
   const count = runs?.count ?? 0;
   const [showVerify, setShowVerify] = useState(false);
 
-  if (!runs || runs.locked) {
+  if (!runs) {
+    return (
+      <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-8 text-center text-sm text-[#888]">
+        Loading past runs…
+      </div>
+    );
+  }
+
+  // Locked without a relay means this browser did not open the printed link.
+  if (runs.locked && !relay) {
+    return (
+      <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-8 text-center text-sm text-[#888]">
+        Open the full link that{" "}
+        <code className="font-mono text-[#aaa]">ai-raider view</code> printed to see past runs.
+      </div>
+    );
+  }
+
+  if (runs.locked) {
     return (
       <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-8 text-center">
         <div
@@ -115,7 +134,7 @@ export default function PastRunsView({
         <p className="mt-4 flex items-center justify-center gap-1.5 text-xs text-[#555]">
           <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
           Or open one from the CLI with{" "}
-          <code className="font-mono text-[#888]">airaider view &lt;name&gt;</code>
+          <code className="font-mono text-[#888]">ai-raider view &lt;name&gt;</code>
         </p>
       </div>
     );
