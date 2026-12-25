@@ -20,6 +20,8 @@ from openai import RateLimitError
 
 from airaider.agents.factory import build_airaider_agent, make_child_factory
 from airaider.agents.prompt import render_system_prompt
+from airaider.authn import active_auth
+from airaider.authn.run import attach_sandbox, detach_sandbox
 from airaider.config import load_settings
 from airaider.config.models import (
     AiRaiderProvider,
@@ -66,6 +68,7 @@ if TYPE_CHECKING:
     from agents.memory import SQLiteSession
     from agents.result import RunResultBase
 
+    from airaider.authn.sandbox import SandboxAuth
     from airaider.runtime.status import StatusSink
     from airaider.tools.mcp import (
         ConnectedMcpServer,
@@ -421,6 +424,8 @@ async def run_airaider_scan(
 
     sessions_to_close: list[SQLiteSession] = []
     mcp_sessions: list[SupervisedMcpSession] = []
+    auth_sandbox: SandboxAuth | None = None
+    loop_ended = False
 
     try:
         targets = scan_config.get("targets") or []
@@ -468,6 +473,8 @@ async def run_airaider_scan(
             coordinator.set_budget_extender(hooks.extend_budget)
 
         scope_context = build_scope_context(scan_config)
+        if (auth_manager := active_auth()) is not None:
+            auth_sandbox = attach_sandbox(auth_manager, sandbox_session, scope_context)
 
         # Attach the run's MCP connections and hold their live sessions in a
         # per-run registry. The connections are source-agnostic: a caller
@@ -709,6 +716,7 @@ async def run_airaider_scan(
             hooks=hooks,
         )
         result = await (run_until_paused(coordinator, loop) if exit_when_paused else loop)
+        loop_ended = True
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)
             scan_completed = False
@@ -776,6 +784,9 @@ async def run_airaider_scan(
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.cancel_descendants(root_id)
+        if auth_sandbox is not None:
+            with contextlib.suppress(Exception):
+                await detach_sandbox(auth_sandbox, final_check=loop_ended)
         for s in sessions_to_close:
             with contextlib.suppress(Exception):
                 s.close()

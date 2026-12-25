@@ -1,0 +1,467 @@
+"""Logins, health and lockout safety against the local application in ``auth_app``."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from airaider.authn import totp
+from airaider.authn.cli import run_auth_check
+from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
+from airaider.authn.profile import load_profile
+from airaider.authn.redaction import clear_secrets, redact
+from airaider.authn.sandbox_client import main as sandbox_main
+from airaider.interface.main import main
+from tests.auth_app import PASSWORDS, SEED, AuthApp
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
+
+
+FORM = "method: form, login_url: /login, username: alice, password: 'env:PW_ALICE'"
+
+
+@pytest.fixture(autouse=True)
+def _secrets(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    clear_secrets()
+    for name, password in PASSWORDS.items():
+        monkeypatch.setenv(f"PW_{name.upper()}", password)
+    monkeypatch.setenv("SEED", SEED)
+    monkeypatch.setenv("CLIENT", "client/secret 1")
+    # Nothing here waits for a real TOTP step.
+    monkeypatch.setattr(totp, "_wait", lambda _seconds: None)
+    yield
+    clear_secrets()
+
+
+@pytest.fixture
+def other() -> Iterator[AuthApp]:
+    with AuthApp() as app:
+        yield app
+
+
+@pytest.fixture
+def app(other: AuthApp) -> Iterator[AuthApp]:
+    with AuthApp(other.url) as application:
+        yield application
+
+
+@pytest.fixture
+def manager(app: AuthApp, tmp_path: Path) -> Callable[..., AuthManager]:
+    def build(auth: str, extra: str = "", *, check: str = "{url: /me, text: Signed in}") -> Any:
+        file = tmp_path / "auth.yaml"
+        file.write_text(
+            f"version: 1\norigin: {app.url}\ncheck: {check}\n"
+            f"identities:\n  user_a:\n    role: customer\n    auth: {{{auth}}}\n{extra}",
+            encoding="utf-8",
+        )
+        return AuthManager(load_profile(file))
+
+    return build
+
+
+def _stale(manager: AuthManager, name: str = "user_a") -> None:
+    manager.state(name).verified_at = 0.0
+
+
+# --- every method ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        FORM,
+        f"{FORM}, username_field: email, password_field: pw",
+        "method: json, login_url: /api/login, username: alice, password: 'env:PW_ALICE', "
+        "token_path: data.token",
+        "method: basic, username: alice, password: 'env:PW_ALICE'",
+        "method: oauth2_client_credentials, token_url: /oauth/token, client_id: client-1, "
+        "client_secret: 'env:CLIENT'",
+        "method: oauth2_password, token_url: /oauth/token, client_id: client-1, "
+        "client_secret: 'env:CLIENT', username: alice, password: 'env:PW_ALICE'",
+    ],
+)
+def test_login_methods(manager: Callable[..., AuthManager], auth: str) -> None:
+    auth_manager = manager(auth)
+    state = auth_manager.check_all()[0]
+    assert (state.status, state.reason) == ("ok", "")
+    session, version = auth_manager.session("user_a")
+    assert version == 1
+    assert session.cookies or session.headers
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        "method: bearer, token: 'env:STORED'",
+        "method: api_key, header: X-Api-Key, value: 'env:STORED'",
+        "method: cookies, cookies: 'env:STORED_COOKIE'",
+        "method: storage_state, file: state.json",
+    ],
+)
+def test_imported_sessions(
+    app: AuthApp,
+    manager: Callable[..., AuthManager],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    auth: str,
+) -> None:
+    app.sessions["stored-session-value"] = "alice"
+    monkeypatch.setenv("STORED", "stored-session-value")
+    monkeypatch.setenv("STORED_COOKIE", "theme=dark; sid=stored-session-value")
+    cookie = {"name": "sid", "value": "stored-session-value", "domain": "127.0.0.1", "path": "/"}
+    foreign = {"name": "sso", "value": "foreign-session-1", "domain": ".idp.example", "path": "/"}
+    file = tmp_path / "state.json"
+    file.write_text(json.dumps({"cookies": [cookie, foreign], "origins": []}), encoding="utf-8")
+    file.chmod(0o600)
+    auth_manager = manager(auth)
+    assert auth_manager.check_all()[0].status == "ok"
+    session, _ = auth_manager.session("user_a")
+    assert "foreign-session-1" not in json.dumps(session.cookies)
+    assert redact("x stored-session-value") != "x stored-session-value"
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        FORM,
+        "method: json, login_url: /api/login, username: alice, "
+        "password: 'env:PW_ALICE', token_path: data.token",
+    ],
+)
+def test_totp(app: AuthApp, manager: Callable[..., AuthManager], auth: str) -> None:
+    app.totp_users.add("alice")
+    auth_manager = manager(f"{auth}, totp: {{secret: 'env:SEED'}}")
+    assert auth_manager.check_all()[0].status == "ok"
+    codes = [code for _, code in app.used_codes]
+    assert len(codes) == 1
+    assert codes[0] not in redact(f"code {codes[0]} used")
+
+
+def test_code_used_by_auth_check_does_not_fail_the_scan(
+    app: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    app.totp_users.add("alice")
+    auth = f"{FORM}, totp: {{secret: 'env:SEED'}}"
+    assert manager(auth).check_all()[0].status == "ok"
+    state = manager(auth).check_all()[0]
+    assert (state.status, state.failed_attempts) == ("ok", 0)
+    assert len(app.used_codes) == 2
+
+
+def test_totp_retry_happens_once(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.totp_users.add("alice")
+    monkeypatch.setenv("PW_ALICE", "wrong-password")
+    auth_manager = manager(f"{FORM}, totp: {{secret: 'env:SEED'}}")
+    assert auth_manager.check_all()[0].status == "failed"
+    assert app.failures["alice"] == 2
+
+
+def test_missing_second_factor_is_named(app: AuthApp, manager: Callable[..., AuthManager]) -> None:
+    app.totp_users.add("alice")
+    state = manager(FORM).check_all()[0]
+    assert state.status == "failed"
+    assert "one-time code" in state.reason
+
+
+def test_otp_and_magic_link_hooks(
+    app: AuthApp, manager: Callable[..., AuthManager], tmp_path: Path
+) -> None:
+    app.totp_users.add("alice")
+    script = tmp_path / "hook.py"
+    script.write_text(
+        "import os, sys, time\n"
+        "from airaider.authn.totp import decode_seed, hotp\n"
+        "assert os.environ['AIRAIDER_IDENTITY'] == 'user_a'\n"
+        "print(sys.argv[1] if len(sys.argv) > 1 else "
+        "hotp(decode_seed(os.environ['SEED']), int(time.time() // 30)))\n",
+        encoding="utf-8",
+    )
+    command = f"'{sys.executable}', hook.py"
+    otp = manager(f"{FORM}, otp_command: {{command: [{command}]}}")
+    assert otp.check_all()[0].status == "ok"
+
+    link = f"{app.url}/magic/enter?token=link-token-1234"
+    magic = manager(
+        "method: form, login_url: /magic, username: alice, "
+        f"magic_link_command: {{command: [{command}, '{link}']}}"
+    )
+    assert magic.check_all()[0].status == "ok"
+
+    broken = manager(f"{FORM}, otp_command: {{command: ['./no-such-command']}}")
+    assert "OTP command failed" in broken.check_all()[0].reason
+
+
+def test_magic_link_to_another_host_is_not_opened(
+    app: AuthApp, other: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    magic = manager(
+        "method: form, login_url: /magic, username: alice, "
+        f"magic_link_command: {{command: [echo, '{other.url}/magic/enter?token=link-token-1234']}}"
+    )
+    state = magic.check_all()[0]
+    assert state.status == "failed"
+    assert "not a declared origin" in state.reason
+    assert other.requests == []
+
+
+# --- credentials stay on the declared origin ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("/login-foreign-form", "credentials were not sent"),
+        ("/login-redirecting", "not a declared origin"),
+        ("/login-leaves", "not a declared origin"),
+        ("/login-javascript", "no usable login form"),
+    ],
+)
+def test_other_host_never_sees_credentials(
+    other: AuthApp, manager: Callable[..., AuthManager], path: str, message: str
+) -> None:
+    state = manager(FORM.replace("/login", path)).check_all()[0]
+    assert state.status == "failed"
+    assert message in state.reason
+    assert other.requests == []
+
+
+def test_policy_is_respected(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("airaider.authn.scope.policy_allows", lambda url: "/login" not in url)
+    state = manager(FORM).check_all()[0]
+    assert "engagement policy" in state.reason
+    assert app.logins() == 0
+
+
+def test_netrc_is_not_used(
+    app: AuthApp,
+    manager: Callable[..., AuthManager],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login other password from-netrc\n", encoding="utf-8")
+    monkeypatch.setenv("NETRC", str(netrc))
+    assert manager(FORM).check_all()[0].status == "ok"
+    assert not any("Authorization" in seen for _, _, seen in app.requests)
+
+
+# --- indicator, health, refresh, lockout ----------------------------------
+
+
+def test_indicator_that_passes_without_login_is_refused(
+    app: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    state = manager(FORM, check="{url: /public}").check_all()[0]
+    assert state.status == "failed"
+    assert "passes without a login" in state.reason
+    assert app.logins() == 0
+
+
+def test_expired_session_is_renewed(app: AuthApp, manager: Callable[..., AuthManager]) -> None:
+    auth_manager = manager(FORM)
+    auth_manager.check_all()
+    auth_manager.session("user_a")
+    assert app.logins() == 1
+    auth_manager.state("user_a").issued = 1
+    app.expire_sessions()
+    assert auth_manager.refresh_issued() == ["user_a"]
+    state = auth_manager.state("user_a")
+    assert (state.status, state.interruptions, app.logins()) == ("ok", 1, 2)
+    assert auth_manager.record()["complete"] is True
+
+
+def test_token_is_renewed_before_it_expires(
+    app: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    app.token_lifetime = 20
+    auth_manager = manager(
+        "method: json, login_url: /api/login, username: alice, password: 'env:PW_ALICE', "
+        "token_path: data.token"
+    )
+    auth_manager.check_all()
+    _stale(auth_manager)
+    _, version = auth_manager.session("user_a")
+    assert version == 2
+    assert auth_manager.state("user_a").interruptions == 0
+
+
+def test_attempts_stop_before_the_account_is_locked(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PW_ALICE", "wrong-password")
+    auth_manager = manager(FORM)
+    for _ in range(10):
+        auth_manager.refresh("user_a")
+    state = auth_manager.state("user_a")
+    assert (state.status, state.failed_attempts, app.failures["alice"]) == ("locked", 3, 3)
+    assert "protect the account" in state.reason
+    with pytest.raises(IdentityUnavailableError):
+        auth_manager.session("user_a")
+    assert app.failures["alice"] == 3
+
+
+def test_wrong_basic_password_counts_as_an_attempt(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PW_ALICE", "wrong-password")
+    auth_manager = manager("method: basic, username: alice, password: 'env:PW_ALICE'")
+    for _ in range(10):
+        auth_manager.refresh("user_a")
+    assert app.failures["alice"] == 3
+
+
+def test_server_error_is_not_a_logout(app: AuthApp, manager: Callable[..., AuthManager]) -> None:
+    auth_manager = manager(FORM)
+    auth_manager.check_all()
+    app.status_override = 503
+    _stale(auth_manager)
+    auth_manager.refresh("user_a")
+    state = auth_manager.state("user_a")
+    assert (state.status, app.logins()) == ("unverified", 1)
+    assert auth_manager.record()["complete"] is False
+    app.status_override = None
+    auth_manager.refresh("user_a")
+    assert state.status == "ok"
+    assert app.logins() == 1
+
+
+def test_lost_identity_stays_in_the_record(
+    app: AuthApp, manager: Callable[..., AuthManager]
+) -> None:
+    auth_manager = manager(FORM)
+    auth_manager.check_all()
+    state = auth_manager.state("user_a")
+    state.issued = 1
+    app.expire_sessions()
+    app.failures["alice"] = 99
+    auth_manager.refresh_issued()
+    assert state.status == "lost"
+    app.failures["alice"] = 0
+    auth_manager.refresh_issued()
+    assert state.status == "ok"
+    record = auth_manager.record()
+    assert record["complete"] is False
+    assert record["problems"][0]["problem"] == "outage"
+
+
+# --- the session inside the sandbox ---------------------------------------
+
+
+def test_sandbox_client_compares_identities(
+    app: AuthApp,
+    other: AuthApp,
+    manager: Callable[..., AuthManager],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    auth_manager = manager(
+        FORM,
+        "  user_b:\n    role: customer\n    auth: {method: json, login_url: /api/login, "
+        "username: bob, password: 'env:PW_BOB', token_path: data.token}\n",
+    )
+    auth_manager.check_all()
+    for name in ("user_a", "user_b"):
+        session, _ = auth_manager.session(name)
+        data = session_files(auth_manager.state(name).identity, session)
+        assert data["origin"] == app.url.replace("127.0.0.1", "host.docker.internal")
+        # The test has no sandbox, so point the file back to this machine.
+        (tmp_path / f"{name}.json").write_text(json.dumps({**data, "origin": app.url}))
+    names = ["-i", "user_a", "-i", "user_b", "-i", "anonymous"]
+    urls = [f"{app.url}/orders/1001", f"{app.url}/orders/2002"]
+    assert sandbox_main(["compare", *names, *urls], tmp_path) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split()[1] for line in lines[1:4]] == ["200", "403", "401"]
+    # Order 2002 is the planted IDOR: every logged-in user can read it.
+    assert [line.split()[1] for line in lines[5:8]] == ["200", "200", "401"]
+    with pytest.raises(SystemExit, match="nothing was sent"):
+        sandbox_main(["request", "-i", "user_a", f"{other.url}/x"], tmp_path)
+    assert other.requests == []
+
+
+# --- auth-check -----------------------------------------------------------
+
+
+def _check(app: AuthApp, tmp_path: Path, *extra: str) -> int:
+    return run_auth_check(
+        ["--auth-profile", str(tmp_path / "auth.yaml"), "--target", app.url, *extra]
+    )
+
+
+def test_auth_check_reports_every_identity(
+    app: AuthApp,
+    manager: Callable[..., AuthManager],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager(FORM)
+    assert _check(app, tmp_path) == 0
+    assert "user_a [form] logged in" in capsys.readouterr().out
+
+    monkeypatch.setenv("PW_BOB", "wrong-password")
+    manager(
+        FORM,
+        "  user_b:\n    role: customer\n    auth: {method: json, login_url: /api/login, "
+        "username: bob, password: 'env:PW_BOB'}\n",
+    )
+    assert _check(app, tmp_path, "--json") == 1
+    out = capsys.readouterr().out
+    rows = {row["identity"]: row for row in json.loads(out)["identities"]}
+    assert rows["user_a"]["status"] == "ok"
+    assert "refused (HTTP 401)" in rows["user_b"]["reason"]
+    assert not any(password in out for password in PASSWORDS.values())
+    assert app.failures["bob"] == 1
+
+
+def test_auth_check_is_a_command_of_its_own(
+    app: AuthApp,
+    manager: Callable[..., AuthManager],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager(FORM)
+    profile = str(tmp_path / "auth.yaml")
+    argv = ["ai-raider", "auth-check", "--auth-profile", profile, "--target", app.url]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == 0
+
+
+def test_auth_check_cannot_vouch_for_a_browser_login(
+    app: AuthApp, manager: Callable[..., AuthManager], tmp_path: Path
+) -> None:
+    manager(FORM.replace("method: form", "method: browser"))
+    assert _check(app, tmp_path) == 3
+
+
+def test_auth_check_refuses_an_origin_outside_the_target(
+    manager: Callable[..., AuthManager], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manager(FORM)
+    argv = ["--auth-profile", str(tmp_path / "auth.yaml"), "--target", "https://app.example.com"]
+    assert run_auth_check(argv) == 1
+    assert "is not one of the targets" in capsys.readouterr().err
+
+
+def test_no_answer_is_a_clear_failure(manager: Callable[..., AuthManager], app: AuthApp) -> None:
+    auth_manager = manager(FORM)
+    app.server.shutdown()
+    app.server.server_close()
+    started = time.monotonic()
+    state = auth_manager.check_all()[0]
+    assert state.status == "failed"
+    assert "no usable answer" in state.reason
+    assert state.failed_attempts == 0
+    assert time.monotonic() - started < 10

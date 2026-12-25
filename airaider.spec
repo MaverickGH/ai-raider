@@ -36,6 +36,9 @@ for asset in viewer_static.rglob('*'):
         rel_path = asset.relative_to(project_root)
         datas.append((str(asset), str(rel_path.parent)))
 
+# Copied into the sandbox as source, so the frozen build needs the file itself.
+datas.append((str(airaider_root / 'authn' / 'sandbox_client.py'), 'airaider/authn'))
+
 datas += collect_data_files('tiktoken')
 datas += collect_data_files('tiktoken_ext')
 

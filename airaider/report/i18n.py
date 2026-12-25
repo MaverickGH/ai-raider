@@ -25,6 +25,44 @@ LABELS: dict[str, dict[str, str]] = {
         "ru": "Отчёт о тестировании на проникновение",
     },
     "generated": {"en": "Generated", "ru": "Сформирован"},
+    # --- authenticated coverage ---
+    "auth_incomplete": {
+        "en": "Authenticated coverage is incomplete",
+        "ru": "Проверка под учётными записями неполная",
+    },
+    "auth_incomplete_text": {
+        "en": "Some test identities did not work for the whole scan. Areas that need them were "
+        "not fully tested, and the absence of findings there does not mean they are secure.",
+        "ru": "Часть тестовых учётных записей работала не всё время сканирования. Разделы, для "
+        "которых они нужны, проверены не полностью, и отсутствие находок там не означает, что "
+        "они защищены.",
+    },
+    "auth_unused_title": {
+        "en": "Unused test identities",
+        "ru": "Неиспользованные тестовые учётные записи",
+    },
+    "auth_problem_failed": {"en": "the login failed", "ru": "вход не удался"},
+    "auth_problem_locked": {
+        "en": "stopped after repeated failed logins",
+        "ru": "вход остановлен после повторных неудач",
+    },
+    "auth_problem_lost": {
+        "en": "the session was lost during the scan",
+        "ru": "сессия потеряна во время сканирования",
+    },
+    "auth_problem_outage": {
+        "en": "the session was lost for a part of the scan",
+        "ru": "сессия отсутствовала часть времени сканирования",
+    },
+    "auth_problem_unverified": {
+        "en": "the session could not be verified",
+        "ru": "сессию не удалось проверить",
+    },
+    "auth_problem_not_checked": {"en": "never logged in", "ru": "вход не выполнялся"},
+    "auth_problem_unused": {
+        "en": "no agent used this identity",
+        "ru": "ни один агент не использовал эту запись",
+    },
     # --- vulnerability card: header ---
     "untitled": {"en": "Untitled vulnerability", "ru": "Уязвимость без названия"},
     "severity": {"en": "Severity", "ru": "Критичность"},

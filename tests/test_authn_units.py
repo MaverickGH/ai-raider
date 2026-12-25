@@ -1,0 +1,308 @@
+"""Secrets, TOTP, redaction, scope and the profile file."""
+
+from __future__ import annotations
+
+import base64
+import html
+import json
+import subprocess
+import sys
+import types
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, quote_plus
+
+import pytest
+
+from airaider.authn import scope, secret_refs
+from airaider.authn.profile import ProfileError, load_profile
+from airaider.authn.redaction import Redactor, clear_secrets, redact
+from airaider.authn.secret_refs import SecretError, resolve
+from airaider.authn.totp import TotpGenerator, decode_seed, hotp
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+
+SECRET = 'p@ss "w/ö\\rd+1&x'
+
+
+@pytest.fixture(autouse=True)
+def _no_secrets() -> Iterator[None]:
+    clear_secrets()
+    yield
+    clear_secrets()
+
+
+# --- TOTP -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "key", "time", "expected"),
+    [
+        ("SHA1", b"12345678901234567890", 59, "94287082"),
+        ("SHA1", b"12345678901234567890", 1111111109, "07081804"),
+        ("SHA1", b"12345678901234567890", 20000000000, "65353130"),
+        ("SHA256", b"12345678901234567890123456789012", 59, "46119246"),
+        ("SHA512", b"1234567890" * 6 + b"1234", 59, "90693936"),
+    ],
+)
+def test_totp_rfc6238_vectors(algorithm: str, key: bytes, time: int, expected: str) -> None:
+    assert hotp(key, time // 30, digits=8, algorithm=algorithm) == expected
+
+
+def test_totp_waits_instead_of_repeating_a_code() -> None:
+    now = [100.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    codes = TotpGenerator("jbsw y3dp ehpk 3pxp", clock=lambda: now[0], sleep=sleep)
+    first, second = codes.next_code(), codes.next_code()
+    assert first != second
+    assert slept == [pytest.approx(20.05)]
+
+
+def test_bad_totp_seed_is_not_quoted() -> None:
+    with pytest.raises(ValueError, match="not valid base32") as error:
+        decode_seed("not-base32-1!")
+    assert "1!" not in str(error.value)
+
+
+# --- redaction ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "encode",
+    [
+        str,
+        lambda s: quote(s, safe=""),
+        quote,
+        quote_plus,
+        lambda s: quote(s, safe="").lower() if s.islower() else quote(s, safe="@/"),
+        lambda s: "".join(f"%{b:02x}" for b in s.encode()),
+        lambda s: json.dumps(s)[1:-1],
+        lambda s: json.dumps(s, ensure_ascii=False)[1:-1],
+        lambda s: json.dumps(json.dumps(s))[3:-3],
+        html.escape,
+        lambda s: base64.b64encode(s.encode()).decode(),
+        lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip("="),
+        lambda s: base64.b64encode(b"u:" + s.encode()).decode(),
+        lambda s: base64.b64encode(b"user:" + s.encode() + b"\n").decode(),
+        lambda s: base64.b64encode(b"admin:" + s.encode() + b"!!").decode(),
+        lambda s: s.encode().hex(),
+        repr,
+    ],
+)
+def test_redaction_finds_encoded_forms(encode: Any) -> None:
+    redactor = Redactor()
+    redactor.add(SECRET, "user_a password")
+    encoded = encode(SECRET)
+    masked = redactor.redact(f"before {encoded} after")
+    assert "[REDACTED:user_a password]" in masked
+    assert masked.startswith("before ")
+    assert masked.endswith(" after")
+    assert SECRET not in masked
+    # At most the few base64 characters shared with the neighbours survive.
+    assert len(masked) < len("before [REDACTED:user_a password] after") + 14
+
+
+def test_redaction_of_codes_respects_longer_numbers() -> None:
+    redactor = Redactor()
+    redactor.add("123456", "code", code=True)
+    assert redactor.redact("otp=123456&id=91234567") == "otp=[REDACTED:code]&id=91234567"
+
+
+def test_redaction_masks_the_longest_secret_whole() -> None:
+    redactor = Redactor()
+    redactor.add("hunter22", "a")
+    redactor.add("hunter22-extended", "b")
+    assert redactor.redact("x hunter22-extended") == "x [REDACTED:b]"
+
+
+def test_redaction_keeps_json_structure() -> None:
+    redactor = Redactor()
+    redactor.add("status", "password")
+    text = json.dumps({"status": "completed", "note": "it is status"})
+    assert json.loads(redactor.redact_json(text)) == {
+        "status": "completed",
+        "note": "it is [REDACTED:password]",
+    }
+
+
+def test_marker_never_contains_the_secret() -> None:
+    redactor = Redactor()
+    redactor.add("admin", "admin password")
+    assert redactor.redact("login admin") == "login [REDACTED]"
+
+
+# --- secret references ----------------------------------------------------
+
+
+def test_env_reference(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("APP_PW", "value-1")
+    assert resolve("env:APP_PW", base_dir=tmp_path) == "value-1"
+    monkeypatch.delenv("APP_PW")
+    with pytest.raises(SecretError, match="APP_PW is not set"):
+        resolve("env:APP_PW", base_dir=tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_file_reference_needs_private_permissions(tmp_path: Path) -> None:
+    file = tmp_path / "pw"
+    file.write_text("from-file\n", encoding="utf-8")
+    file.chmod(0o640)
+    with pytest.raises(SecretError, match="chmod 600"):
+        resolve("file:pw", base_dir=tmp_path)
+    file.chmod(0o600)
+    assert resolve(f"file:{file}", base_dir=tmp_path) == "from-file"
+    with pytest.raises(SecretError, match="not a regular file"):
+        resolve(f"file:{tmp_path}", base_dir=tmp_path)
+
+
+def test_keychain_reference(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **_kwargs: Any) -> Any:
+        calls.append(command)
+        found = command[5] == "ai-raider.local.APP_PW"
+        return subprocess.CompletedProcess(command, 0 if found else 44, "from-keychain\n", "")
+
+    monkeypatch.setenv("USER", "tester")
+    monkeypatch.setattr(secret_refs.subprocess, "run", run)
+    monkeypatch.setattr(secret_refs.platform, "system", lambda: "Darwin")
+    assert resolve("keychain:APP_PW", base_dir=tmp_path) == "from-keychain"
+    assert calls[0][1:5] == ["find-generic-password", "-a", "tester", "-s"]
+    with pytest.raises(SecretError, match="no item"):
+        resolve("keychain:OTHER", base_dir=tmp_path)
+    monkeypatch.setattr(secret_refs.platform, "system", lambda: "Linux")
+    with pytest.raises(SecretError, match="only on macOS"):
+        resolve("keychain:APP_PW", base_dir=tmp_path)
+
+
+def test_short_secret_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("APP_PW", "abc")
+    with pytest.raises(SecretError, match="shorter than 4"):
+        resolve("env:APP_PW", base_dir=tmp_path)
+
+
+# --- scope ----------------------------------------------------------------
+
+
+def test_origins() -> None:
+    assert scope.parse_origin("HTTPS://App.Example.com:443/x") == "https://app.example.com"
+    assert scope.sandbox_side("http://127.0.0.1") == "http://host.docker.internal"
+    assert scope.host_side("http://host.docker.internal:3000") == "http://localhost:3000"
+    for bad in ("app.example.com", "ftp://x", "https://good.example@evil.example", "http://a\\b"):
+        with pytest.raises(scope.ScopeError):
+            scope.parse_origin(bad)
+    targets = ["https://example.com"]
+    assert scope.is_covered_by("https://api.example.com", targets)
+    assert not scope.is_covered_by("https://notexample.com", targets)
+
+
+def test_policy_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without the package there is no policy.
+    monkeypatch.setattr(scope, "_POLICY_PACKAGE", "airaider.no_such_package")
+    assert scope.policy_allows("https://a.example/")
+    with pytest.raises(scope.ScopeError, match="no engagement policies"):
+        scope.activate_policy("x.yaml")
+    # With it, its answer counts.
+    package = types.ModuleType("airaider.fake_policy")
+    package.is_url_allowed = lambda url: "allowed" in url  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "airaider.fake_policy", package)
+    monkeypatch.setattr(scope, "_POLICY_PACKAGE", "airaider.fake_policy")
+    assert scope.policy_allows("https://allowed.example/")
+    assert not scope.policy_allows("https://other.example/")
+
+
+def test_broken_policy_package_does_not_mean_no_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(_name: str) -> Any:
+        raise ModuleNotFoundError("No module named 'yaml2'", name="yaml2")
+
+    monkeypatch.setattr(scope.importlib, "import_module", fail)
+    with pytest.raises(ModuleNotFoundError):
+        scope.policy_allows("https://a.example/")
+
+
+# --- profile --------------------------------------------------------------
+
+GOOD = """
+version: 1
+origin: https://app.example.com
+check: {url: /me, text: Signed in}
+identities:
+  user_a:
+    role: customer
+    owns: [order 1001]
+    auth: {method: form, login_url: /login, username: a@example.com, password: "env:APP_PW"}
+"""
+
+
+def _load(tmp_path: Path, text: str) -> Any:
+    file = tmp_path / "auth.yaml"
+    file.write_text(text, encoding="utf-8")
+    file.chmod(0o600)
+    return load_profile(file)
+
+
+def test_profile_loads_and_registers_secrets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("APP_PW", "value-12345")
+    profile = _load(tmp_path, GOOD)
+    identity = profile.identities["user_a"]
+    assert identity.check_url == "https://app.example.com/me"
+    assert identity.max_login_attempts == 3
+    assert "value-12345" not in repr(profile)
+    assert redact("got value-12345") == "got [REDACTED:user_a password]"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("role: customer", "role: customer\n    rolee: x", "rolee: Extra inputs"),
+        ("version: 1", "version: 1\ntypo: 1", "typo: Extra inputs"),
+        ("username: a@example.com", "username: a, pasword: x", "pasword: Extra inputs"),
+        ("version: 1", "version: 2", "version"),
+        ('"env:APP_PW"', "value-12345", "must be a reference"),
+        ('"env:APP_PW"', '"plain:value-12345"', "allow_plaintext_secrets"),
+        ("check: {url: /me, text: Signed in}", "", "has no check"),
+        ("{url: /me,", "{url: 'https://evil.example/me',", "check.url is on https://evil"),
+        ("login_url: /login", "login_url: '//evil.example/login'", "login_url is on"),
+        ("user_a:", "'user a':", "identity names"),
+        ("method: form", "method: magic", "method"),
+        ("user_a:", "anonymous:", "belongs to the identity anonymous"),
+        ("version: 1", "version: 1\nversion: 1", "duplicate key"),
+        ("version: 1", "version: 1\nbad: [value-12345", "not valid YAML"),
+    ],
+)
+def test_profile_errors_are_clear_and_quote_no_secret(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    monkeypatch.setenv("APP_PW", "value-12345")
+    assert old in GOOD
+    with pytest.raises(ProfileError) as error:
+        _load(tmp_path, GOOD.replace(old, new, 1))
+    assert message in str(error.value)
+    assert "value-12345" not in str(error.value)
+    assert error.value.__cause__ is None
+
+
+def test_plaintext_needs_opt_in_and_a_private_file(tmp_path: Path) -> None:
+    text = GOOD.replace('"env:APP_PW"', '"plain:value-12345"') + "allow_plaintext_secrets: true\n"
+    assert _load(tmp_path, text).identities["user_a"].secrets["password"] == "value-12345"
+    (tmp_path / "auth.yaml").chmod(0o644)
+    with pytest.raises(ProfileError, match="chmod 600"):
+        load_profile(tmp_path / "auth.yaml")
+
+
+def test_password_inside_an_identity_name_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("APP_PW", "user")
+    with pytest.raises(ProfileError, match="rename the identity"):
+        _load(tmp_path, GOOD)

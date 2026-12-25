@@ -150,8 +150,8 @@ Examples:
         help="Custom instructions for the penetration test. This can be "
         "specific vulnerability types to focus on (e.g., 'Focus on IDOR and XSS'), "
         "testing approaches (e.g., 'Perform thorough authentication testing'), "
-        "test credentials (e.g., 'Use the following credentials to access the app: "
-        "admin:password123'), "
+        "test credentials (prefer --auth-profile: text given here is stored in the run and "
+        "sent to the model), "
         "or areas of interest (e.g., 'Check login API endpoint for security issues').",
     )
 
@@ -161,6 +161,16 @@ Examples:
         help="Path to a file containing detailed custom instructions for the penetration test. "
         "Use this option when you have lengthy or complex instructions saved in a file "
         "(e.g., '--instruction-file ./detailed_instructions.txt').",
+    )
+
+    parser.add_argument(
+        "--auth-profile",
+        dest="auth_profile",
+        type=str,
+        metavar="PATH",
+        help="YAML file with the test identities of the application (roles, login methods, "
+        "references to secrets). Every identity is checked before the scan. Keeps passwords "
+        "out of --instruction, prompts and reports. Try it with 'ai-raider auth-check'.",
     )
 
     parser.add_argument(

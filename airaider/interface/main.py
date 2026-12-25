@@ -68,6 +68,7 @@ logger = logging.getLogger(__name__)
 _ROOT_SUBCOMMAND_HELP = """
 Additional commands:
   ai-raider auth ...           Manage model-subscription sign-in
+  ai-raider auth-check ...     Try the test accounts of an --auth-profile file
   ai-raider view [RUN]         View a completed or running scan
   ai-raider findings ...       List findings and record triage decisions
   ai-raider compare OLD NEW    Compare the findings of two runs
@@ -467,8 +468,9 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     """Exit code of a headless scan that ended without an error.
 
     2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
-    scan paused with work left, 0 otherwise; the first that applies wins. Triage
-    decides which findings count at all, and ``--fail-on`` then asks how severe they are.
+    scan paused with work left or a test identity did not work, 0 otherwise; the first
+    that applies wins. Triage decides which findings count at all, and ``--fail-on`` then
+    asks how severe they are.
     A withdrawn report is no longer among the findings, so it never counts.
     """
     from airaider.interface.retest_cli import EXIT_INCONCLUSIVE
@@ -489,8 +491,10 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
         result["verdict"] == VERDICT_INCONCLUSIVE for result in retest.results(completed=completed)
     ):
         return EXIT_INCONCLUSIVE
-    # An unfinished scan must never look like a clean one.
-    return 1 if is_paused(report_state.run_record) else 0
+    # An unfinished scan must never look like a clean one, nor one that lost its login.
+    authentication = report_state.run_record.get("authentication") or {}
+    incomplete = authentication.get("complete") is False
+    return 1 if incomplete or is_paused(report_state.run_record) else 0
 
 
 def main() -> None:
@@ -520,6 +524,12 @@ def main() -> None:
         from airaider.interface.auth_cli import run_auth
 
         sys.exit(run_auth(sys.argv[2:]))
+
+    # `ai-raider auth-check` logs in to the application under test, not to a model.
+    if len(sys.argv) > 1 and sys.argv[1] == "auth-check":
+        from airaider.authn.cli import run_auth_check
+
+        sys.exit(run_auth_check(sys.argv[2:]))
 
     # `ai-raider findings` and `ai-raider compare` only read and annotate finished runs.
     if len(sys.argv) > 1 and sys.argv[1] in ("findings", "compare"):
@@ -566,6 +576,10 @@ def main() -> None:
     from airaider.interface.retest_cli import activate_retest
 
     activate_retest(args)
+
+    from airaider.authn.run import activate_auth
+
+    activate_auth(args)
 
     if args.non_interactive:
         _bootstrap_scan(args)

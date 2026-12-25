@@ -11,6 +11,7 @@ from airaider.interface.terminal_text import has_terminal_control, sanitize_term
 
 _ROOT_COMMANDS = (
     "auth",
+    "auth-check",
     "view",
     "findings",
     "compare",
