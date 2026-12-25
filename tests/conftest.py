@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
+from airaider.core import paths
 from airaider.engagement import set_active_policy
+from airaider.report.i18n import set_report_lang
+from airaider.report.state import set_global_report_state
 
 
 if TYPE_CHECKING:
@@ -54,3 +59,38 @@ def _no_active_engagement() -> Iterator[None]:
     """Keep one test's engagement policy from restricting the next."""
     yield
     set_active_policy(None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runs_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """Keep the suite from writing run directories into the developer's checkout.
+
+    Run directories resolve against the working directory, so any test that saves
+    a ``ReportState`` without changing directory first used to leave a
+    ``run-<id>`` folder in the repository's own ``ai-raider_runs/``. Such a folder
+    looks like an unfinished scan and can be picked up as "the latest run".
+
+    While the working directory is still the one pytest was started from, the path
+    helpers see a temporary directory instead. A test that calls ``chdir`` gets
+    the real behaviour in the directory it chose. Patching the helpers' own
+    ``Path`` name covers every module that imported them, and leaves the process
+    working directory alone for tests that read repository files.
+
+    The global report state is reset as well: one left behind by an earlier test
+    resolves its run directory lazily, inside whichever test touches it next. So
+    is the report language, which otherwise makes results depend on test order.
+    """
+    start = Path.cwd()
+    sandbox = tmp_path_factory.mktemp("runs-isolation")
+
+    def _cwd() -> Path:
+        current = Path.cwd()
+        return sandbox if current == start else current
+
+    monkeypatch.setattr(paths, "Path", SimpleNamespace(cwd=_cwd))
+    set_global_report_state(None)
+    set_report_lang(None)
+    yield
+    set_global_report_state(None)

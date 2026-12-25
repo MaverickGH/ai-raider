@@ -11,7 +11,7 @@ metadata:
 
 Entry point for "make my application secure" requests, where the target is not yet a single URL or repo. The job here is to pick the right test per asset, run it, and produce one ranked plan — not to run everything at maximum depth.
 
-Install, LLM setup, and all CLI flags live in the **penetration-testing-with-airaider** skill. Read it first if `airaider --version` fails.
+Install, LLM setup, and all CLI flags live in the **penetration-testing-with-airaider** skill. Read it first if `ai-raider --version` fails.
 
 Only test assets the user owns or is authorized to test. Confirm authorization before the first run, and prefer staging over production, because the agents send real exploit payloads and can change data.
 

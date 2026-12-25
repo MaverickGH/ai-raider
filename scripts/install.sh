@@ -3,7 +3,7 @@
 set -euo pipefail
 
 APP=airaider
-REPO="usestrix/strix"
+REPO="MaverickGH/ai-raider"
 AIRAIDER_IMAGE="ghcr.io/usestrix/strix-sandbox:1.3.0"
 
 MUTED='\033[0;2m'
@@ -107,7 +107,7 @@ check_existing_installation() {
 
     if [ ${#found_paths[@]} -gt 0 ]; then
         for path in "${found_paths[@]}"; do
-            if [[ ! -e "$path" ]] || [[ "$path" == "$INSTALL_DIR/airaider"* ]]; then
+            if [[ ! -e "$path" ]] || [[ "$path" == "$INSTALL_DIR/"* ]]; then
                 continue
             fi
 
@@ -132,8 +132,8 @@ check_existing_installation() {
 check_version() {
     check_existing_installation
 
-    if [[ -x "$INSTALL_DIR/airaider" ]]; then
-        installed_version=$("$INSTALL_DIR/airaider" --version 2>/dev/null | awk '{print $2}' || echo "")
+    if [[ -x "$INSTALL_DIR/ai-raider" ]]; then
+        installed_version=$("$INSTALL_DIR/ai-raider" --version 2>/dev/null | awk '{print $2}' || echo "")
         if [[ "$installed_version" == "$specific_version" ]]; then
             print_message info "${GREEN}✓ AiRaider ${NC}$specific_version${GREEN} already installed${NC}"
             SKIP_DOWNLOAD=true
@@ -161,12 +161,14 @@ download_and_install() {
     echo -e "${MUTED}Extracting...${NC}"
     if [ "$os" = "windows" ]; then
         unzip -q "$filename"
-        mv "airaider-${specific_version}-${target}.exe" "$INSTALL_DIR/airaider.exe"
+        mv "airaider-${specific_version}-${target}.exe" "$INSTALL_DIR/ai-raider.exe"
     else
         tar -xzf "$filename"
-        mv "airaider-${specific_version}-${target}" "$INSTALL_DIR/airaider"
-        chmod 755 "$INSTALL_DIR/airaider"
+        mv "airaider-${specific_version}-${target}" "$INSTALL_DIR/ai-raider"
+        chmod 755 "$INSTALL_DIR/ai-raider"
     fi
+    # Earlier versions of this script installed the binary under this name.
+    rm -f "$INSTALL_DIR/airaider" "$INSTALL_DIR/airaider.exe"
 
     cd - > /dev/null
     rm -rf "$tmp_dir"
@@ -215,7 +217,7 @@ add_to_path() {
     elif [[ -w $config_file ]]; then
         echo -e "\n# airaider" >> "$config_file"
         echo "$command" >> "$config_file"
-        print_message info "${MUTED}Successfully added ${NC}airaider ${MUTED}to \$PATH in ${NC}$config_file"
+        print_message info "${MUTED}Successfully added ${NC}ai-raider ${MUTED}to \$PATH in ${NC}$config_file"
     else
         print_message warning "Manually add the directory to $config_file (or similar):"
         print_message info "  $command"
@@ -292,24 +294,17 @@ setup_path() {
 verify_installation() {
     export PATH="$INSTALL_DIR:$PATH"
 
-    local which_airaider=$(which airaider 2>/dev/null || echo "")
+    local which_ai_raider=$(which ai-raider 2>/dev/null || echo "")
 
-    if [[ "$which_airaider" != "$INSTALL_DIR/airaider" && "$which_airaider" != "$INSTALL_DIR/airaider.exe" ]]; then
-        if [[ -n "$which_airaider" ]]; then
-            echo -e "${YELLOW}⚠ Found conflicting airaider at: ${NC}$which_airaider"
-            echo -e "${MUTED}Attempting to remove...${NC}"
-
-            if rm -f "$which_airaider" 2>/dev/null; then
-                echo -e "${GREEN}✓ Removed conflicting installation${NC}"
-            else
-                echo -e "${YELLOW}Could not remove automatically.${NC}"
-                echo -e "${MUTED}Please remove manually: ${NC}rm $which_airaider"
-            fi
+    if [[ "$which_ai_raider" != "$INSTALL_DIR/ai-raider" && "$which_ai_raider" != "$INSTALL_DIR/ai-raider.exe" ]]; then
+        if [[ -n "$which_ai_raider" ]]; then
+            echo -e "${YELLOW}⚠ Found conflicting ai-raider at: ${NC}$which_ai_raider"
+            echo -e "${MUTED}Not removed: it may belong to pip, uv or pipx. Uninstall it there, or put $INSTALL_DIR first in PATH.${NC}"
         fi
     fi
 
-    if [[ -x "$INSTALL_DIR/airaider" ]]; then
-        local version=$("$INSTALL_DIR/airaider" --version 2>/dev/null | awk '{print $2}' || echo "unknown")
+    if [[ -x "$INSTALL_DIR/ai-raider" ]]; then
+        local version=$("$INSTALL_DIR/ai-raider" --version 2>/dev/null | awk '{print $2}' || echo "unknown")
         echo -e "${GREEN}✓ AiRaider ${NC}$version${GREEN} ready${NC}"
     fi
 }
@@ -323,15 +318,7 @@ verify_installation
 check_docker
 
 echo ""
-echo -e "${CYAN}"
-echo "   ███████╗████████╗██████╗ ██╗██╗  ██╗"
-echo "   ██╔════╝╚══██╔══╝██╔══██╗██║╚██╗██╔╝"
-echo "   ███████╗   ██║   ██████╔╝██║ ╚███╔╝ "
-echo "   ╚════██║   ██║   ██╔══██╗██║ ██╔██╗ "
-echo "   ███████║   ██║   ██║  ██║██║██╔╝ ██╗"
-echo "   ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝"
-echo -e "${NC}"
-echo -e "${MUTED}  AI Penetration Testing Agent${NC}"
+echo -e "${CYAN}  AI-Raider${NC} ${MUTED}— AI Penetration Testing Agent${NC}"
 echo ""
 echo -e "${MUTED}To get started:${NC}"
 echo ""
@@ -340,13 +327,11 @@ echo -e "     ${MUTED}export LLM_API_KEY='your-api-key'${NC}"
 echo -e "     ${MUTED}export AIRAIDER_LLM='openai/gpt-5.4'${NC}"
 echo ""
 echo -e "  ${CYAN}2.${NC} Run a penetration test:"
-echo -e "     ${MUTED}airaider --target https://example.com${NC}"
+echo -e "     ${MUTED}ai-raider --target https://example.com${NC}"
 echo ""
 echo -e "${MUTED}For more information visit ${NC}https://github.com/MaverickGH/ai-raider"
 echo -e "${MUTED}Supported models ${NC}https://github.com/MaverickGH/ai-raider#readme"
-echo -e "${MUTED}Join our community ${NC}https://discord.gg/airaider-ai"
-echo ""
-echo -e "${MUTED}Enterprise ${NC}https://github.com/MaverickGH/ai-raider"
+echo -e "${MUTED}Questions and issues ${NC}https://github.com/MaverickGH/ai-raider/issues"
 echo ""
 
 echo -e "${YELLOW}→${NC} Run ${MUTED}source ~/.$(basename $SHELL)rc${NC} or open a new terminal"

@@ -1,0 +1,235 @@
+"""One table for the headless exit code: triage, --fail-on, pause, retest, withdrawal."""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+from datetime import date
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+import pytest
+
+from airaider.interface.pause_notice import resume_command
+from airaider.report.fingerprint import identify_all
+from airaider.report.lifecycle import (
+    RunFilesError,
+    compare_runs,
+    findings_counting_for_exit,
+    load_run,
+    set_active_triage,
+)
+from airaider.report.retest import RetestSession, set_active_retest
+from airaider.report.state import ReportState
+from airaider.report.triage import TriageEntry, TriageStore
+from tests.lifecycle_helpers import make_run, route
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+
+# The package re-exports the function ``main``, which hides the module of that name.
+main = importlib.import_module("airaider.interface.main")
+
+
+@pytest.fixture(autouse=True)
+def _reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.chdir(tmp_path)
+    yield
+    set_active_triage(None)
+    set_active_retest(None)
+
+
+class Case(NamedTuple):
+    name: str
+    code: int
+    #: Findings filed by this run, as "severity" or "severity:triage state".
+    #: The state "withdrawn" means an agent withdrew the report.
+    findings: tuple[str, ...] = ()
+    fail_on: str | None = None
+    status: str = "completed"
+    #: Findings under retest, as "severity[:triage state]" to the agent's verdict.
+    retest: tuple[tuple[str, str], ...] = ()
+    enforcement_lost: bool = False
+
+
+FIXED, VULNERABLE, OPEN = "fixed", "still_vulnerable", "inconclusive"
+
+CASES = [
+    # Ordinary scans.
+    Case("clean", 0),
+    Case("finding", 2, ("low",)),
+    Case("below the threshold", 0, ("low",), "high"),
+    Case("at the threshold", 2, ("high",), "high"),
+    Case("false positive", 0, ("critical:false_positive",)),
+    Case("accepted risk", 0, ("critical:accepted_risk",)),
+    Case("expired risk", 2, ("critical:expired",)),
+    Case("reported again after a fix", 2, ("critical:fixed",)),
+    Case(
+        "triage removes the severe one, threshold the other",
+        0,
+        ("critical:false_positive", "low"),
+        "high",
+    ),
+    Case("triage leaves a severe one", 2, ("critical:false_positive", "high"), "high"),
+    Case("withdrawn", 0, ("critical:withdrawn",)),
+    Case("withdrawn beside a real one", 2, ("critical:withdrawn", "low")),
+    Case("withdrawn beside a minor one", 0, ("critical:withdrawn", "low"), "high"),
+    # Paused scans.
+    Case("paused, clean", 1, status="paused"),
+    Case("paused, finding", 2, ("low",), status="paused"),
+    Case("paused, below the threshold", 1, ("low",), "high", "paused"),
+    Case("paused, triaged out", 1, ("critical:false_positive",), status="paused"),
+    Case("paused, withdrawn", 1, ("critical:withdrawn",), status="paused"),
+    # Retests.
+    Case("retest fixed", 0, retest=(("high", FIXED),)),
+    Case("retest reproduced", 2, retest=(("high", VULNERABLE),)),
+    Case(
+        "retest reproduced below the threshold", 0, (), "critical", retest=(("high", VULNERABLE),)
+    ),
+    Case("retest reproduced, accepted", 0, retest=(("high:accepted_risk", VULNERABLE),)),
+    Case("retest open", 3, retest=(("high", OPEN),)),
+    Case("retest open below the threshold", 3, (), "critical", retest=(("low", OPEN),)),
+    Case("retest without a verdict", 3, retest=(("high", ""),)),
+    Case("retest reproduced beats open", 2, retest=(("high", VULNERABLE), ("low", OPEN))),
+    Case(
+        "retest minor reproduced, one open",
+        3,
+        (),
+        "high",
+        retest=(("low", VULNERABLE), ("low", OPEN)),
+    ),
+    Case("retest fixed, new finding", 2, ("high",), retest=(("high", FIXED),)),
+    Case("retest fixed, new one withdrawn", 0, ("high:withdrawn",), retest=(("high", FIXED),)),
+    # A paused or stopped retest proves no fix.
+    Case("paused retest, claimed fixed", 3, status="paused", retest=(("high", FIXED),)),
+    Case("stopped retest, claimed fixed", 3, status="stopped", retest=(("high", FIXED),)),
+    Case("paused retest, reproduced", 2, status="paused", retest=(("high", VULNERABLE),)),
+    Case("paused retest, all decided", 1, (), "high", "paused", (("low", VULNERABLE),)),
+    # Lost network enforcement beats everything.
+    Case("enforcement lost, clean", 1, enforcement_lost=True),
+    Case("enforcement lost, finding", 1, ("critical",), enforcement_lost=True),
+    Case("enforcement lost, paused", 1, ("low",), status="paused", enforcement_lost=True),
+    Case("enforcement lost, fixed", 1, retest=(("high", FIXED),), enforcement_lost=True),
+    Case("enforcement lost, reproduced", 1, retest=(("high", VULNERABLE),), enforcement_lost=True),
+    Case("enforcement lost, open", 1, retest=(("high", OPEN),), enforcement_lost=True),
+]
+
+
+def _build(specs: list[str], prefix: str) -> tuple[list[dict[str, Any]], list[TriageEntry], str]:
+    """Findings at different places, the decisions about them, and the withdrawn id."""
+    parts = [(*spec.split(":"), "")[:2] for spec in specs]
+    findings = [
+        route(f"{prefix}-{n:04d}", severity=severity, endpoint=f"/{prefix}/{'abc'[n - 1]}")
+        for n, (severity, _) in enumerate(parts, 1)
+    ]
+    entries: list[TriageEntry] = []
+    withdrawn = ""
+    for finding, identity, (_, state) in zip(findings, identify_all(findings), parts, strict=True):
+        if state == "withdrawn":
+            withdrawn = finding["id"]
+        elif state:
+            expires = {"expired": date(2020, 1, 1), "accepted_risk": date(2999, 1, 1)}.get(state)
+            entries.append(
+                TriageEntry(
+                    fingerprint=identity.fingerprint,
+                    state="accepted_risk" if state == "expired" else state,
+                    reason="decided",
+                    author="tester",
+                    decided=date(2020, 1, 1),
+                    identity=identity,
+                    expires=expires,
+                )
+            )
+    return findings, entries, withdrawn
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
+def test_exit_code(case: Case, tmp_path: Path) -> None:
+    state = ReportState("run")
+    state.vulnerability_reports, entries, withdrawn = _build(list(case.findings), "vuln")
+    old, old_entries, _ = _build([spec for spec, _ in case.retest], "old")
+
+    store = TriageStore(tmp_path / "triage.yaml")
+    for entry in [*entries, *old_entries]:
+        store.put(entry)
+    set_active_triage(store)
+
+    if old:
+        session = RetestSession(original_run={"run_name": "orig"}, findings=old, run_name="run")
+        for finding, (_, verdict) in zip(old, case.retest, strict=True):
+            if verdict:
+                recorded = session.record(
+                    finding["id"],
+                    verdict=verdict,
+                    evidence="repeated the proof of concept",
+                    control_evidence="normal use still works",
+                    target_reached=True,
+                )
+                assert recorded["success"], recorded
+        set_active_retest(session)
+    if withdrawn:
+        assert state.delete_vulnerability_report(withdrawn, delete_reason="disproved")
+    if case.enforcement_lost:
+        state.mark_untrustworthy("network_enforcement_lost", "the gateway is gone")
+    state.save_run_data(status=case.status)
+
+    assert main._scan_exit_code(state, case.fail_on) == case.code
+
+
+def _withdrawn_run(tmp_path: Path, name: str, findings: list[dict[str, Any]]) -> Path:
+    deleted = {"id": "vuln-0009", "title": "Not a bug", "reason": "the input is escaped"}
+    return make_run(tmp_path, name, findings, record={"deleted_vulnerability_reports": [deleted]})
+
+
+def test_withdrawn_report_in_a_stale_index_is_not_a_finding(tmp_path: Path) -> None:
+    run = load_run(_withdrawn_run(tmp_path, "orig", [route(), route("vuln-0009")]))
+
+    assert [finding["id"] for finding in run.findings] == ["vuln-0001"]
+    assert [finding["id"] for finding in findings_counting_for_exit(run.findings)] == ["vuln-0001"]
+
+
+def test_compare_names_what_was_withdrawn_instead_of_calling_it_gone(tmp_path: Path) -> None:
+    old = load_run(make_run(tmp_path, "old", [route()]))
+    new = load_run(_withdrawn_run(tmp_path, "new", [route(), route("vuln-0009", endpoint="/x")]))
+
+    result = compare_runs(old, new)
+
+    assert result["summary"] == {
+        "new": 0,
+        "still_present": 1,
+        "possible_match": 0,
+        "not_observed": 0,
+    }
+    [caveat] = [text for text in result["caveats"] if "withdrew" in text]
+    assert "new run" in caveat
+    assert "vuln-0009" in caveat
+    assert "the input is escaped" in caveat
+
+
+def test_withdrawn_report_cannot_be_retested(tmp_path: Path) -> None:
+    run = load_run(_withdrawn_run(tmp_path, "orig", [route()]))
+
+    assert [finding["id"] for finding in RetestSession.plan(run).findings] == ["vuln-0001"]
+    with pytest.raises(RunFilesError, match="withdrew vuln-0009 as disproved"):
+        RetestSession.plan(run, ["vuln-0009"])
+
+
+def test_run_whose_only_report_was_withdrawn_has_nothing_to_retest(tmp_path: Path) -> None:
+    state = ReportState("orig")
+    state.vulnerability_reports = [route()]
+    state.save_run_data()
+    state.delete_vulnerability_report("vuln-0001", delete_reason="disproved")
+
+    with pytest.raises(RunFilesError, match="no recorded findings"):
+        RetestSession.plan(load_run(tmp_path / "ai-raider_runs" / "orig"))
+
+
+def test_resume_command_keeps_the_gate(tmp_path: Path) -> None:
+    args = argparse.Namespace(run_name="r", fail_on="high", triage_file=str(tmp_path / "t.yaml"))
+
+    command = resume_command(args, "provider_quota")
+
+    assert "--fail-on high" in command
+    assert f"--triage-file {tmp_path / 't.yaml'}" in command

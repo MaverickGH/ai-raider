@@ -155,7 +155,7 @@ The gateway is the sandbox's only way out. If it crashes or is killed, nothing g
 | The Docker daemon restarts | The containers stop and have no restart policy, so they stay down. With Docker's `live-restore` they keep running under the same rules. The scan stops if Docker does not answer for a minute |
 | AI-Raider is killed | The gateway keeps enforcing the policy until the window closes or the next run removes it |
 
-Continue such a scan with `--resume`: it builds a new gateway. Do not start a stopped gateway container by hand.
+Continue such a scan with `--resume`: it builds a new gateway. The run keeps the status `failed` and exit code `1`, and `ai-raider retest` and `ai-raider compare` never read it as proof of a fix, because part of what was recorded in it may come from dead connections. For a clean result start a new run. Do not start a stopped gateway container by hand.
 
 ### What the boundary does not cover
 

@@ -18,8 +18,8 @@ description: "Contribute to AiRaider development"
 <Steps>
   <Step title="Clone the repository">
     ```bash
-    git clone https://github.com/usestrix/strix.git
-    cd airaider
+    git clone https://github.com/MaverickGH/ai-raider.git
+    cd ai-raider
     ```
   </Step>
   <Step title="Install dependencies">
@@ -39,7 +39,7 @@ description: "Contribute to AiRaider development"
   </Step>
   <Step title="Run AiRaider">
     ```bash
-    uv run airaider --target https://example.com
+    uv run ai-raider --target https://example.com
     ```
   </Step>
 </Steps>
@@ -63,7 +63,7 @@ Skills are specialized knowledge packages that enhance agent capabilities. They 
 1. **Create an issue first** — Describe the problem or feature
 2. **Fork and branch** — Work from `main`
 3. **Make changes** — Follow existing code style
-4. **Write tests** — Ensure coverage for new features
+4. **Write tests** — Ensure coverage for new features. Run directories created by tests go to a temporary directory (see `tests/conftest.py`), not to `ai-raider_runs/`
 5. **Run checks** — `make check-all` should pass
 6. **Submit PR** — Link to issue and provide context
 
@@ -96,18 +96,15 @@ sidecar.
 Include:
 
 - Python version and OS
-- AiRaider version (`airaider --version`)
+- AiRaider version (`ai-raider --version`)
 - LLM being used
 - Full error traceback
 - Steps to reproduce
 
 ## Community
 
-<CardGroup cols={2}>
-  <Card title="Discord" icon="discord" href="https://discord.gg/airaider-ai">
-    Join the community for help and discussion.
-  </Card>
-  <Card title="GitHub Issues" icon="github" href="https://github.com/usestrix/strix/issues">
+<CardGroup cols={1}>
+  <Card title="GitHub Issues" icon="github" href="https://github.com/MaverickGH/ai-raider/issues">
     Report bugs and request features.
   </Card>
 </CardGroup>

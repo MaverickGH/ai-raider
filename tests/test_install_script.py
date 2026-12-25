@@ -119,14 +119,22 @@ def test_installer_downloads_and_runs_linux_arm64_release(tmp_path: Path) -> Non
         archive_path,
         mock_bin,
     )
+    old_binary = home_path / ".airaider/bin/airaider"
+    old_binary.parent.mkdir(parents=True)
+    _write_executable(old_binary, "#!/bin/sh\n")
 
     result = _run_installer(repository_root, environment)
 
     assert result.returncode == 0, result.stderr
+    assert not old_binary.exists()
     expected_filename = f"airaider-{RELEASE_VERSION}-{RELEASE_TARGET}.tar.gz"
-    assert expected_filename in curl_log_path.read_text(encoding="utf-8")
+    downloaded = curl_log_path.read_text(encoding="utf-8")
+    assert (
+        f"https://github.com/MaverickGH/ai-raider/releases/download/v{RELEASE_VERSION}/"
+        f"{expected_filename}"
+    ) in downloaded
 
-    installed_binary = home_path / ".airaider/bin/airaider"
+    installed_binary = home_path / ".airaider/bin/ai-raider"
     installed_result = subprocess.run(  # noqa: S603
         [str(installed_binary), "--version"],
         capture_output=True,

@@ -259,6 +259,7 @@ def build_sarif_report(
 
     if coverage:
         _append_coverage(coverage, rules_by_id, rule_index_by_id, results)
+    _complete_suppressions(vulnerability_reports, results)
 
     driver: dict[str, Any] = {
         "name": TOOL_NAME,
@@ -497,6 +498,14 @@ def _build_result(
     fp = _primary_fingerprint(rule_id, report, locations, is_synthetic=is_synthetic)
     if fp:
         result["partialFingerprints"] = {"primaryLocationLineHash": fp}
+    lifecycle_fp = _string_value(report.get("fingerprint"))
+    if lifecycle_fp:
+        # The identity used by triage and `ai-raider compare`. It sits beside the hash
+        # above, which GitHub already keys existing alerts on.
+        result.setdefault("partialFingerprints", {})["airaiderFinding/v1"] = lifecycle_fp
+    suppressions = build_suppressions(report)
+    if suppressions:
+        result["suppressions"] = suppressions
     # File-independent class fingerprint as a sibling property: lets
     # downstream tooling carry "won't fix" / "false positive"
     # determinations across file rename refactors where the primary
@@ -505,6 +514,32 @@ def _build_result(
     class_fp = _class_fingerprint(rule_id, report)
     result["properties"] = _result_properties(report, class_fp, is_synthetic=is_synthetic)
     return result
+
+
+def _complete_suppressions(reports: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+    """SARIF 2.1.0 section 3.27.23: either every result states its suppressions or none."""
+    if any("triage" in report for report in reports):
+        for result in results:
+            result.setdefault("suppressions", [])
+
+
+def build_suppressions(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """SARIF ``suppressions`` for a finding a person has triaged out."""
+    triage = report.get("triage")
+    if not isinstance(triage, dict) or triage.get("active") is not False:
+        return []
+    return [
+        {
+            "kind": "external",
+            "status": "accepted",
+            "justification": f"{triage.get('state')}: {triage.get('reason')}",
+            "properties": {
+                key: triage[key]
+                for key in ("state", "author", "date", "expires", "fingerprint")
+                if triage.get(key)
+            },
+        }
+    ]
 
 
 def _result_properties(
@@ -551,6 +586,7 @@ def _result_properties(
         "confidence_rationale",
         "severity_change_conditions",
         "fix_verification",
+        "triage",
     ):
         value = report.get(key)
         if value not in (None, ""):
@@ -600,10 +636,16 @@ def _build_fixes(report: dict[str, Any]) -> list[dict[str, Any]] | None:
         if not isinstance(location, dict):
             continue
         file_path = _string_value(location.get("file"))
-        fix_before = _string_value(location.get("fix_before"))
-        fix_after = _string_value(location.get("fix_after"))
+        # fix_after replaces whole lines verbatim, so keep leading indentation
+        # (significant in Python/YAML); only blank values are rejected.
+        fix_before = location.get("fix_before")
+        fix_after = location.get("fix_after")
         start_line = location.get("start_line")
-        if not (file_path and fix_before and fix_after):
+        if not file_path:
+            continue
+        if not (isinstance(fix_before, str) and fix_before.strip()):
+            continue
+        if not (isinstance(fix_after, str) and fix_after.strip()):
             continue
         if type(start_line) is not int or start_line < 1:
             continue

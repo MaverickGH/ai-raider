@@ -16,7 +16,7 @@ from rich.text import Text
 
 from airaider.config import codex, load_settings, persist_current
 from airaider.core.paths import run_dir_for
-from airaider.interface.cli_args import parse_arguments
+from airaider.interface.cli_args import FAIL_ON_SEVERITIES, parse_arguments
 from airaider.interface.environment import (
     check_docker_installed,
     pull_docker_image,
@@ -26,6 +26,7 @@ from airaider.interface.interactive import (
     InteractiveSetupUnavailableError,
     run_tui,
 )
+from airaider.interface.pause_notice import is_paused, pause_notice
 from airaider.interface.scan_setup import (
     ModelConnectionError,
     preflight_model_connection,
@@ -69,6 +70,9 @@ _ROOT_SUBCOMMAND_HELP = """
 Additional commands:
   ai-raider auth ...           Manage model-subscription sign-in
   ai-raider view [RUN]         View a completed or running scan
+  ai-raider findings ...       List findings and record triage decisions
+  ai-raider compare OLD NEW    Compare the findings of two runs
+  ai-raider retest RUN         Verify the findings of a run again
   ai-raider completions SHELL  Generate zsh, bash, or fish tab completion
 """
 
@@ -268,10 +272,14 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     scan_completed = False
     if report_state:
         scan_completed = report_state.run_record.get("status") == "completed"
+    paused = bool(report_state and is_paused(report_state.run_record))
 
     completion_text = Text()
     if scan_completed:
         completion_text.append("Penetration test completed", style="bold #22c55e")
+    elif paused and report_state:
+        completion_text.append("SCAN PAUSED", style="bold #eab308")
+        completion_text.append(f"\n\n{pause_notice(args, report_state.run_record)}")
     else:
         completion_text.append("SESSION ENDED", style="bold #eab308")
 
@@ -307,12 +315,12 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     view_text.append(f"ai-raider view {args.run_name}", style="#22c55e")
     panel_parts.extend(["\n", view_text])
 
-    if not scan_completed:
+    if not scan_completed and not paused:
         resume_text = Text()
         resume_text.append("\n")
         resume_text.append("Resume", style="dim")
         resume_text.append("  ")
-        resume_text.append(f"airaider --resume {args.run_name}", style="#22c55e")
+        resume_text.append(f"ai-raider --resume {args.run_name}", style="#22c55e")
         panel_parts.extend(["\n", resume_text])
 
     panel_content = Text.assemble(*panel_parts)
@@ -334,6 +342,30 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     console.print()
     if not args.non_interactive:
         notify_update(console)
+
+
+def findings_fail_build(reports: list[dict[str, Any]], fail_on: str | None) -> bool:
+    """Whether headless findings should exit 2 under the ``--fail-on`` threshold.
+
+    With no threshold any finding fails. Otherwise a finding fails when its
+    severity is at or above the threshold. A severity outside the known scale
+    fails too, so a gate never passes on a value it cannot rank. ``none`` is a
+    known level below ``info`` and only fails without a threshold.
+    """
+    if not reports:
+        return False
+    if fail_on is None:
+        return True
+    threshold = FAIL_ON_SEVERITIES.index(fail_on)
+    for report in reports:
+        severity = str(report.get("severity") or "").strip().lower()
+        if severity == "none":
+            continue
+        if severity not in FAIL_ON_SEVERITIES:
+            return True
+        if FAIL_ON_SEVERITIES.index(severity) <= threshold:
+            return True
+    return False
 
 
 def _print_error_panel(title: str, message: str) -> None:
@@ -404,6 +436,10 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
     persist_current()
     try:
         prepare_run(args)
+        if getattr(args, "retest_session", None) is not None:
+            from airaider.interface.retest_cli import begin_retest
+
+            begin_retest(args)
     except ValueError as e:
         report_error("scan_preparation_failed", e)
         _print_error_panel("SCAN PREPARATION FAILED", str(e))
@@ -414,6 +450,62 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
 def warn_unenforced_scope(targets_info: list[dict[str, Any]]) -> None:
     if warning := unenforced_scope_warning(targets_info):
         Console(stderr=True).print(warning, style="yellow", markup=False, soft_wrap=True)
+
+
+def _load_triage(args: argparse.Namespace) -> None:
+    """Load triage decisions before anything runs; a bad file stops the scan."""
+    from airaider.report.lifecycle import set_active_triage
+    from airaider.report.triage import TriageError, find_triage
+
+    try:
+        store = find_triage(getattr(args, "triage_file", None))
+    except TriageError as exc:
+        _print_error_panel("TRIAGE FILE NOT USABLE", str(exc))
+        sys.exit(1)
+    set_active_triage(store)
+    if store is not None and args.non_interactive:
+        Console().print(
+            f"Using triage file {store.path} ({len(store.entries)} decision(s))", markup=False
+        )
+
+
+def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
+    """Exit code of a headless scan that ended without an error.
+
+    1 when network enforcement was lost, whatever else happened: the targets were out of
+    reach, so neither the findings nor their absence describe them. Otherwise
+    2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
+    scan paused with work left, 0 otherwise; the first that applies wins. Triage
+    decides which findings count at all, and ``--fail-on`` then asks how severe they are.
+    A withdrawn report is no longer among the findings, so it never counts.
+    """
+    from airaider.engagement.run import enforcement_was_lost
+    from airaider.interface.retest_cli import EXIT_INCONCLUSIVE
+    from airaider.report.lifecycle import (
+        active_triage,
+        findings_counting_for_exit,
+        proves_absence,
+    )
+    from airaider.report.retest import VERDICT_INCONCLUSIVE, active_retest
+
+    if enforcement_was_lost(report_state.run_record):
+        return 1
+    triage = active_triage()
+    # Only a completed run can prove a fix, so a paused retest leaves its claims open.
+    completed = proves_absence(report_state.run_record)
+    retest = active_retest(report_state.run_name)
+    counting = findings_counting_for_exit(list(report_state.vulnerability_reports), triage)
+    if retest is not None:
+        reproduced = retest.still_vulnerable(completed=completed)
+        counting += findings_counting_for_exit(reproduced, triage)
+    if findings_fail_build(counting, fail_on):
+        return 2
+    if retest is not None and any(
+        result["verdict"] == VERDICT_INCONCLUSIVE for result in retest.results(completed=completed)
+    ):
+        return EXIT_INCONCLUSIVE
+    # An unfinished scan must never look like a clean one.
+    return 1 if is_paused(report_state.run_record) else 0
 
 
 def main() -> None:
@@ -444,6 +536,13 @@ def main() -> None:
 
         sys.exit(run_auth(sys.argv[2:]))
 
+    # `ai-raider findings` and `ai-raider compare` only read and annotate finished runs.
+    if len(sys.argv) > 1 and sys.argv[1] in ("findings", "compare"):
+        from airaider.interface.findings_cli import run_compare, run_findings
+
+        command = run_findings if sys.argv[1] == "findings" else run_compare
+        sys.exit(command(sys.argv[2:]))
+
     # Generate native shell completion scripts before scan argument parsing.
     if len(sys.argv) > 1 and sys.argv[1] in ("completion", "completions"):
         from airaider.interface.completions import run_completions
@@ -452,7 +551,15 @@ def main() -> None:
 
     start_import_warmup()
 
-    args = parse_arguments()
+    if len(sys.argv) > 1 and sys.argv[1] == "retest":
+        # A retest is a scan whose arguments come from an earlier run.
+        from airaider.interface.retest_cli import parse_retest_arguments
+
+        args = parse_retest_arguments(sys.argv[2:])
+    else:
+        args = parse_arguments()
+
+    _load_triage(args)
 
     from airaider.report.i18n import set_report_lang
 
@@ -471,6 +578,10 @@ def main() -> None:
 
     # Everything below imports the scan engine; do not race the warm-up thread.
     wait_for_import_warmup()
+
+    from airaider.interface.retest_cli import activate_retest
+
+    activate_retest(args)
 
     if args.non_interactive:
         _bootstrap_scan(args)
@@ -525,8 +636,8 @@ def main() -> None:
 
     if args.non_interactive:
         report_state = get_global_report_state()
-        if report_state and report_state.vulnerability_reports:
-            sys.exit(2)
+        if report_state and (exit_code := _scan_exit_code(report_state, args.fail_on)):
+            sys.exit(exit_code)
 
 
 if __name__ == "__main__":

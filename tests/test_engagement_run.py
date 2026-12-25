@@ -428,7 +428,7 @@ async def test_shell_tools_refuse_excluded_urls() -> None:
             calls.append(raw)
             return "ran"
 
-        tool: Any = wrap(SimpleNamespace(name="tool", on_invoke_tool=invoke))  # type: ignore[arg-type]
+        tool: Any = wrap(SimpleNamespace(name="tool", description="", on_invoke_tool=invoke))  # type: ignore[arg-type]
         refused = await tool.on_invoke_tool(
             None, json.dumps({field: "curl https://app.example.com/admin"})
         )

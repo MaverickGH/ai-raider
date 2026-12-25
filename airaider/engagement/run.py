@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
 
 RUN_RECORD_KEY = "engagement"
+# Set in run.json for good once a run has lost its enforcement, also if it is resumed.
+ENFORCEMENT_LOST_KEY = "enforcement_lost"
 # How often the wall clock and the gateway are checked during a run.
 _GUARD_POLL_S = 2.0
 _URL_RE = re.compile(r"\b(?:https?|wss?)://[^\s\"'`<>|;)\]}]+", re.IGNORECASE)
@@ -106,6 +108,11 @@ def add_run_record(run_record: dict[str, Any]) -> None:
     policy = get_active_policy()
     if policy is not None:
         run_record[RUN_RECORD_KEY] = policy.run_record()
+
+
+def enforcement_was_lost(run_record: dict[str, Any]) -> bool:
+    """Whether targets were unreachable for part of the run, so that silence proves nothing."""
+    return bool(run_record.get(ENFORCEMENT_LOST_KEY))
 
 
 def refuse_url(url: str) -> str | None:

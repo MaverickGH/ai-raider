@@ -1,0 +1,137 @@
+---
+title: "Findings Lifecycle"
+description: "Triage findings, compare runs and retest fixes"
+---
+
+Every scan is a separate run. These commands connect runs, so you can say what is new,
+what was accepted, and what is really fixed.
+
+| Command | Use it to |
+|---------|-----------|
+| `ai-raider findings list [run]` | See the findings of a run with their state and fingerprint |
+| `ai-raider findings triage <id>...` | Record a decision about findings |
+| `ai-raider compare <old-run> <new-run>` | See what changed between two runs |
+| `ai-raider retest <run>` | Verify recorded findings again after a fix |
+
+A run is a name under `./ai-raider_runs` or a path to a run directory. `findings` uses the
+latest run by default.
+
+## Triage
+
+```bash
+ai-raider findings triage vuln-0003 --state false_positive --reason "Test fixture, not shipped"
+ai-raider findings triage vuln-0004 --state accepted_risk --expires 90d --reason "Internal tool"
+```
+
+Decisions are saved in `.ai-raider/triage.yaml`. Commit it. To use another path, set
+`--triage-file` or `AIRAIDER_TRIAGE_FILE`; for a scan, a file you name must exist.
+
+| State | Effect |
+|-------|--------|
+| `open` | Active |
+| `false_positive` | Does not cause exit code `2` |
+| `accepted_risk` | Does not cause exit code `2` through the `expires` day (UTC), then active again |
+| `fixed` | Active: a finding marked as fixed that shows up again is a regression |
+
+- Findings are never dropped. The JSON, CSV, Markdown, HTML and PDF reports show the state and the
+  reason, and SARIF uses the standard `suppressions` property.
+- Without a triage file, reports and exit codes work as before.
+- The file is read once, before the scan starts. A malformed file stops the scan with exit code `1`.
+- `findings triage` also updates the reports of the run you name. It rewrites the triage file, so
+  comments in it are lost; put explanations in `reason`.
+
+<Warning>
+  Anyone who can change the triage file can stop findings from failing a pipeline. Protect it with
+  code review. When you scan a repository you do not trust, run AI-Raider from another directory or
+  name your own file, because the default path is relative to the current directory.
+</Warning>
+
+## Fingerprints
+
+A fingerprint identifies a finding by what and where it is, not by its title:
+
+| Finding | Fingerprint is built from |
+|---------|---------------------------|
+| Dependency | CVE, ecosystem, package, manifest path |
+| Code | CWE, file, vulnerable lines of code (not line numbers, when a snippet is recorded) |
+| Endpoint | CWE, host, method, path with ids replaced (`/users/{}`), parameter |
+| No location | CWE, host, title |
+
+SARIF carries it as `partialFingerprints["airaiderFinding/v1"]`. The existing
+`primaryLocationLineHash` does not change.
+
+Findings that are close but not certain to be the same are a **possible match**. They stay active,
+and a triage decision is not applied to them. Known limits:
+
+- The affected parameter is not a separate field, so it is read from the text of the finding. If it
+  cannot be found for an injection-type weakness, the title becomes part of the identity.
+- The model can choose a different CWE or location for the same bug. Closely related CWEs give a
+  possible match; a code finding and an endpoint finding for the same bug can look unrelated.
+- Two identical pieces of code in one file cannot be told apart if a run reports only one of them.
+- A code fingerprint does not include the repository. In a run over several repositories, the same
+  code at the same path in two of them looks like one finding.
+- Staging and production are different hosts, so the same bug on both is a possible match.
+
+## Compare
+
+```bash
+ai-raider compare app_1a2b app_3c4d
+ai-raider compare app_1a2b app_3c4d --format markdown --report-lang ru --output diff.md
+```
+
+Formats are `text`, `json` and `markdown`. The result has four groups: new, still present, possible
+match and not observed.
+
+**Not observed does not mean fixed.** Scans do not take the same path twice. For each finding that
+was not observed, the coverage record of the new run says whether its area was tested again, partly
+tested, or not tested. This record is written by the agents themselves. Use a retest to confirm a fix.
+
+## Retest
+
+```bash
+ai-raider retest app_1a2b --max-budget 5
+ai-raider retest app_1a2b --finding vuln-0001 vuln-0004 --instruction "Log in as test:test"
+```
+
+A retest is a headless scan with one task: repeat the recorded proof of concept for each finding. It
+needs Docker and a model like any scan, and it accepts the usual scan options. Its targets are those
+of the original run and cannot be changed. Findings that name another host are not tested.
+Repositories are cloned again, so the default branch is what gets tested.
+
+If the original run got credentials through `--instruction`, pass them again or add
+`--reuse-instruction`.
+
+| Verdict | Meaning |
+|---------|---------|
+| `fixed` | The proof of concept and variants of it fail, the feature itself still works, and the run completed |
+| `still_vulnerable` | The weakness was reproduced |
+| `inconclusive` | Anything else: target unreachable, login failed, budget exhausted, no clear result |
+
+A `fixed` verdict recorded before a run was cut off is published as `inconclusive`. Continue the run
+with `ai-raider --resume <retest-run>`, or start a new retest.
+
+The results are in `retest.json` and in the "Retest results" section of the Markdown, HTML and PDF
+reports. `run.json` of the retest names the original run. The original run is not changed, and the
+triage file is not updated for you.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | Every finding is fixed, triaged out, or below `--fail-on` |
+| 1 | Error, lost network enforcement, or the retest paused after every verdict was decided |
+| 2 | A finding is still vulnerable, or a new one was found, and it counts |
+| 3 | No finding counts, but at least one verdict is inconclusive |
+
+If the original run had an [engagement policy](/usage/engagement), the retest uses the policy recorded
+in that run. When its testing window is over or its file has changed, name the policy to use with
+`--engagement`. A policy for a run that had none is added the same way.
+
+A run that lost its network enforcement proves nothing by its silence. A retest of that kind never says
+`fixed`, and `compare` lists its unseen findings as not tested, also after the run was resumed.
+
+Which findings count, and which code wins, is in [Exit Codes](/usage/cli#exit-codes).
+
+Reports the agents withdrew as disproved are not findings: they never count, cannot be retested, and
+`compare` lists them under its caveats.
+
+Proofs of concept are never run on your machine. They are placed in the sandbox as a data file, and
+only the agent runs them there.

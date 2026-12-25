@@ -27,7 +27,8 @@
               "usage/scan-modes",
               "usage/instructions",
               "usage/engagement",
-              "usage/viewer"
+              "usage/viewer",
+              "usage/findings-lifecycle"
             ]
           },
           {
@@ -81,11 +82,6 @@
           "anchor": "GitHub",
           "href": "https://github.com/MaverickGH/ai-raider",
           "icon": "github"
-        },
-        {
-          "anchor": "Discord",
-          "href": "https://discord.gg/airaider-ai",
-          "icon": "discord"
         }
       ]
     }
@@ -101,8 +97,7 @@
   "footer": {
     "socials": {
       "x": "https://x.com/airaider_ai",
-      "github": "https://github.com/usestrix",
-      "discord": "https://discord.gg/airaider-ai"
+      "github": "https://github.com/MaverickGH/ai-raider"
     }
   },
   "fonts": {

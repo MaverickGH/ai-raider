@@ -39,7 +39,7 @@ For APIs, run the same exercise against the **OWASP API Security Top 10 (2023)**
 Maximum category coverage comes from giving the agents both the source and a running instance, plus credentials at two privilege levels:
 
 ```bash
-airaider -n \
+ai-raider -n \
   -t https://github.com/org/app \
   -t https://staging.example.com \
   --scan-mode deep --max-budget 30 \
