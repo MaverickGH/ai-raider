@@ -33,3 +33,37 @@ Changes: the data was extracted and converted to JSON. In the API Top 10 file so
 broad CWEs are left out. The CWE and risk area tables in the WSTG and ASVS files were
 written by this project and are not part of the OWASP publications. OWASP does not
 endorse this project.
+
+---------------------------------------------------------------------------------
+
+Data from the Common Weakness Enumeration (CWE, https://cwe.mitre.org):
+
+  airaider/report/standards/cwe_parents.json
+      Primary parents of some CWEs in the Research Concepts view (CWE-1000)
+      https://cwe-api.mitre.org/api/v1/
+
+Copyright (c) 2006-2026, The MITRE Corporation. CWE, CWSS, CWRAF, and the CWE logo are
+trademarks of The MITRE Corporation.
+
+CWE is used under the CWE Terms of Use (https://cwe.mitre.org/about/termsofuse.html):
+
+  CWE(TM) is free to use by any organization or individual for any research,
+  development, and/or commercial purposes, per these CWE Terms of Use. Accordingly, The
+  MITRE Corporation hereby grants you a non-exclusive, royalty-free license to use CWE
+  for research, development, and commercial purposes. Any copy you make for such
+  purposes is authorized on the condition that you reproduce MITRE's copyright
+  designation and this license in any such copy. CWE is a trademark of The MITRE
+  Corporation. Please contact cwe@mitre.org if you require further clarification on
+  this issue.
+
+  DISCLAIMERS
+
+  By accessing information through this site you (as "the user") hereby agrees the site
+  and the information is provided on an "as is" basis only without warranty of any kind,
+  express or implied, including but not limited to implied warranties of
+  merchantability, availability, accuracy, noninfringement, or fitness for a particular
+  purpose. Use of this site and the information is at the user's own risk. The user
+  shall comply with all applicable laws, rules, and regulations, and the data source's
+  restrictions, when using the site.
+
+Changes: the parents of the listed CWEs were extracted and converted to JSON.

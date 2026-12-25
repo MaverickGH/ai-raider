@@ -153,7 +153,8 @@ Examples:
         help="Target to test: URL, repository, local directory path, domain name, IP address, "
         "an API spec file (OpenAPI/Swagger .json/.yaml or a Postman collection export), or a "
         "Postman collection by id (postman://<collection-uuid>[?env=<environment-uuid>], needs "
-        "POSTMAN_API_KEY). Local directories are mounted into the sandbox writable. "
+        "POSTMAN_API_KEY). The agents work in a disposable copy of a local directory, unless "
+        "--live-checkout is given. "
         "Can be specified multiple times for multi-target scans. "
         "Fresh runs require --target or --target-list.",
     )

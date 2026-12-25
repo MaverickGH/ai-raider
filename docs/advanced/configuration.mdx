@@ -72,16 +72,8 @@ Configure AiRaider using environment variables or a config file.
   Request timeout in seconds for LLM calls.
 </ParamField>
 
-<ParamField path="AIRAIDER_LLM_MAX_RETRIES" default="5" type="integer">
-  Maximum number of retries for LLM API calls on transient failures.
-</ParamField>
-
 <ParamField path="AIRAIDER_REASONING_EFFORT" default="high" type="string">
   Control thinking effort for reasoning models. Valid values: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Defaults to `medium` for quick scan mode.
-</ParamField>
-
-<ParamField path="AIRAIDER_MEMORY_COMPRESSOR_TIMEOUT" default="30" type="integer">
-  Timeout in seconds for memory compression operations (context summarization).
 </ParamField>
 
 <ParamField path="AIRAIDER_PAUSE_ON_PROVIDER_QUOTA" default="true" type="boolean">
@@ -217,16 +209,6 @@ These settings belong to the check described in [Action approvals](/usage/action
   Runtime backend for the sandbox environment.
 </ParamField>
 
-## Sandbox Configuration
-
-<ParamField path="AIRAIDER_SANDBOX_EXECUTION_TIMEOUT" default="120" type="integer">
-  Maximum execution time in seconds for sandbox operations.
-</ParamField>
-
-<ParamField path="AIRAIDER_SANDBOX_CONNECT_TIMEOUT" default="10" type="integer">
-  Timeout in seconds for connecting to the sandbox container.
-</ParamField>
-
 ## Config File
 
 AiRaider stores configuration in `~/.ai-raider/cli-config.json`. You can also specify a custom config file:
@@ -258,8 +240,7 @@ export LLM_API_KEY="sk-..."
 export EXA_API_KEY="..."
 export PERPLEXITY_API_KEY="pplx-..."
 
-# Optional: Custom timeouts
+# Optional: Custom timeout
 export LLM_TIMEOUT="600"
-export AIRAIDER_SANDBOX_EXECUTION_TIMEOUT="300"
 
 ```
