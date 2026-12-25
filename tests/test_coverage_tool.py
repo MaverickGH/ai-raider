@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 
+from airaider.tools.coverage import tools as coverage_tools
 from airaider.tools.coverage.tools import (
     _list_impl,
     _record_impl,
@@ -17,10 +19,6 @@ from airaider.tools.coverage.tools import (
     hydrate_coverage_from_disk,
     outcome_counts,
 )
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 @pytest.fixture(autouse=True)
@@ -282,3 +280,38 @@ def test_concurrent_records_all_survive_persistence(coverage_store: Path) -> Non
     assert len(persisted) == 8
     hydrate_coverage_from_disk(coverage_store)
     assert len(get_coverage_entries()) == 8
+
+
+@pytest.mark.parametrize("outcome", ["no_issue_found", "ruled_out", "not_applicable"])
+def test_a_check_without_its_tool_is_not_a_clean_result(outcome: str) -> None:
+    evidence = "Not tested: tool unavailable (certipy)"
+
+    rejected = _record(outcome=outcome, evidence=evidence)
+    assert rejected["success"] is False
+    assert "needs_follow_up" in rejected["errors"][0]
+    assert get_coverage_entries() == []
+
+    recorded = _record(outcome="needs_follow_up", evidence=evidence)
+    assert recorded["success"] is True
+    # A later agent that has the tool can close it, but only with other evidence.
+    kwargs = {"entry_id": recorded["entry_id"], "agent_id": None, "agent_name": None}
+    assert _update_impl(outcome=outcome, evidence=evidence, **kwargs)["success"] is False
+    assert _update_impl(outcome=outcome, evidence="Ran certipy find.", **kwargs)["success"] is True
+
+
+def test_the_skills_and_the_ledger_use_the_same_wording() -> None:
+    package = Path(coverage_tools.__file__).resolve().parents[2]
+    names = [
+        "agents/prompts/system_prompt.jinja",
+        "skills/cloud/aws.md",
+        "skills/cloud/azure.md",
+        "skills/cloud/gcp.md",
+        "skills/cloud/kubernetes.md",
+        "skills/reconnaissance/internal_network.md",
+        "skills/technologies/active_directory.md",
+        "skills/technologies/iac_terraform.md",
+        "skills/tooling/opengrep.md",
+    ]
+    for name in names:
+        text = (package / name).read_text(encoding="utf-8")
+        assert coverage_tools._TOOL_UNAVAILABLE in text, name

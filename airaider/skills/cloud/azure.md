@@ -242,13 +242,15 @@ For each finding, include:
 
 ## Tooling
 
+The default sandbox image has neither `az` nor `prowler`; the `-tools` image has both. Check first: `for t in az prowler; do command -v "$t" >/dev/null || echo "missing: $t"; done`. If a tool is missing and neither an installation nor another tool covers the check, record that check with `record_coverage` as `needs_follow_up` and the evidence `not tested: tool unavailable (<tool>)`. A check that did not run is not a clean result.
+
 ### Azure CLI and Microsoft Graph
 
 Use the official Azure CLI for resource context and `az rest` for reviewed ARM/Graph queries not exposed cleanly by a command group. Record CLI/API versions and requested permissions. Broad directory inventory often requires Microsoft Graph application permissions and admin consent; absence of results under a weak token is not proof that objects do not exist.
 
 ### Prowler (Conditional)
 
-[Prowler](https://github.com/prowler-cloud/prowler) provides maintained Azure configuration/compliance checks. Install a reviewed pinned release in an isolated environment:
+[Prowler](https://github.com/prowler-cloud/prowler) provides maintained Azure configuration/compliance checks. If it is not in the image, install a reviewed pinned release in an isolated environment:
 
 ```bash
 python -m pip install 'prowler==<reviewed-version>'

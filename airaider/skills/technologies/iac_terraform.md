@@ -35,6 +35,7 @@ grep -rniE "backend \"(s3|http|azurerm|gcs)\"|source *=|version *=" --include="*
 # tfsec .      checkov -d .      terrascan scan      kube-score / kubesec for manifests
 ```
 
+- Check first: `for t in tfsec checkov terrascan kubesec; do command -v "$t" >/dev/null || echo "missing: $t"; done`. The sandbox has none of these scanners; `trivy config .` is in it and covers Terraform, CloudFormation and Kubernetes manifests. If a tool is missing and neither an installation nor another tool covers the check, record that check with `record_coverage` as `needs_follow_up` and the evidence `not tested: tool unavailable (<tool>)`. A check that did not run is not a clean result.
 - Check VCS history for committed `*.tfstate`, `*.tfvars`, `.env` (secrets persist in git).
 - Identify the state backend and whether it is world/over-broadly readable.
 
