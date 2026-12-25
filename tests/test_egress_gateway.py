@@ -55,9 +55,14 @@ class _Gateway(gateway.Gateway):  # type: ignore[misc]
     ) -> None:
         super().__init__({}, gateway.ScopeState(rules=rules(scope), **state))
         self.zone = zone
+        self.ipv6_only: set[str] = set()
+        self.logged: list[tuple[str, dict[str, Any]]] = []
         self.loaded: list[str] = []
         monkeypatch.setattr(gateway, "load_nft", self.loaded.append)
         monkeypatch.setattr(gateway, "lookup", self._lookup)
+        monkeypatch.setattr(gateway, "has_ipv6", lambda name: name in self.ipv6_only)
+        monkeypatch.setattr(gateway, "EXCLUDED_LOOKUP_TRIES", 1)
+        monkeypatch.setattr(gateway, "log", lambda event, **kw: self.logged.append((event, kw)))
 
     def _lookup(self, name: str) -> list[tuple[str, int]]:
         if name not in self.zone:
@@ -158,6 +163,126 @@ async def test_an_address_shared_with_an_excluded_host_is_closed(
     assert "goto deny" not in opted_in.loaded[-1]
 
 
+CIDR = "scope: {networks: [203.0.113.0/24]}\nexclusions: {hosts: [pay.example.com]}\n"
+
+
+@pytest.mark.parametrize(
+    "zone",
+    [
+        {},  # the lookup fails
+        {"pay.example.com": []},  # the name exists without any address
+        {"pay.example.com": ["0.0.0.0"]},  # what a filtering resolver answers
+    ],
+)
+async def test_an_excluded_host_without_an_address_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, zone: dict[str, list[str]]
+) -> None:
+    gw = _Gateway(monkeypatch, CIDR, zone)
+    with pytest.raises(gateway.UnresolvedExclusionError, match=r"pay\.example\.com.*addresses"):
+        await gw.close_exclusions_or_stop()
+    assert gw.loaded == []  # the scope was never opened
+
+    gw.config["may_not_resolve"] = ["pay.example.com"]
+    await gw.close_exclusions_or_stop()
+    assert "excluded_host_unresolved" in [event for event, _ in gw.logged]
+
+
+async def test_an_excluded_host_with_ipv6_only_is_fine(monkeypatch: pytest.MonkeyPatch) -> None:
+    gw = _Gateway(monkeypatch, CIDR, {"pay.example.com": []})
+    gw.ipv6_only.add("pay.example.com")
+    await gw.close_exclusions_or_stop()
+
+
+async def test_shared_addresses_left_open_need_no_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    gw = _Gateway(monkeypatch, CIDR, {}, allow_shared_excluded_ips=True)
+    await gw.close_exclusions_or_stop()
+
+
+async def test_an_excluded_address_stays_closed_for_the_whole_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    zone = {"pay.example.com": ["203.0.113.5"]}
+    gw = _Gateway(monkeypatch, CIDR, zone)
+    await gw.close_exclusions_or_stop()
+    gw.apply_scope()
+    clock = [0.0]
+    monkeypatch.setattr(gateway.time, "monotonic", lambda: clock[0])
+
+    def closed() -> list[str]:
+        text = gateway.render_scope(
+            gw.state.rules, gw.state.allowed_addresses(), gw.state.excluded_addresses()
+        )
+        return [line.split()[7] for line in text.splitlines() if line.endswith("goto deny")]
+
+    assert closed() == ["203.0.113.5"]
+    zone.clear()
+    for _ in range(3):  # lookups fail for far longer than an in-scope address would last
+        clock[0] += 10 * gateway.PIN_GRACE_S
+        await gw.refresh()
+    assert closed() == ["203.0.113.5"]
+    failures = [details for event, details in gw.logged if event == "excluded_host_unresolved"]
+    assert [f["still_closed"] for f in failures] == [["203.0.113.5"]]  # logged once, not always
+
+    zone["pay.example.com"] = ["203.0.113.6"]  # moved: the new one is added
+    await gw.refresh()
+    assert closed() == ["203.0.113.5", "203.0.113.6"]
+    assert "203.0.113.6 goto deny" in gw.loaded[-1]
+
+
+async def test_a_rejected_firewall_update_ends_the_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gw = _Gateway(monkeypatch, WILDCARD, {"a.example.com": ["93.184.215.14"]})
+
+    def broken(_ruleset: str) -> None:
+        raise gateway.FirewallError("nft rejected the ruleset")
+
+    monkeypatch.setattr(gateway, "load_nft", broken)
+    for _ in range(2):  # a retry must not be answered from what the first try noted
+        assert await gw.ask("a.example.com") == (gateway.RCODE_SERVFAIL, [])
+    assert gw.stop.is_set()
+    assert gw.failure is not None
+
+
+def test_an_nft_that_hangs_or_is_missing_counts_as_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for error in (gateway.subprocess.TimeoutExpired("nft", 10), OSError("no more processes")):
+
+        def run(*_args: Any, error: Exception = error, **_kwargs: Any) -> None:
+            raise error
+
+        monkeypatch.setattr(gateway.subprocess, "run", run)
+        with pytest.raises(gateway.FirewallError):
+            gateway.load_nft("")
+
+
+def test_neither_clock_can_extend_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    gw = _Gateway(monkeypatch, WILDCARD, {})
+    wall, steady = [1000.0], [gw.started]
+    monkeypatch.setattr(gateway.time, "time", lambda: wall[0])
+    monkeypatch.setattr(gateway.time, "clock_gettime", lambda _clock: steady[0])
+    assert not gw.window_closed()
+    gw.config.update(deadline=1100.0, remaining_s=100.0)
+    assert not gw.window_closed()
+    wall[0] = 1100.0  # the clock was set forward, or the machine slept
+    assert gw.window_closed()
+    wall[0] = 500.0  # the clock was set back
+    assert not gw.window_closed()
+    steady[0] += 100.0
+    assert gw.window_closed()
+
+
+def test_a_dns_failure_is_not_an_empty_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    def upstream(query: bytes, *, tcp: bool = False) -> bytes:  # noqa: ARG001
+        return gateway.build_response(query, len(query), 3)  # type: ignore[no-any-return]
+
+    monkeypatch.setattr(gateway, "ask_upstream", upstream)
+    with pytest.raises(gateway.DnsError, match="no such name") as caught:
+        gateway.lookup("gone.example.com")
+    assert caught.value.rcode == 3
+
+
 async def test_the_host_gateway_opens_only_the_listed_ports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -244,7 +369,7 @@ exclusions: {networks: [203.0.113.7/32, {cidr: 203.0.113.8/32, ports: [80]}], po
 
 
 def test_rendered_base_drops_by_default() -> None:
-    def render(rate: float | None) -> str:
+    def render(rate: float | None, deadline: float | None = None) -> str:
         text: str = gateway.render_base(
             sandbox_if="eth1",
             sandbox_subnet="172.30.0.0/16",
@@ -252,6 +377,7 @@ def test_rendered_base_drops_by_default() -> None:
             relay_port=48080,
             never=["169.254.0.0/16"],
             rate=rate,
+            deadline=deadline,
         )
         return text
 
@@ -261,6 +387,10 @@ def test_rendered_base_drops_by_default() -> None:
     assert forward.index("jump never") < forward.index("established") < forward.index("allowed")
     assert forward.index("jump excluded") < forward.index("established")
     assert "limit rate" not in text
+    assert "meta time" not in text
+    timed = render(None, 1798183990.7)
+    # Ahead of everything else, established connections included.
+    assert timed.index("meta time >= 1798183990 ") < timed.index("meta nfproto ipv6")
     assert "limit rate over 300/minute burst 5 packets" in render(5)
     assert "limit rate over 30/minute burst 1 packets" in render(0.5)
 

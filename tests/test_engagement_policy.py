@@ -440,3 +440,71 @@ testing_window: {timezone: UTC, days: [mon]}
         assert expected in lines
     for private in ("Example Ltd", "Jo Doe", "+100"):
         assert private not in lines
+
+
+# ----------------------------------------------- excluded hosts without a known address
+
+UNRESOLVED = """
+version: 1
+engagement: {name: t, client: c}
+authorization: a
+scope: {networks: [203.0.113.0/24]}
+exclusions: {hosts: [%s]}
+network: {allow_shared_excluded_ips: %s}
+"""
+
+
+def test_supplied_addresses_are_excluded_like_a_network() -> None:
+    policy = parse_policy(
+        UNRESOLVED
+        % ("{host: pay.example.com, ports: [443], addresses: [203.0.113.5, '2001:db8::5']}", "true")
+    )
+    assert not policy.is_host_allowed("203.0.113.5", 443)
+    assert policy.is_host_allowed("203.0.113.5", 80)
+    assert policy.with_addresses == ("pay.example.com",)
+    assert policy.warnings() == []
+
+
+def test_accepting_an_unresolved_exclusion_is_recorded_and_announced() -> None:
+    policy = parse_policy(
+        UNRESOLVED % ("{host: Pay.example.com, accept_unresolved: true}", "false")
+    )
+    assert policy.accepted_unresolved == ("pay.example.com",)
+    assert policy.run_record()["accepted_unresolved_exclusions"] == ["pay.example.com"]
+    [warning] = policy.warnings()
+    assert "pay.example.com" in warning
+
+
+def test_exclusions_that_addresses_cannot_enforce_are_announced() -> None:
+    def warnings(hosts: str, shared: str = "false") -> int:
+        return len(parse_policy(UNRESOLVED % (hosts, shared)).warnings())
+
+    assert warnings('"*.pay.example.com"') == 1
+    assert warnings('{host: "*.pay.example.com", addresses: [203.0.113.5]}') == 0
+    assert warnings("pay.example.com") == 0
+    assert warnings("pay.example.com", "true") == 1
+    names_only = UNRESOLVED.replace("networks: [203.0.113.0/24]", 'hosts: ["*.example.com"]')
+    assert parse_policy(names_only % ('"*.pay.example.com"', "false")).warnings() == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ('{host: "*.example.com", accept_unresolved: true}', "never looked up"),
+        ("{host: 203.0.113.5, accept_unresolved: true}", "an address already"),
+        ("{host: pay.example.com, addresses: [203.0.113.0/28]}", "not an IP address"),
+        ("{host: pay.example.com, addresses: []}", "at least 1"),
+    ],
+)
+def test_meaningless_unresolved_options_are_errors(entry: str, message: str) -> None:
+    with pytest.raises(EngagementError, match=message):
+        parse_policy(UNRESOLVED % (entry, "false"))
+
+
+def test_scope_hosts_do_not_take_exclusion_options() -> None:
+    text = UNRESOLVED % ("pay.example.com", "false")
+    text = text.replace(
+        "scope: {", "scope: {hosts: [{host: a.example.com, addresses: [1.1.1.1]}], "
+    )
+    with pytest.raises(EngagementError, match="addresses"):
+        parse_policy(text)

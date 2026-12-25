@@ -15,7 +15,7 @@ from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
-from airaider.report.i18n import get_report_lang
+from airaider.report.i18n import get_report_lang, t
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.sarif import write_sarif
 from airaider.report.writer import (
@@ -658,6 +658,25 @@ class ReportState:
 
         self._sync_llm_usage_record()
         self._save_artifacts()
+
+    def mark_untrustworthy(self, reason: str, message: str) -> None:
+        """Fail the run even if the agent finished it, and say so in the report.
+
+        For a scan whose results cannot be read as "nothing found", because it lost its
+        network enforcement and with it every route to the targets.
+        """
+        self.scan_ended_exit_reason = reason
+        notice = f"**{t('results_incomplete')}**"
+        if self.scan_results:
+            summary = f"{notice}\n\n{self.scan_results.get('executive_summary', '')}"
+            self.scan_results = {**self.scan_results, "executive_summary": summary}
+            self.run_record["scan_results"] = self.scan_results
+            self.final_scan_result = self._format_final_scan_result(self.scan_results)
+        else:
+            self.final_scan_result = f"{notice}\n"
+        self.run_record["status"] = "failed"
+        self.run_record["stop_reason"] = message
+        self.save_run_data(status="failed")
 
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)

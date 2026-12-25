@@ -17,14 +17,18 @@ import pytest
 
 from airaider.agents.factory import _wrap_exec_command, _wrap_write_stdin
 from airaider.agents.prompt import render_system_prompt
+from airaider.core import runner
+from airaider.core.agents import AgentCoordinator
 from airaider.engagement import (
+    EnforcementLostError,
     EngagementError,
     TestingWindowClosedError,
     get_active_policy,
     parse_policy,
     set_active_policy,
 )
-from airaider.engagement.run import refuse_text, refuse_url, resume_policy, run_in_window
+from airaider.engagement import run as engagement_run
+from airaider.engagement.run import refuse_text, refuse_url, resume_policy, run_under_policy
 from airaider.engagement.targets import (
     UNENFORCED_SCOPE_WARNING,
     check_targets,
@@ -32,8 +36,10 @@ from airaider.engagement.targets import (
 )
 from airaider.interface import scan_setup
 from airaider.interface import utils as interface_utils
+from airaider.report.state import ReportState
 from airaider.runtime import backends, egress, session_manager
 from airaider.tools.proxy import tools as proxy_tools
+from tests.test_runner_interrupt import _root_status, _wire_runner
 
 
 if TYPE_CHECKING:
@@ -270,7 +276,7 @@ async def test_work_is_cancelled_when_the_window_closes() -> None:
             cancelled.set()
 
     with pytest.raises(TestingWindowClosedError):
-        await run_in_window(policy, work())
+        await run_under_policy(policy, work())
     assert cancelled.is_set()
 
 
@@ -283,10 +289,108 @@ async def test_finished_work_and_errors_pass_through() -> None:
     async def failure() -> None:
         raise LookupError("boom")
 
-    assert await run_in_window(policy, value()) == 7
-    assert await run_in_window(None, value()) == 7
+    assert await run_under_policy(policy, value()) == 7
+    assert await run_under_policy(None, value()) == 7
     with pytest.raises(LookupError):
-        await run_in_window(policy, failure())
+        await run_under_policy(policy, failure())
+
+
+async def test_a_clock_set_back_does_not_extend_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = datetime
+
+    class Clock(datetime):
+        shift = timedelta(0)
+
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return real.now(tz) + cls.shift
+
+    monkeypatch.setattr(engagement_run, "datetime", Clock)
+    guard = asyncio.create_task(
+        engagement_run._until_window_closes(datetime.now(UTC) + timedelta(seconds=0.4))
+    )
+    await asyncio.sleep(0.05)
+    Clock.shift = -timedelta(hours=5)
+    with pytest.raises(TestingWindowClosedError):
+        await asyncio.wait_for(guard, timeout=10)
+
+
+# ---------------------------------------------------------------- losing enforcement
+
+
+def lost() -> bool:
+    raise EnforcementLostError("gone")
+
+
+async def test_work_is_cancelled_when_enforcement_is_lost() -> None:
+    cancelled = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await asyncio.sleep(60)
+        finally:
+            cancelled.set()
+
+    with pytest.raises(EnforcementLostError):
+        await run_under_policy(parse_policy(POLICY), work(), check=lost)
+    assert cancelled.is_set()
+
+
+async def test_finished_work_counts_only_if_enforcement_still_stands() -> None:
+    answers = iter([True, False, True])
+    asked: list[bool] = []
+
+    def check() -> bool:
+        asked.append(next(answers))
+        return asked[-1]
+
+    async def value() -> int:
+        await asyncio.sleep(0.2)
+        return 7
+
+    assert await run_under_policy(parse_policy(POLICY), value(), check=check) == 7
+    assert asked == [True, False, True]  # an unanswered check is repeated, not believed
+
+    outcomes = iter([True])
+
+    def then_lost() -> bool:
+        return next(outcomes, None) or lost()
+
+    with pytest.raises(EnforcementLostError):
+        await run_under_policy(parse_policy(POLICY), value(), check=then_lost)
+
+
+async def test_losing_enforcement_fails_the_run_even_after_it_was_completed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = ReportState("lost-run")
+    monkeypatch.setattr(runner, "get_global_report_state", lambda: state)
+    _wire_runner(monkeypatch, tmp_path)
+    set_active_policy(parse_policy(POLICY))
+
+    async def bundle(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        stack = SimpleNamespace(check=lost)
+        return {"client": None, "session": None, "caido_client": None, "egress": stack}
+
+    async def finish(*_args: Any, **_kwargs: Any) -> None:
+        state.scan_results = {"executive_summary": "Nothing found."}
+        state.save_run_data(mark_complete=True)
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", bundle)
+    monkeypatch.setattr(runner, "run_agent_loop", finish)
+    monkeypatch.setattr(runner, "build_scope_context", lambda _config: {})
+    coordinator = AgentCoordinator()
+    with pytest.raises(EnforcementLostError):
+        await runner.run_airaider_scan(
+            scan_config={"targets": []}, scan_id="lost-run", image="i", coordinator=coordinator
+        )
+    state.cleanup()
+    record = json.loads((state.get_run_dir() / "run.json").read_text())
+    assert (record["status"], record["stop_reason"]) == ("failed", "gone")
+    report = (state.get_run_dir() / "penetration_test_report.md").read_text(encoding="utf-8")
+    assert report.index("Incomplete results") < report.index("Nothing found.")
+    assert _root_status(coordinator) == "failed"
 
 
 # ------------------------------------------------------------------ prompt and tools
@@ -395,7 +499,10 @@ def fake_docker(api: str = "1.55") -> MagicMock:
     }
     gateway = client.containers.create.return_value
     gateway.logs.return_value = b'{"event": "ready", "gateway": "172.30.0.2"}\n'
-    gateway.attrs = {"NetworkSettings": {"Ports": {"48080/tcp": [{"HostPort": "5555"}]}}}
+    gateway.attrs = {
+        "State": {"StartedAt": "t0", "Running": True, "Paused": False, "ExitCode": 0},
+        "NetworkSettings": {"Ports": {"48080/tcp": [{"HostPort": "5555"}]}},
+    }
     return client
 
 
@@ -455,7 +562,8 @@ def test_the_sandbox_gets_the_internal_network_and_nothing_else() -> None:
         ({"Options": {"parent": "eth0"}}, "IPv4-only"),
         ({"env": True}, "does not control"),
         ({"image": True}, "build.sh"),
-        ({"exited": True}, "did not start: nft rejected"),
+        ({"exited": b"nft rejected the ruleset"}, "did not start: nft rejected"),
+        ({"exited": b'{"event": "fatal", "error": "no address"}\n'}, "did not start: no address$"),
     ],
 )
 def test_the_stack_fails_closed(
@@ -468,12 +576,62 @@ def test_the_stack_fails_closed(
         monkeypatch.setenv(egress.SANDBOX_NETWORK_ENV, "bridge")
     if breakage.pop("image", None):
         client.images.get.side_effect = errors.ImageNotFound("no")
-    if breakage.pop("exited", None):
-        client.containers.create.return_value.logs.return_value = b"nft rejected the ruleset"
+    if output := breakage.pop("exited", None):
+        client.containers.create.return_value.logs.return_value = output
         client.containers.create.return_value.status = "exited"
     client.networks.create.return_value.attrs.update(breakage)
     with pytest.raises(egress.EgressError, match=message):
         stack_for(client).start()
+
+
+@pytest.mark.usefixtures("_clean_env")
+def test_check_tells_a_lost_gateway_from_a_slow_daemon(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docker import errors  # noqa: PLC0415
+
+    client = fake_docker()
+    stack = stack_for(client)
+    stack.start()
+    gateway = client.containers.create.return_value
+    state = gateway.attrs["State"]
+    healthy = dict(state)
+    try:
+        assert stack.check()
+        for change, reason in (
+            ({"Running": False, "ExitCode": 137}, "exit code 137"),
+            ({"Paused": True}, "paused"),
+            ({"StartedAt": "t1"}, "restarted"),
+        ):
+            state.update(healthy)
+            state.update(change)
+            with pytest.raises(EnforcementLostError, match=reason):
+                stack.check()
+
+        gateway.logs.return_value = b'{"event": "testing_window_closed"}\n'
+        state.update(healthy, Running=False)
+        with pytest.raises(TestingWindowClosedError):
+            stack.check()
+
+        state.update(healthy)
+        gateway.reload.side_effect = errors.APIError("busy")
+        assert not stack.check()
+        monkeypatch.setattr(egress, "_UNCONFIRMED_LIMIT_S", 0)
+        with pytest.raises(EnforcementLostError, match="not answered"):
+            stack.check()
+        gateway.reload.side_effect = errors.NotFound("gone")
+        with pytest.raises(EnforcementLostError, match="container is gone"):
+            stack.check()
+    finally:
+        stack.close()
+
+
+@pytest.mark.usefixtures("_clean_env")
+def test_a_stack_closed_before_it_started_does_not_start() -> None:
+    client = fake_docker()
+    stack = stack_for(client)
+    stack.close()
+    with pytest.raises(egress.EgressError, match="stopped before"):
+        stack.start()
+    client.networks.create.assert_not_called()
 
 
 @pytest.mark.usefixtures("_clean_env")
@@ -544,3 +702,40 @@ async def test_a_failed_bring_up_closes_the_stack(monkeypatch: pytest.MonkeyPatc
     stack.start.assert_called_once()
     stack.close.assert_called_once()
     assert "engagement-fail" not in session_manager._SESSION_CACHE
+
+
+async def test_a_cancelled_bring_up_deletes_the_late_sandbox_then_the_stack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_active_policy(parse_policy(POLICY))
+    order: list[str] = []
+    creating, created = asyncio.Event(), asyncio.Event()
+    stack = MagicMock()
+    stack.close.side_effect = lambda *_a: order.append("stack closed")
+    client = MagicMock()
+
+    async def delete(_session: Any) -> None:
+        order.append("sandbox deleted")
+
+    client.delete = delete
+
+    async def backend(**_kwargs: Any) -> tuple[Any, Any]:
+        creating.set()
+        await created.wait()
+        return client, object()
+
+    monkeypatch.setattr(session_manager, "create_egress", lambda *_a, **_k: stack)
+    monkeypatch.setattr(session_manager, "get_backend", lambda _name: backend)
+    bring_up = asyncio.create_task(
+        session_manager.create_or_reuse("engagement-cancel", image="i", local_sources=[])
+    )
+    await creating.wait()
+    bring_up.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await bring_up
+    assert order == []
+    created.set()
+    async with asyncio.timeout(10):
+        while len(order) < 2:
+            await asyncio.sleep(0.01)
+    assert order == ["sandbox deleted", "stack closed"]

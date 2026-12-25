@@ -28,16 +28,23 @@ import os
 import socket
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from docker import errors as docker_errors
+from docker.types import LogConfig  # type: ignore[import-untyped, unused-ignore]
 from docker.types import Mount as DockerMount  # type: ignore[import-untyped, unused-ignore]
 from requests.exceptions import RequestException
 
-from airaider.engagement.policy import EngagementError
+from airaider.engagement.policy import (
+    EnforcementLostError,
+    EngagementError,
+    TestingWindowClosedError,
+)
 
 
 if TYPE_CHECKING:
@@ -50,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 # The tag's number is the gateway's config version; containers/egress-gateway/build.sh
 # builds the same tag.
-GATEWAY_CONFIG_VERSION = 1
+GATEWAY_CONFIG_VERSION = 2
 DEFAULT_GATEWAY_IMAGE = f"ai-raider-egress-gateway:{GATEWAY_CONFIG_VERSION}"
 GATEWAY_IMAGE_ENV = "AIRAIDER_EGRESS_GATEWAY_IMAGE"
 UPLINK_NETWORK_ENV = "AIRAIDER_EGRESS_UPLINK_NETWORK"
@@ -63,7 +70,10 @@ OWNER_PID_LABEL = "airaider.egress.owner-pid"
 # Before Engine 26 (API 1.45), Docker's embedded resolver forwarded queries from internal
 # networks to the outside (CVE-2024-29018), which is a way out.
 MIN_API_VERSION = (1, 45)
-_READY_TIMEOUT_S = 45
+# Includes the lookups of excluded names, with retries.
+_READY_TIMEOUT_S = 90
+# How long the Docker daemon may stay silent before enforcement counts as lost.
+_UNCONFIRMED_LIMIT_S = 60
 _DOCKER_ERRORS = (docker_errors.DockerException, RequestException)
 
 
@@ -86,6 +96,11 @@ class EgressStack:
         self._gateway: Any = None
         self._resolv_conf: Path | None = None
         self._closed = False
+        self._started_at = ""
+        self._confirmed_at = time.monotonic()
+        # A cancelled bring-up closes the stack while start() still runs in its thread.
+        self._lock = threading.RLock()
+        self._abort = threading.Event()
         self.labels = {
             STACK_LABEL: self.stack_id,
             OWNER_HOST_LABEL: socket.gethostname(),
@@ -98,15 +113,18 @@ class EgressStack:
 
     def start(self) -> None:
         """Create the networks and the gateway, or raise with nothing left behind."""
-        atexit.register(self.close)
-        try:
-            self._start()
-        except _DOCKER_ERRORS as exc:
-            self.close()
-            raise EgressError(f"could not set up network enforcement: {exc}") from exc
-        except BaseException:
-            self.close()
-            raise
+        with self._lock:
+            if self._abort.is_set():
+                raise EgressError("the scan was stopped before network enforcement was set up")
+            atexit.register(self.close)
+            try:
+                self._start()
+            except _DOCKER_ERRORS as exc:
+                self.close()
+                raise EgressError(f"could not set up network enforcement: {exc}") from exc
+            except BaseException:
+                self.close()
+                raise
 
     def _start(self) -> None:
         if os.environ.get(SANDBOX_NETWORK_ENV, "").strip():
@@ -156,12 +174,19 @@ class EgressStack:
             read_only=True,
             mem_limit="256m",
             pids_limit=128,
+            # No restart policy: a gateway that stopped must not come back on its own with
+            # what it learned gone. The log is read back, so it needs a readable driver.
+            log_config=LogConfig(
+                type=LogConfig.types.JSON, config={"max-size": "20m", "max-file": "3"}
+            ),
             labels=self.labels,
         )
         internal.connect(self._gateway)
         self._gateway.start()
         self.gateway_ip = self._wait_ready()
         self._gateway.reload()
+        self._started_at = str(self._gateway.attrs["State"]["StartedAt"])
+        self._confirmed_at = time.monotonic()
         published = self._gateway.attrs["NetworkSettings"]["Ports"][f"{self.relay_port}/tcp"]
         self.relay_endpoint = ("127.0.0.1", int(published[0]["HostPort"]))
 
@@ -216,22 +241,72 @@ class EgressStack:
             "relay_port": self.relay_port,
             "rate": self.policy.max_requests_per_second,
             "deadline": closes.timestamp() if closes else None,
+            # The gateway's clock may differ from ours, or be changed; elapsed time holds.
+            "remaining_s": (closes - datetime.now(UTC)).total_seconds() if closes else None,
+            "may_not_resolve": [*self.policy.accepted_unresolved, *self.policy.with_addresses],
         }
 
     def _wait_ready(self) -> str:
         deadline = time.monotonic() + _READY_TIMEOUT_S
-        while time.monotonic() < deadline:
-            for line in self._gateway.logs().decode("utf-8", errors="replace").splitlines():
-                with contextlib.suppress(json.JSONDecodeError):
-                    event = json.loads(line)
-                    if event.get("event") == "ready":
-                        return str(event["gateway"])
+        while time.monotonic() < deadline and not self._abort.is_set():
             self._gateway.reload()
-            if self._gateway.status in ("exited", "dead"):
+            stopped = self._gateway.status in ("exited", "dead")
+            for event in self._events():
+                if event.get("event") == "ready" and not stopped:
+                    return str(event["gateway"])
+            if stopped:
                 break
             time.sleep(0.2)
-        tail = self._gateway.logs(tail=5).decode("utf-8", errors="replace").strip()
-        raise EgressError(f"the egress gateway did not start: {tail or 'no output'}")
+        raise EgressError(f"the egress gateway did not start: {self._last_words()}")
+
+    def _events(self, tail: int | str = "all") -> list[dict[str, Any]]:
+        events = []
+        for line in self._gateway.logs(tail=tail).decode("utf-8", errors="replace").splitlines():
+            with contextlib.suppress(json.JSONDecodeError):
+                event = json.loads(line)
+                if isinstance(event, dict):
+                    events.append(event)
+        return events
+
+    def _last_words(self) -> str:
+        """What the gateway said went wrong, or the end of its output."""
+        for event in reversed(self._events(tail=20)):
+            if event.get("event") == "fatal":
+                return str(event.get("error"))
+        tail: str = self._gateway.logs(tail=5).decode("utf-8", errors="replace").strip()
+        return tail or "no output"
+
+    def check(self) -> bool:
+        """Confirm the gateway that started with this run still stands.
+
+        Returns ``False`` when Docker does not answer, which a busy machine may cause for a
+        while. Raises once enforcement is gone: the sandbox has no way out then, so every
+        result after that moment says nothing about the targets. A paused gateway counts as
+        gone, because its rules still forward but no longer follow DNS.
+        """
+        try:
+            self._gateway.reload()
+            state = self._gateway.attrs["State"]
+            if state["Running"] and not state["Paused"] and state["StartedAt"] == self._started_at:
+                self._confirmed_at = time.monotonic()
+                return True
+            if any(e.get("event") == "testing_window_closed" for e in self._events(tail=20)):
+                raise TestingWindowClosedError("the testing window has closed")
+            if state["Running"]:
+                reason = "it was paused" if state["Paused"] else "it was restarted"
+            else:
+                reason = f"exit code {state['ExitCode']}, {self._last_words()}"
+        except docker_errors.NotFound:
+            reason = "its container is gone"
+        except _DOCKER_ERRORS as exc:
+            silent = time.monotonic() - self._confirmed_at
+            if silent < _UNCONFIRMED_LIMIT_S:
+                return False
+            reason = f"Docker has not answered for {silent:.0f} s: {exc}"
+        raise EnforcementLostError(
+            f"network enforcement was lost during the scan ({reason}). Targets may have looked "
+            "unreachable since then, so the results are incomplete"
+        )
 
     def confine(self, create_kwargs: dict[str, Any]) -> None:
         """Rewrite sandbox container settings so its only network is the internal one."""
@@ -277,6 +352,11 @@ class EgressStack:
         ``log_path`` receives the gateway's event log: what was opened, refused and
         blocked during the run.
         """
+        self._abort.set()
+        with self._lock:
+            self._close(log_path)
+
+    def _close(self, log_path: Path | None) -> None:
         if self._closed:
             return
         if self._gateway is not None:

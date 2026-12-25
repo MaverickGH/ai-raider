@@ -13,6 +13,7 @@ Caido stays reachable from the host.
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import json
 import os
@@ -29,8 +30,15 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from agents.sandbox.errors import ExecTimeoutError
 
-from airaider.engagement import parse_policy, set_active_policy
+from airaider.engagement import (
+    EnforcementLostError,
+    TestingWindowClosedError,
+    parse_policy,
+    set_active_policy,
+)
+from airaider.engagement.run import run_under_policy
 
 
 if TYPE_CHECKING:
@@ -149,6 +157,10 @@ def world(client: Any) -> Iterator[SimpleNamespace]:
             network=network.name,
             allowed_ip=address(allowed),
             denied_ip=address(denied),
+            address=address,
+            start=start,
+            target=target,
+            run_id=run_id,
             bridge_ip=network.attrs["IPAM"]["Config"][0]["Gateway"],
             control=control,
             host_port=server.server_port,
@@ -397,6 +409,148 @@ def test_the_gateway_goes_away_when_the_testing_window_closes(
     assert names[-2:] == ["testing_window_closed", "summary"]
 
 
+def wait_for(stack: Any, event: str, seconds: float = 40) -> dict[str, Any]:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        for item in events(stack):
+            if item["event"] == event:
+                return item
+        time.sleep(0.5)
+    raise AssertionError(f"no {event!r} within {seconds} s: {events(stack)}")
+
+
+def test_an_excluded_host_stays_closed_or_stops_the_scan(
+    client: Any, world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CIDR scope must not reach an excluded machine by address, whatever DNS does."""
+    from airaider.runtime.egress import EgressError  # noqa: PLC0415
+
+    monkeypatch.setenv("AIRAIDER_EGRESS_UPLINK_NETWORK", world.network)
+    # Docker answers for container names, so renaming the container makes lookups fail.
+    name = f"airaider-test-pay-{world.run_id}.invalid"
+    pay = world.start(f"pay-{world.run_id}", world.target)
+    pay.rename(name)
+    pay_ip = world.address(pay)
+    by_address = ("tcp", pay_ip, 8000)
+    allowed = ("tcp", world.allowed_ip, 8000)
+
+    def policy(options: str = "") -> EngagementPolicy:
+        text = make_policy(world, f"exclusions: {{hosts: [{{host: {name}{options}}}]}}").text
+        return parse_policy(
+            text.replace(f'"{world.allowed_ip}/32"', f'"{pay_ip}/32", "{allowed[1]}/32"')
+        )
+
+    stack = make_stack(policy())
+    config = stack._config
+    monkeypatch.setattr(stack, "_config", lambda *args: {**config(*args), "refresh_s": 5})
+    try:
+        stack.start()
+        sandbox = start_sandbox(client, stack)
+        assert probe(world.control, by_address) == [True]
+        assert probe(sandbox, by_address, allowed) == [False, True]
+        pay.rename(f"airaider-test-renamed-{world.run_id}")
+        assert wait_for(stack, "excluded_host_unresolved")["still_closed"] == [pay_ip]
+        assert probe(world.control, by_address) == [True]
+        assert probe(sandbox, by_address, allowed) == [False, True]
+        assert stack.check()
+    finally:
+        stack.close()
+
+    # The name is gone now. A new scan refuses to start ...
+    stack = make_stack(policy())
+    with pytest.raises(EgressError, match="without a known address"):
+        stack.start()
+    assert leftovers(client, stack.stack_id) == 0
+
+    # ... unless the operator gives the address, or accepts that it stays open.
+    for options, reachable in (
+        (f", addresses: [{pay_ip}]", False),
+        (", accept_unresolved: true", True),
+    ):
+        stack = make_stack(policy(options))
+        try:
+            stack.start()
+            assert probe(start_sandbox(client, stack), by_address, allowed) == [reachable, True]
+        finally:
+            stack.close()
+
+
+async def test_a_killed_gateway_ends_the_scan_and_leaves_no_way_out(
+    client: Any, world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIRAIDER_EGRESS_UPLINK_NETWORK", world.network)
+    stack = make_stack(make_policy(world))
+    checks = [
+        ("tcp", world.allowed_ip, 8000),
+        ("tcp", world.denied_ip, 8000),
+        ("tcp", "host.docker.internal", world.host_port),
+    ]
+    try:
+        stack.start()
+        sandbox = start_sandbox(client, stack)
+        assert probe(sandbox, *checks) == [True, False, False]
+        assert stack.check()
+        scan = asyncio.create_task(
+            run_under_policy(stack.policy, asyncio.sleep(120), check=stack.check)
+        )
+        await asyncio.sleep(3)
+        assert not scan.done()
+        stack._gateway.kill()
+        with pytest.raises(EnforcementLostError, match="exit code 137"):
+            await asyncio.wait_for(scan, timeout=60)
+        assert probe(sandbox, *checks) == [False] * 3
+    finally:
+        stack.close()
+
+
+def test_a_failed_firewall_update_ends_the_gateway(
+    client: Any, world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIRAIDER_EGRESS_UPLINK_NETWORK", world.network)
+    stack = make_stack(make_policy(world))
+    try:
+        stack.start()
+        sandbox = start_sandbox(client, stack)
+        broken = stack._gateway.exec_run(["nft", "delete", "table", "inet", "airaider"])
+        assert broken.exit_code == 0, broken.output
+        # A new name needs a new rule, which nft now rejects.
+        assert probe(sandbox, ("tcp", "allowed.scope.test", 8000)) == [False]
+        assert stack._gateway.wait(timeout=60)["StatusCode"] == 1
+        with pytest.raises(EnforcementLostError, match="nft rejected"):
+            stack.check()
+        assert probe(sandbox, ("tcp", world.denied_ip, 8000)) == [False]
+    finally:
+        stack.close()
+
+
+def test_the_window_closes_even_while_the_gateway_process_is_frozen(
+    client: Any, world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIRAIDER_EGRESS_UPLINK_NETWORK", world.network)
+    closes = datetime.now(UTC) + timedelta(seconds=45)
+    end = closes.replace(tzinfo=None).isoformat()
+    stack = make_stack(make_policy(world, f"testing_window: {{timezone: UTC, end: {end}}}"))
+    target = ("tcp", world.allowed_ip, 8000)
+    try:
+        stack.start()
+        sandbox = start_sandbox(client, stack)
+        stack._gateway.pause()
+        with pytest.raises(EnforcementLostError, match="paused"):
+            stack.check()
+        # Paused, the rules still forward: only the time limit in them can stop this.
+        assert probe(sandbox, target) == [True]
+        assert datetime.now(UTC) < closes, "too slow to tell anything"
+        time.sleep((closes - datetime.now(UTC)).total_seconds() + 2)
+        assert probe(sandbox, target) == [False]
+        assert probe(world.control, target) == [True]
+        stack._gateway.unpause()
+        assert stack._gateway.wait(timeout=30)["StatusCode"] == 0
+        with pytest.raises(TestingWindowClosedError):
+            stack.check()
+    finally:
+        stack.close()
+
+
 def test_a_killed_run_is_cleaned_up_by_the_next_one(client: Any, world: Any) -> None:
     from airaider.runtime.egress import reap_orphans  # noqa: PLC0415
 
@@ -467,8 +621,62 @@ async def test_caido_works_in_a_real_confined_sandbox(
         proxied_denied = await run(f"{fetch} http://{world.denied_ip}:8000/")
         assert proxied_denied != "200"
         assert "8000/tcp" in await run(f"nmap -Pn -p 8000,8001 {world.allowed_ip}")
+
+        # A command that times out ends alone: "||" in it must not match everything else.
+        await run("setsid nohup sleep 987 >/dev/null 2>&1 & echo started")
+        with pytest.raises(ExecTimeoutError):
+            await bundle["session"].exec(
+                "bash", "-c", "command -v sleep || exit 3; sleep 654 || exit 4", timeout=2
+            )
+        await asyncio.sleep(5)
+        assert await run("pgrep -fx 'sleep 987' | wc -l") == "1"
+        assert await run("pgrep -fx 'sleep 654' | wc -l") == "0"
+        assert await run(f"{fetch} http://allowed.scope.test:8000/") == "200"
     finally:
         stack_id = bundle["egress"].stack_id
         await session_manager.cleanup(scan_id)
     assert leftovers(client, stack_id) == 0
     assert '"ready"' in (run_dir / session_manager.EGRESS_LOG_NAME).read_text()
+
+
+@pytest.mark.skipif(
+    not os.environ.get(SANDBOX_IMAGE_ENV), reason=f"set {SANDBOX_IMAGE_ENV} to a sandbox image"
+)
+async def test_the_fallback_proxy_is_confined_too(
+    client: Any, world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without Caido the sandbox keeps its network, and the gateway keeps its limits."""
+    from airaider.runtime import session_manager  # noqa: PLC0415
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("no project")
+
+    monkeypatch.setenv("AIRAIDER_EGRESS_UPLINK_NETWORK", world.network)
+    monkeypatch.setattr(session_manager, "bootstrap_caido", broken)
+    monkeypatch.chdir(tmp_path)
+    set_active_policy(make_policy(world))
+    scan_id = "live-fallback-test"
+    bundle = await session_manager.create_or_reuse(
+        scan_id, image=os.environ[SANDBOX_IMAGE_ENV], local_sources=[]
+    )
+    try:
+        with pytest.raises(RuntimeError, match="no project"):
+            await bundle["caido_client"].get()
+
+        async def fetch(url: str) -> str:
+            script = (
+                f"curl -s -m 15 -o /dev/null -w '%{{http_code}}' -x http://127.0.0.1:48080 {url}"
+            )
+            result = await bundle["session"].exec("bash", "-c", script, timeout=60)
+            return str(result.stdout.decode()).strip()
+
+        # Killed, Caido stays behind as a zombie (Z): its parent is the keep-alive command.
+        left = await bundle["session"].exec("ps", "-C", "caido-cli", "-o", "stat=", timeout=30)
+        assert set(left.stdout.decode().split()) <= {"Z"}
+        assert await fetch("http://allowed.scope.test:8000/") == "200"
+        assert await fetch(f"http://{world.denied_ip}:8000/") != "200"
+        assert await fetch("http://denied.other.test:8000/") != "200"
+    finally:
+        stack_id = bundle["egress"].stack_id
+        await session_manager.cleanup(scan_id)
+    assert leftovers(client, stack_id) == 0

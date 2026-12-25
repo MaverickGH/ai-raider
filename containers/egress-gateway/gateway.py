@@ -10,11 +10,15 @@ as a router and a DNS server. Three jobs:
 * **DNS.** Answers in-scope names only. An answer opens the firewall for exactly the
   addresses it returns, after they pass the same checks, so a name that resolves (or
   is rebound) to a metadata, internal or excluded address leads nowhere.
+* **Exclusions.** Every address an excluded name was ever seen at stays closed until the
+  end of the run. A name that cannot be looked up at the start stops the scan.
 * **Caido relay.** Passes the host's connection through to the proxy in the sandbox,
   which has no published ports of its own.
 
-When this process ends the container ends, and the sandbox has no route left. Events
-are JSON lines on stdout; the host stores them with the run.
+When this process ends the container ends, and the sandbox has no route left. A firewall
+update that fails ends it too. The end of the testing window is also a firewall rule, so
+it holds while this process is busy or paused. Events are JSON lines on stdout; the host
+stores them with the run.
 """
 
 from __future__ import annotations
@@ -30,9 +34,10 @@ import struct
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # matching.py is airaider/engagement/matching.py, copied next to this file by the build.
 from matching import (
@@ -40,6 +45,7 @@ from matching import (
     HOST_GATEWAY_NAME,
     NEVER_ALLOWED,
     MatchError,
+    NetworkRule,
     Ports,
     ScopeRules,
     is_never_allowed,
@@ -49,14 +55,24 @@ from matching import (
 )
 
 
-CONFIG_VERSION = 1
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Mapping
+
+
+CONFIG_VERSION = 2
 UPSTREAM_DNS = ("127.0.0.11", 53)  # Docker's embedded resolver on the uplink network
 DNS_TIMEOUT_S = 4.0
+EXCLUDED_LOOKUP_TRIES = 3
+NFT_TIMEOUT_S = 10
 MAX_ANSWER_TTL_S = 60
 REFRESH_S = 60
+REPORT_S = 5
 # How long an address stays open after its name stopped resolving to it. Long scans
-# keep using an address they looked up once, and CDNs rotate their answers.
+# keep using an address they looked up once, and CDNs rotate their answers. This is for
+# in-scope names only: the addresses of excluded names never lapse.
 PIN_GRACE_S = 600
+# Unlike the wall clock, this one cannot be set back, and it counts time spent asleep.
+STEADY_CLOCK = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
 
 TYPE_A, TYPE_AAAA, TYPE_HTTPS, TYPE_SVCB = 1, 28, 65, 64
 # NS, CNAME, SOA, MX, TXT, SRV, CAA: passed through unchanged for in-scope names. They
@@ -73,7 +89,19 @@ def log(event: str, **details: Any) -> None:
 
 
 class DnsError(ValueError):
-    """A DNS message could not be parsed."""
+    """A DNS message could not be parsed, or it reports a failure."""
+
+    def __init__(self, message: str, rcode: int = RCODE_SERVFAIL) -> None:
+        super().__init__(message)
+        self.rcode = rcode
+
+
+class FirewallError(RuntimeError):
+    """nftables did not take a ruleset. The previous one is still in force."""
+
+
+class UnresolvedExclusionError(RuntimeError):
+    """The addresses of an excluded host are unknown, so they cannot be closed."""
 
 
 def read_name(packet: bytes, offset: int) -> tuple[str, int]:
@@ -132,15 +160,15 @@ def build_query(name: str, qtype: int = TYPE_A) -> bytes:
     return header + labels + b"\0" + struct.pack("!HH", qtype, 1)
 
 
-def parse_addresses(packet: bytes) -> list[tuple[str, int]]:
-    """Return the (address, ttl) pairs of every A record in the answer section."""
+def parse_records(packet: bytes) -> list[tuple[int, int, bytes]]:
+    """Return the (type, ttl, data) of every record in the answer section."""
     if len(packet) < 12:
         raise DnsError("short packet")
     questions, answers = struct.unpack("!HH", packet[4:8])
     offset = 12
     for _ in range(questions):
         offset = read_name(packet, offset)[1] + 4
-    found: list[tuple[str, int]] = []
+    found: list[tuple[int, int, bytes]] = []
     for _ in range(answers):
         offset = read_name(packet, offset)[1]
         if offset + 10 > len(packet):
@@ -148,9 +176,18 @@ def parse_addresses(packet: bytes) -> list[tuple[str, int]]:
         rtype, rclass, ttl, length = struct.unpack("!HHIH", packet[offset : offset + 10])
         data = packet[offset + 10 : offset + 10 + length]
         offset += 10 + length
-        if rtype == TYPE_A and rclass == 1 and len(data) == 4:
-            found.append((socket.inet_ntoa(data), ttl))
+        if rclass == 1 and len(data) == length:
+            found.append((rtype, ttl, data))
     return found
+
+
+def parse_addresses(packet: bytes) -> list[tuple[str, int]]:
+    """Return the (address, ttl) pairs of every A record in the answer section."""
+    return [
+        (socket.inet_ntoa(data), ttl)
+        for rtype, ttl, data in parse_records(packet)
+        if rtype == TYPE_A and len(data) == 4
+    ]
 
 
 def _receive_exactly(connection: socket.socket, size: int) -> bytes:
@@ -181,12 +218,43 @@ def ask_upstream(query: bytes, *, tcp: bool = False) -> bytes:
     return answer
 
 
-def lookup(name: str) -> list[tuple[str, int]]:
-    query = build_query(name)
+def query_upstream(name: str, qtype: int) -> bytes:
+    """Return the resolver's answer; a failure such as "no such name" raises."""
+    query = build_query(name, qtype)
     answer = ask_upstream(query)
     if struct.unpack("!H", answer[2:4])[0] & 0x0200:  # truncated
         answer = ask_upstream(query, tcp=True)
-    return parse_addresses(answer)
+    if rcode := answer[3] & 0x0F:
+        reason = {2: "the DNS server failed", 3: "no such name"}.get(rcode, f"DNS error {rcode}")
+        raise DnsError(reason, rcode)
+    return answer
+
+
+def lookup(name: str) -> list[tuple[str, int]]:
+    return parse_addresses(query_upstream(name, TYPE_A))
+
+
+def has_ipv6(name: str) -> bool:
+    return any(kind == TYPE_AAAA for kind, _, _ in parse_records(query_upstream(name, TYPE_AAAA)))
+
+
+def lookup_excluded(name: str) -> list[str]:
+    """Return the IPv4 addresses to close for an excluded name.
+
+    Empty means the name has IPv6 addresses only, and no IPv6 leaves this gateway. A
+    name without any real address raises: "nothing to close" cannot be told from "the
+    lookup did not work". That includes 0.0.0.0 and the like, which filtering resolvers
+    answer for names they block.
+    """
+    found = [address for address, _ in lookup(name)]
+    usable = [a for a in found if not is_never_allowed(ipaddress.ip_address(a))]
+    if usable:
+        return usable
+    if found:
+        raise DnsError(f"resolves only to {', '.join(found)}")
+    if has_ipv6(name):
+        return []
+    raise DnsError("has no address")
 
 
 # --------------------------------------------------------------------------- nftables
@@ -222,7 +290,10 @@ def render_base(
     relay_port: int,
     never: list[str],
     rate: float | None,
+    deadline: float | None = None,
 ) -> str:
+    # Wall-clock seconds. First in the chain, so it also ends open connections.
+    curfew = f"meta time >= {int(deadline)} counter name denied drop" if deadline else ""
     throttle = ""
     if rate:
         per_minute = max(1, round(rate * 60))
@@ -255,6 +326,7 @@ table inet airaider {{
   chain allowed {{ }}
   chain forward {{
     type filter hook forward priority filter; policy drop;
+    {curfew}
     meta nfproto ipv6 counter name denied drop
     iifname "{sandbox_if}" ip saddr != {sandbox_subnet} counter name denied drop
     iifname "{sandbox_if}" jump never
@@ -308,16 +380,29 @@ def render_scope(rules: ScopeRules, allowed: dict[str, Ports], excluded: dict[st
 
 
 def load_nft(ruleset: str) -> None:
-    done = subprocess.run(
-        ["/usr/sbin/nft", "-f", "-"], input=ruleset, text=True, capture_output=True, check=False
-    )
+    """Load a ruleset. nft applies all of it or nothing."""
+    try:
+        done = subprocess.run(
+            ["/usr/sbin/nft", "-f", "-"],
+            input=ruleset,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=NFT_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise FirewallError(f"nft did not run: {exc}") from exc
     if done.returncode:
-        raise RuntimeError(f"nft rejected the ruleset: {done.stderr.strip()}")
+        raise FirewallError(f"nft rejected the ruleset: {done.stderr.strip()}")
 
 
 def read_nft(*what: str) -> list[dict[str, Any]]:
     done = subprocess.run(  # noqa: S603
-        ["/usr/sbin/nft", "-j", *what], text=True, capture_output=True, check=True
+        ["/usr/sbin/nft", "-j", *what],
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=NFT_TIMEOUT_S,
     )
     items: list[dict[str, Any]] = json.loads(done.stdout)["nftables"]
     return items
@@ -337,28 +422,25 @@ class ScopeState:
     host_gateway: str | None = None
     # name -> address -> time it lapses (monotonic seconds)
     pins: dict[str, dict[str, float]] = field(default_factory=dict)
-    excluded_pins: dict[str, dict[str, float]] = field(default_factory=dict)
+    # name -> every address it was seen at. Only ever grows.
+    excluded_pins: dict[str, set[str]] = field(default_factory=dict)
 
     def excluded_addresses(self) -> dict[str, Ports]:
         """Addresses closed because an excluded host name lives there."""
         if self.allow_shared_excluded_ips:
             return {}
-        return self._ports_by_address(self.excluded_pins, excluded=True)
+        return _ports_by_address(self.excluded_pins, self.rules.excluded_ports_for)
 
     def allowed_addresses(self) -> dict[str, Ports]:
-        return self._ports_by_address(self.pins, excluded=False)
+        return _ports_by_address(self.pins, self.rules.allowed_ports)
 
-    def _ports_by_address(
-        self, pins: dict[str, dict[str, float]], *, excluded: bool
-    ) -> dict[str, Ports]:
-        found: dict[str, Ports] = {}
-        for name, addresses in pins.items():
-            ports = (
-                self.rules.excluded_ports_for(name) if excluded else self.rules.allowed_ports(name)
-            )
-            for address in addresses:
-                found[address] = merge_ports(found.get(address, ()), ports)
-        return found
+    def names_to_close(self) -> list[str]:
+        """The excluded names whose addresses have to be found and closed."""
+        if self.allow_shared_excluded_ips:
+            return []
+        patterns = dict.fromkeys(rule.pattern for rule in self.rules.excluded_hosts)
+        # A wildcard cannot be enumerated; main() handles the host gateway.
+        return [p for p in patterns if not p.startswith("*.") and p != HOST_GATEWAY_NAME]
 
     def refuse_address(self, name: str, address: str) -> str | None:
         """Say why ``name`` may not lead to ``address``, or ``None`` when it may."""
@@ -380,31 +462,42 @@ class ScopeState:
 
     def pin(self, name: str, addresses: list[str], now: float) -> bool:
         """Open ``addresses`` for ``name``. Returns whether the firewall must change."""
-        return _pin(self.pins, name, addresses, now)
+        if not addresses:
+            return False
+        known = self.pins.setdefault(name, {})
+        changed = any(address not in known for address in addresses)
+        known.update(dict.fromkeys(addresses, now + PIN_GRACE_S))
+        return changed
 
-    def pin_excluded(self, name: str, addresses: list[str], now: float) -> bool:
-        return _pin(self.excluded_pins, name, addresses, now)
+    def close_excluded(self, name: str, addresses: list[str]) -> list[str]:
+        """Close ``addresses`` for the rest of the run. Returns the ones that are new."""
+        known = self.excluded_pins.setdefault(name, set())
+        new = [address for address in addresses if address not in known]
+        known.update(new)
+        return new
 
     def expire(self, now: float) -> bool:
+        """Drop lapsed addresses of in-scope names. Returns whether there were any."""
         changed = False
-        for pins in (self.pins, self.excluded_pins):
-            for name in list(pins):
-                live = {a: until for a, until in pins[name].items() if until > now}
-                changed |= len(live) != len(pins[name])
-                if live:
-                    pins[name] = live
-                else:
-                    del pins[name]
+        for name in list(self.pins):
+            live = {a: until for a, until in self.pins[name].items() if until > now}
+            changed |= len(live) != len(self.pins[name])
+            if live:
+                self.pins[name] = live
+            else:
+                del self.pins[name]
         return changed
 
 
-def _pin(pins: dict[str, dict[str, float]], name: str, addresses: list[str], now: float) -> bool:
-    if not addresses:
-        return False
-    known = pins.setdefault(name, {})
-    changed = any(address not in known for address in addresses)
-    known.update(dict.fromkeys(addresses, now + PIN_GRACE_S))
-    return changed
+def _ports_by_address(
+    pins: Mapping[str, Iterable[str]], ports_of: Callable[[str], Ports]
+) -> dict[str, Ports]:
+    found: dict[str, Ports] = {}
+    for name, addresses in pins.items():
+        ports = ports_of(name)
+        for address in addresses:
+            found[address] = merge_ports(found.get(address, ()), ports)
+    return found
 
 
 # ---------------------------------------------------------------------------- service
@@ -416,13 +509,29 @@ class Gateway:
         self.state = state
         self.seen_denied: set[tuple[str, str, int]] = set()
         self.refused_names: set[str] = set()
+        self.refused_addresses: set[tuple[str, str]] = set()
+        self.unresolved: set[str] = set()
+        self.stop = asyncio.Event()
+        self.started = time.clock_gettime(STEADY_CLOCK)
+        self.failure: FirewallError | None = None
 
     def apply_scope(self) -> None:
-        load_nft(
-            render_scope(
-                self.state.rules, self.state.allowed_addresses(), self.state.excluded_addresses()
+        """Load the current scope. A failure ends the gateway, whoever the caller is.
+
+        Going on would leave an older ruleset in force, which may lack an exclusion.
+        """
+        try:
+            load_nft(
+                render_scope(
+                    self.state.rules,
+                    self.state.allowed_addresses(),
+                    self.state.excluded_addresses(),
+                )
             )
-        )
+        except FirewallError as exc:
+            self.failure = exc
+            self.stop.set()
+            raise
 
     async def answer(  # noqa: PLR0911
         self, query: bytes, *, tcp: bool
@@ -440,6 +549,9 @@ class Gateway:
                 self.refused_names.add(name)
                 log("dns_refused", name=name, reason="not in scope")
             return build_response(query, end, RCODE_REFUSED)
+        if self.failure is not None:
+            # Shutting down. A noted address may never have reached the firewall.
+            return build_response(query, end, RCODE_SERVFAIL)
         try:
             if qtype == TYPE_A:
                 return build_response(query, end, RCODE_OK, await self.resolve(name))
@@ -448,7 +560,9 @@ class Gateway:
                 return build_response(query, end, RCODE_OK)
             if qtype in PASS_THROUGH_TYPES:
                 return await asyncio.to_thread(ask_upstream, query, tcp=tcp)
-        except (OSError, DnsError):
+        except DnsError as exc:
+            return build_response(query, end, exc.rcode)
+        except (OSError, FirewallError):
             return build_response(query, end, RCODE_SERVFAIL)
         return build_response(query, end, RCODE_REFUSED)
 
@@ -463,7 +577,10 @@ class Gateway:
             reason = self.state.refuse_address(name, address)
             if reason is None:
                 usable.append((address, min(ttl, MAX_ANSWER_TTL_S)))
-            else:
+            elif (name, address) not in self.refused_addresses and (
+                len(self.refused_addresses) < 10000
+            ):
+                self.refused_addresses.add((name, address))
                 log("address_refused", name=name, address=address, reason=reason)
         addresses = [address for address, _ in usable]
         new = [a for a in addresses if a not in self.state.pins.get(name, {})]
@@ -472,25 +589,81 @@ class Gateway:
             log("address_opened", name=name, addresses=new)
         return usable
 
+    async def close_exclusions(self, *, tries: int = 1) -> tuple[bool, list[str]]:
+        """Look up the excluded names and close their addresses.
+
+        Returns whether the firewall must change, and which names did not resolve. What
+        was closed before stays closed whatever the lookups say.
+        """
+        names = self.state.names_to_close()
+        results = await asyncio.gather(*(self._find_excluded(name, tries) for name in names))
+        changed = False
+        missing: list[str] = []
+        for name, found in zip(names, results, strict=True):
+            if isinstance(found, str):
+                missing.append(name)
+                if name not in self.unresolved:
+                    self.unresolved.add(name)
+                    known = sorted(self.state.excluded_pins.get(name, ()))
+                    log("excluded_host_unresolved", name=name, error=found, still_closed=known)
+                continue
+            if name in self.unresolved:
+                self.unresolved.discard(name)
+                log("excluded_host_resolves_again", name=name)
+            if new := self.state.close_excluded(name, found):
+                changed = True
+                log("excluded_address", name=name, addresses=new)
+            elif not found and tries > 1:
+                log("excluded_host_ipv6_only", name=name)
+        return changed, missing
+
+    async def _find_excluded(self, name: str, tries: int) -> list[str] | str:
+        """Return the name's addresses, or why there are none."""
+        reason = ""
+        for attempt in range(tries):
+            if attempt:
+                await asyncio.sleep(1)
+            try:
+                return await asyncio.to_thread(lookup_excluded, name)
+            except (OSError, DnsError) as exc:
+                reason = str(exc) or type(exc).__name__
+        return reason
+
+    async def close_exclusions_or_stop(self) -> None:
+        """The check at the start: every exclusion must be enforceable or accepted."""
+        _, missing = await self.close_exclusions(tries=EXCLUDED_LOOKUP_TRIES)
+        accepted = set(self.config.get("may_not_resolve", ()))
+        blocking = [name for name in missing if name not in accepted]
+        if blocking:
+            raise UnresolvedExclusionError(
+                f"excluded hosts without a known address: {', '.join(blocking)}. Their "
+                "addresses cannot be closed while they are unknown. Check the names, or in "
+                "exclusions.hosts give each one its 'addresses' or 'accept_unresolved: true'"
+            )
+
     async def refresh(self) -> None:
         """Re-resolve every known name, so the firewall follows DNS changes."""
-        changed = False
-        for rule in self.state.rules.excluded_hosts:
-            if rule.pattern.startswith("*.") or rule.pattern == HOST_GATEWAY_NAME:
-                continue  # a wildcard cannot be enumerated
-            try:
-                found = [a for a, _ in await asyncio.to_thread(lookup, rule.pattern)]
-            except (OSError, DnsError) as exc:
-                log("excluded_host_unresolved", name=rule.pattern, error=str(exc))
-                continue
-            if self.state.pin_excluded(rule.pattern, found, time.monotonic()):
-                changed = True
-                log("excluded_address", name=rule.pattern, addresses=found)
+        changed, _ = await self.close_exclusions()
+        if changed:
+            self.apply_scope()
         for name in list(self.state.pins):
             with contextlib.suppress(OSError, DnsError):
                 await self.resolve(name)
-        if self.state.expire(time.monotonic()) or changed:
+        if self.state.expire(time.monotonic()):
             self.apply_scope()
+
+    async def maintain(self) -> None:
+        """Periodic work. Runs beside the clock in run(), which must never wait for DNS."""
+        ticks = 0
+        while True:
+            await asyncio.sleep(REPORT_S)
+            ticks += REPORT_S
+            try:
+                await self.report_denied()
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                log("report_failed", error=str(exc))
+            if ticks % int(self.config.get("refresh_s", REFRESH_S)) == 0:
+                await self.refresh()
 
     async def report_denied(self) -> None:
         listed = await asyncio.to_thread(read_nft, "list", "set", "inet", "airaider", "denied_to")
@@ -552,30 +725,43 @@ class Gateway:
 
     async def run(self, sandbox_ip: str, uplink_ip: str) -> None:
         loop = asyncio.get_running_loop()
-        stop = asyncio.Event()
+        loop.set_default_executor(ThreadPoolExecutor(32))
         for number in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(number, stop.set)
+            loop.add_signal_handler(number, self.stop.set)
+        # Until here nothing is allowed. Exclusions come first: opening the scope before
+        # them would leave a gap.
+        await self.close_exclusions_or_stop()
+        self.apply_scope()
         await loop.create_datagram_endpoint(lambda: DnsProtocol(self), local_addr=(sandbox_ip, 53))
         await asyncio.start_server(self.serve_dns_tcp, sandbox_ip, 53)
         await asyncio.start_server(self.relay, uplink_ip, int(self.config["relay_port"]))
-        self.apply_scope()
-        await self.refresh()
         log("ready", gateway=sandbox_ip)
 
-        deadline = self.config.get("deadline")
-        ticks = 0
-        while not stop.is_set():
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=1)
-            if deadline is not None and time.time() >= deadline:
+        maintenance = asyncio.create_task(self.maintain())
+        while not self.stop.is_set() and not maintenance.done():
+            if self.window_closed():
                 log("testing_window_closed")
                 break
-            ticks += 1
-            if ticks % 5 == 0:
-                await self.report_denied()
-            if ticks % REFRESH_S == 0:
-                await self.refresh()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.stop.wait(), timeout=1)
+        if self.failure is not None:
+            raise self.failure
+        if maintenance.done():
+            maintenance.result()
+        maintenance.cancel()
         await self.summary()
+
+    def window_closed(self) -> bool:
+        """Whether the testing window is over by the wall clock or by elapsed time.
+
+        Setting the clock back does not extend the window, and setting it forward ends
+        it early.
+        """
+        deadline = self.config.get("deadline")
+        if deadline is None:
+            return False
+        elapsed = time.clock_gettime(STEADY_CLOCK) - self.started
+        return time.time() >= deadline or elapsed >= float(self.config["remaining_s"])
 
 
 class DnsProtocol(asyncio.DatagramProtocol):
@@ -634,8 +820,15 @@ def main() -> None:
     rules = ScopeRules.from_dict(config["rules"])
     (sandbox_if, sandbox_ip), (uplink_if, uplink_ip) = find_interfaces(config["sandbox_subnet"])
     host_gateway = read_host_gateway()
+    if host_gateway is None:
+        raise RuntimeError("the Docker host's address is unknown, so it cannot be closed")
+    # An excluded "localhost" is this address; names_to_close() leaves it out.
+    ports = merge_ports(*(r.ports for r in rules.excluded_hosts if r.pattern == HOST_GATEWAY_NAME))
+    if ports:
+        rule = NetworkRule(ipaddress.ip_network(host_gateway), ports)
+        rules = replace(rules, excluded_networks=(*rules.excluded_networks, rule))
     blocked = {str(address) for address in config["host_addresses"]}
-    if host_gateway and not rules.allow_host_gateway:
+    if not rules.allow_host_gateway:
         blocked.add(host_gateway)
     never = [str(n) for n in NEVER_ALLOWED if n.version == 4]
     never += [config["sandbox_subnet"], *sorted(blocked), uplink_ip]
@@ -647,6 +840,7 @@ def main() -> None:
             relay_port=int(config["relay_port"]),
             never=[str(n) for n in ipaddress.collapse_addresses(map(ipaddress.ip_network, never))],
             rate=config.get("rate"),
+            deadline=config.get("deadline"),
         )
     )
     state = ScopeState(
@@ -662,5 +856,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:  # noqa: BLE001 - one readable line beats a traceback here
-        log("fatal", error=f"{type(exc).__name__}: {exc}")
+        prefix = "" if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: "
+        log("fatal", error=f"{prefix}{exc}")
         sys.exit(1)

@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from enum import StrEnum
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -45,6 +45,12 @@ from airaider.engagement.matching import (
 )
 
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from airaider.engagement.matching import IPNetwork
+
+
 MAX_POLICY_BYTES = 1024 * 1024
 _DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443, "ftp": 21}
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -59,6 +65,10 @@ class TestingWindowClosedError(EngagementError):
     """The current time is outside the policy's testing window."""
 
     __test__ = False  # keep pytest from collecting this class
+
+
+class EnforcementLostError(EngagementError):
+    """Network enforcement ended or can no longer be confirmed during a run."""
 
 
 class ActionClass(StrEnum):
@@ -129,6 +139,13 @@ class HostEntry(_Model):
     ports: PortItems | None = None
 
 
+class ExcludedHostEntry(HostEntry):
+    """An excluded host, with what to do when its address cannot be looked up."""
+
+    addresses: Annotated[list[Text], Field(min_length=1)] | None = None
+    accept_unresolved: bool = False
+
+
 class NetworkEntry(_Model):
     cidr: Text
     ports: PortItems | None = None
@@ -148,7 +165,7 @@ class Scope(_Model):
 
 
 class Exclusions(_Model):
-    hosts: list[Text | HostEntry] = []
+    hosts: list[Text | ExcludedHostEntry] = []
     networks: list[Text | NetworkEntry] = []
     ports: PortItems | None = None
     paths: list[Text | PathEntry] = []
@@ -318,6 +335,10 @@ class EngagementPolicy:
     sha256: str
     text: str = field(repr=False)
     source: str | None = None
+    # Excluded names the operator allows to have no known address.
+    accepted_unresolved: tuple[str, ...] = ()
+    # Excluded names whose addresses the policy lists itself.
+    with_addresses: tuple[str, ...] = ()
 
     def allowed_ports(self, host: str) -> Ports:
         return self.rules.allowed_ports(host)
@@ -376,7 +397,34 @@ class EngagementPolicy:
 
     def run_record(self) -> dict[str, Any]:
         """What run.json keeps: the exact file text, so a resume can rebuild and verify it."""
-        return {"sha256": self.sha256, "source": self.source, "document": self.text}
+        record: dict[str, Any] = {
+            "sha256": self.sha256,
+            "source": self.source,
+            "document": self.text,
+        }
+        if self.accepted_unresolved:
+            record["accepted_unresolved_exclusions"] = list(self.accepted_unresolved)
+        return record
+
+    def warnings(self) -> list[str]:
+        """Exclusions this policy cannot fully enforce, for the operator to see at the start."""
+        lines = [
+            f"Excluded host {name}: if it does not resolve, its address stays open "
+            "(accept_unresolved is set)."
+            for name in self.accepted_unresolved
+            if name not in self.with_addresses
+        ]
+        if any(rule.network.version == 4 for rule in self.rules.networks):
+            shared = self.document.network.allow_shared_excluded_ips
+            lines += [
+                f"Excluded host {rule.pattern} is not enforced by address: a machine under that "
+                "name can still be reached at its IP address inside a scope network. List the "
+                + ("address in exclusions.networks." if shared else "exact names or 'addresses'.")
+                for rule in self.rules.excluded_hosts
+                if (shared or rule.pattern.startswith("*."))
+                and rule.pattern not in self.with_addresses
+            ]
+        return [f"Engagement policy: {line}" for line in lines]
 
     def prompt_lines(self) -> list[str]:
         """The policy as short lines for the system prompt.
@@ -523,6 +571,7 @@ def parse_policy(text: str, *, source: str | None = None) -> EngagementPolicy:
     try:
         document = PolicyDocument.model_validate(data)
         rules = _compile_rules(document)
+        accepted, with_addresses = _check_unresolved_options(document)
         paths = _compile_paths(document)
     except ValidationError as exc:
         problems = "\n".join(
@@ -539,12 +588,14 @@ def parse_policy(text: str, *, source: str | None = None) -> EngagementPolicy:
         sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
         text=text,
         source=source,
+        accepted_unresolved=accepted,
+        with_addresses=with_addresses,
     )
 
 
 def _compile_entries(
-    hosts: list[str | HostEntry],
-    networks: list[str | NetworkEntry],
+    hosts: Sequence[str | HostEntry],
+    networks: Sequence[str | NetworkEntry],
     default_ports: Ports,
 ) -> tuple[tuple[HostRule, ...], tuple[NetworkRule, ...]]:
     """Compile entries; an IP address or CIDR under ``hosts`` counts as a network."""
@@ -558,11 +609,50 @@ def _compile_entries(
             network_rules.append(NetworkRule(parse_network(str(address)), ports))
         else:
             host_rules.append(HostRule(normalize_pattern(entry.host), ports))
+        if isinstance(entry, ExcludedHostEntry):
+            network_rules.extend(
+                NetworkRule(_single_address(entry.host, listed), ports)
+                for listed in entry.addresses or []
+            )
     for net in networks:
         cidr = NetworkEntry(cidr=net) if isinstance(net, str) else net
         ports = parse_ports(cidr.ports) if cidr.ports else default_ports
         network_rules.append(NetworkRule(parse_network(cidr.cidr), ports))
     return tuple(host_rules), tuple(network_rules)
+
+
+def _single_address(host: str, value: str) -> IPNetwork:
+    address = parse_ip(value)
+    if address is None:
+        raise ValueError(f"excluded host {host!r}: {value!r} in 'addresses' is not an IP address")
+    return parse_network(str(address))
+
+
+def _check_unresolved_options(
+    document: PolicyDocument,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the excluded names with ``accept_unresolved`` and those with ``addresses``."""
+    accepted: list[str] = []
+    with_addresses: list[str] = []
+    for entry in document.exclusions.hosts:
+        if isinstance(entry, str) or not (entry.accept_unresolved or entry.addresses):
+            continue
+        if parse_ip(entry.host) is not None:
+            raise ValueError(
+                f"excluded host {entry.host!r} is an address already: "
+                "'addresses' and 'accept_unresolved' are for names"
+            )
+        name = normalize_pattern(entry.host)
+        if entry.accept_unresolved and name.startswith("*."):
+            raise ValueError(
+                f"excluded host {entry.host!r}: a wildcard is never looked up, so "
+                "'accept_unresolved' has no meaning; list exact names or 'addresses'"
+            )
+        if entry.accept_unresolved:
+            accepted.append(name)
+        if entry.addresses:
+            with_addresses.append(name)
+    return tuple(accepted), tuple(with_addresses)
 
 
 def _compile_rules(document: PolicyDocument) -> ScopeRules:

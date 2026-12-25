@@ -43,8 +43,12 @@ from airaider.core.inputs import (
 )
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.core.sessions import open_agent_session
-from airaider.engagement import TestingWindowClosedError, get_active_policy
-from airaider.engagement.run import require_in_policy, run_in_window
+from airaider.engagement import (
+    EnforcementLostError,
+    TestingWindowClosedError,
+    get_active_policy,
+)
+from airaider.engagement.run import require_in_policy, run_under_policy
 from airaider.report.state import get_global_report_state
 from airaider.runtime import session_manager
 from airaider.telemetry import set_scan_phase
@@ -595,7 +599,8 @@ async def run_airaider_scan(
             root_status = coordinator.statuses.get(root_id)
 
         set_scan_phase("agent_loop")
-        result = await run_in_window(
+        egress = bundle.get("egress")
+        result = await run_under_policy(
             policy,
             run_agent_loop(
                 agent=root_agent,
@@ -611,6 +616,7 @@ async def run_airaider_scan(
                 event_sink=event_sink,
                 hooks=hooks,
             ),
+            check=egress.check if egress is not None else None,
         )
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)
@@ -648,6 +654,16 @@ async def run_airaider_scan(
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")
         return None
+    except EnforcementLostError as exc:
+        logger.error("Scan %s stopped: %s", scan_id, exc)  # noqa: TRY400
+        report("Stopped: network enforcement was lost")
+        report_state = get_global_report_state()
+        if report_state is not None:
+            report_state.mark_untrustworthy("network_enforcement_lost", str(exc))
+        if root_id is not None:
+            with contextlib.suppress(Exception):
+                await coordinator.set_status(root_id, "failed")
+        raise
     except RateLimitError as exc:
         logger.warning(
             "Scan %s stopped: persistent rate limit from the LLM provider (%s). "

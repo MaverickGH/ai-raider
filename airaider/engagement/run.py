@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import re
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 
 
 RUN_RECORD_KEY = "engagement"
-# The wall clock is checked at least this often: a sleeping laptop pauses timers.
-_WINDOW_POLL_S = 15.0
+# How often the wall clock and the gateway are checked during a run.
+_GUARD_POLL_S = 2.0
 _URL_RE = re.compile(r"\b(?:https?|wss?)://[^\s\"'`<>|;)\]}]+", re.IGNORECASE)
 
 
@@ -135,26 +135,64 @@ def refuse_text(text: str) -> str | None:
     return None
 
 
-async def run_in_window[T](policy: EngagementPolicy | None, work: Coroutine[Any, Any, T]) -> T:
-    """Await ``work``, cancelling it when the testing window closes."""
-    if policy is None or policy.document.testing_window is None:
+async def run_under_policy[T](
+    policy: EngagementPolicy | None,
+    work: Coroutine[Any, Any, T],
+    *,
+    check: Callable[[], bool] | None = None,
+) -> T:
+    """Await ``work``, cancelling it when the window closes or enforcement is lost.
+
+    ``check`` returns whether enforcement was confirmed and raises when it is gone. It runs
+    in a thread. It also has the last word once the work is done: without the gateway every
+    target looks dead, which must not pass for a clean result.
+    """
+    if policy is None:
         return await work
     try:
         closes = policy.window_closes_at()
     except TestingWindowClosedError:
         work.close()
         raise
-    if closes is None:
-        return await work
     task = asyncio.ensure_future(work)
+    guards: list[asyncio.Task[None]] = []
+    if closes is not None:
+        guards.append(asyncio.create_task(_until_window_closes(closes)))
+    if check is not None:
+        guards.append(asyncio.create_task(_until_enforcement_is_lost(check)))
     try:
-        while (remaining := (closes - datetime.now(UTC)).total_seconds()) > 0:
-            done, _ = await asyncio.wait({task}, timeout=min(remaining, _WINDOW_POLL_S))
-            if done:
-                return task.result()
-        raise TestingWindowClosedError("the testing window has closed")
+        await asyncio.wait({task, *guards}, return_when=asyncio.FIRST_COMPLETED)
+        for guard in guards:
+            if guard.done():
+                guard.result()
+        while check is not None and not await asyncio.to_thread(check):
+            await asyncio.sleep(1)
+        return task.result()
     finally:
-        if not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        for pending in (task, *guards):
+            if not pending.done():
+                pending.cancel()
+        await asyncio.gather(task, *guards, return_exceptions=True)
+
+
+async def _until_window_closes(closes: datetime) -> None:
+    """Raise at ``closes`` by the wall clock, or once that much time has passed.
+
+    Timers pause while a laptop sleeps, hence the polling. The second condition keeps a
+    clock that is set back from extending the window.
+    """
+    started = time.monotonic()
+    allowed = (closes - datetime.now(UTC)).total_seconds()
+    while (
+        remaining := min(
+            (closes - datetime.now(UTC)).total_seconds(), started + allowed - time.monotonic()
+        )
+    ) > 0:
+        await asyncio.sleep(min(remaining, _GUARD_POLL_S))
+    raise TestingWindowClosedError("the testing window has closed")
+
+
+async def _until_enforcement_is_lost(check: Callable[[], bool]) -> None:
+    while True:
+        await asyncio.to_thread(check)
+        await asyncio.sleep(_GUARD_POLL_S)

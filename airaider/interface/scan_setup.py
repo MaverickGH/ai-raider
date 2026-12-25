@@ -138,8 +138,11 @@ def build_targets_info(args: argparse.Namespace) -> None:
 
 
 def unenforced_scope_warning(targets_info: list[dict[str, Any]]) -> str | None:
-    """Return the notice for a remote target tested without an engagement policy."""
-    if get_active_policy() is None and has_remote_target(targets_info):
+    """Return what the operator should know about scope enforcement before the run."""
+    policy = get_active_policy()
+    if policy is not None:
+        return "\n".join(policy.warnings()) or None
+    if has_remote_target(targets_info):
         return UNENFORCED_SCOPE_WARNING
     return None
 

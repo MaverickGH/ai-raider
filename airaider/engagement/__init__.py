@@ -47,6 +47,7 @@ from __future__ import annotations
 
 from airaider.engagement.policy import (
     ActionClass,
+    EnforcementLostError,
     EngagementError,
     EngagementPolicy,
     TestingWindowClosedError,
@@ -57,6 +58,7 @@ from airaider.engagement.policy import (
 
 __all__ = [
     "ActionClass",
+    "EnforcementLostError",
     "EngagementError",
     "EngagementPolicy",
     "TestingWindowClosedError",

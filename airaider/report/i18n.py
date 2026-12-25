@@ -25,6 +25,12 @@ LABELS: dict[str, dict[str, str]] = {
         "ru": "Отчёт о тестировании на проникновение",
     },
     "generated": {"en": "Generated", "ru": "Сформирован"},
+    "results_incomplete": {
+        "en": "Incomplete results: network enforcement was lost during the scan, so targets may "
+        "have looked unreachable. Do not read missing findings as a clean result.",
+        "ru": "Результаты неполные: во время сканирования пропал контроль сети, поэтому цели "
+        "могли выглядеть недоступными. Отсутствие находок не означает, что проблем нет.",
+    },
     # --- vulnerability card: header ---
     "untitled": {"en": "Untitled vulnerability", "ru": "Уязвимость без названия"},
     "severity": {"en": "Severity", "ru": "Критичность"},
