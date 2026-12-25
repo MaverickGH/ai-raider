@@ -17,6 +17,7 @@ from urllib.parse import urljoin
 from airaider.authn import scope
 from airaider.authn.login import LoginError, one_time_code
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
+from airaider.authn.redaction import redact
 from airaider.runtime.session_manager import stage_extra_files
 
 
@@ -108,13 +109,15 @@ class SandboxAuth:
         return data
 
     async def _run(self, *command: str) -> str:
-        """Run a command in the sandbox; its text never appears in an error."""
+        """Run a command in the sandbox. An error quotes its message, never the command."""
         result = await self._session.exec(
             shlex.join(command) if len(command) > 1 else command[0], timeout=_BROWSER_TIMEOUT
         )
         if not result.ok():
+            message = " ".join(bytes(result.stderr).decode("utf-8", "replace").split())
             raise IdentityUnavailableError(
-                "the browser command failed; check the selectors with agent-browser snapshot -i"
+                f"the browser command failed ({redact(message)[:200] or 'no message'}); "
+                "check the selectors with agent-browser snapshot -i"
             )
         return bytes(result.stdout).decode("utf-8", "replace").strip()
 

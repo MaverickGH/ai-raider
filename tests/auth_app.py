@@ -123,6 +123,9 @@ class AuthApp:
             handler.send_response(status)
             for key, value in headers.items():
                 handler.send_header(key.replace("_", "-"), value)
+            # Without a type a real browser shows these fragments as plain text.
+            kind = "text/html" if text.startswith(("<", "W")) else "text/plain"
+            handler.send_header("Content-Type", f"{kind}; charset=utf-8")
             handler.send_header("Content-Length", str(len(text.encode())))
             handler.end_headers()
             handler.wfile.write(text.encode())
@@ -132,7 +135,8 @@ class AuthApp:
             reply(302, Location="/home", Set_Cookie=cookie)
 
         page = (
-            '<form action="/search"><input name="q"></form><form method="post" action="{action}">'
+            '<form action="/search"><input name="q"></form>'
+            '<form method="post" action="{action}" novalidate>'
             '<input type="hidden" name="csrf" value="tok"><input name="email" type="email">'
             '<input name="pw" type="password"><button name="go" value="1">Go</button></form>'
         )
