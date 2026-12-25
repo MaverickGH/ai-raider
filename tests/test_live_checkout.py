@@ -200,3 +200,28 @@ def test_a_planted_staging_directory_is_not_used(
     assert not fetched.resolve().is_relative_to(elsewhere)
     assert list(elsewhere.iterdir()) == []
     assert _mode(fetched.parent.parent) == 0o700
+
+
+def test_an_auth_profile_the_agents_can_edit_is_named(work: Path, tmp_path: Path) -> None:
+    text = """
+version: 1
+origin: https://a.test
+check: {url: /me, status: 200}
+identities:
+  user_a:
+    role: customer
+    auth:
+      method: form
+      login_url: /login
+      username: a
+      password: "file:pw"
+      otp_command: {command: [./code.sh]}
+"""
+    for directory in (work, tmp_path):
+        (directory / "auth.yaml").write_text(text, encoding="utf-8")
+    command, files = guard_live_checkout(_args(work, auth_profile=str(work / "auth.yaml")))
+    assert "commands of user_a" in command
+    assert "--protect-checkout" in command
+    assert "the auth profile" in files
+    assert "the secret file of identity user_a" in files
+    assert guard_live_checkout(_args(work, auth_profile=str(tmp_path / "auth.yaml"))) == []
