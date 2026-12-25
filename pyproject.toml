@@ -45,6 +45,7 @@ dependencies = [
   "caido-sdk-client>=0.2.0",
   "markdown-it-py>=3.0.0",
   "reportlab>=4.0",
+  "pillow>=11.0",
   "pypdf>=5.0",
   # Cap <49: 49.x drops the universal2 macOS wheel (arm64-only), which breaks
   # the Intel macOS (macos-x86_64) release build's `uv sync --frozen`.

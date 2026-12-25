@@ -7,3 +7,29 @@ Copyright Strix (hi@usestrix.com), distributed under the Apache License 2.0.
 The Strix source code is used as the basis and has been modified. The full license
 text is in the LICENSE file. Changes from upstream: rebranding to "AI-Raider",
 telemetry disabled by default, interface rework, and subsequent improvements.
+
+---------------------------------------------------------------------------------
+
+Data from the OWASP Foundation (https://owasp.org), licensed under the Creative
+Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0,
+https://creativecommons.org/licenses/by-sa/4.0/). These files are available under
+that license, not under the Apache License:
+
+  airaider/report/standards/owasp_top10_2025.json
+      OWASP Top 10:2025 - category ids and names, and the mapped CWEs
+      https://owasp.org/Top10/2025/
+  airaider/report/standards/owasp_api_2023.json
+      OWASP API Security Top 10 2023 - risk ids and names, and the referenced CWEs
+      https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+  airaider/report/standards/owasp_wstg_4_2.json
+      OWASP Web Security Testing Guide 4.2 - test ids and titles
+      https://owasp.org/www-project-web-security-testing-guide/v42/
+  airaider/report/standards/owasp_asvs_5_0_0.json
+      OWASP Application Security Verification Standard 5.0.0 - requirement ids and
+      section names
+      https://owasp.org/www-project-application-security-verification-standard/
+
+Changes: the data was extracted and converted to JSON. In the API Top 10 file some
+broad CWEs are left out. The CWE and risk area tables in the WSTG and ASVS files were
+written by this project and are not part of the OWASP publications. OWASP does not
+endorse this project.
