@@ -22,11 +22,12 @@ re-merging the parent body. Track upstream for an injection hook.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
 import uuid
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from agents.sandbox.errors import ExposedPortUnavailableError
 from agents.sandbox.manifest import Manifest
@@ -46,6 +47,10 @@ from docker.types import LogConfig  # type: ignore[import-untyped, unused-ignore
 from docker.types import Mount as DockerSDKMount  # type: ignore[import-untyped, unused-ignore]
 from docker.utils import parse_repository_tag  # type: ignore[import-untyped, unused-ignore]
 from requests.exceptions import RequestException
+
+
+if TYPE_CHECKING:
+    from airaider.runtime.egress import EgressStack
 
 
 logger = logging.getLogger(__name__)
@@ -125,8 +130,12 @@ def _apply_run_labels(create_kwargs: dict[str, Any]) -> None:
 
 class AiRaiderDockerSandboxSession(DockerSandboxSession):
     sandbox_network: str = ""
+    relay_endpoint: tuple[str, int] | None = None
 
     async def _resolve_exposed_port(self, port: int) -> ExposedPortEndpoint:
+        if self.relay_endpoint is not None:
+            host, published = self.relay_endpoint
+            return ExposedPortEndpoint(host=host, port=published, tls=False)
         try:
             self._container.reload()
         except docker_errors.APIError as e:
@@ -165,8 +174,10 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
     # Host directories to bind-mount into the container, set by the docker
     # backend before ``create()``. Each item is ``{source, target, read_only}``.
     airaider_bind_mounts: list[dict[str, Any]] | None = None
+    # Set by the docker backend when an engagement policy confines the sandbox.
+    airaider_egress: EgressStack | None = None
 
-    async def _create_container(
+    async def _create_container(  # noqa: PLR0912
         self,
         image: str,
         *,
@@ -229,10 +240,12 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
             if cap not in cap_add:
                 cap_add.append(cap)
 
-        extra_hosts = create_kwargs.setdefault("extra_hosts", {})
-        extra_hosts["host.docker.internal"] = "host-gateway"
-
-        _apply_sandbox_network(create_kwargs)
+        if self.airaider_egress is None:
+            extra_hosts = create_kwargs.setdefault("extra_hosts", {})
+            extra_hosts["host.docker.internal"] = "host-gateway"
+            _apply_sandbox_network(create_kwargs)
+        else:
+            self.airaider_egress.confine(create_kwargs)
         _apply_resource_limits(create_kwargs)
         _apply_log_limits(create_kwargs)
         _apply_run_labels(create_kwargs)
@@ -268,8 +281,16 @@ class AiRaiderDockerSandboxClient(DockerSandboxClient):
 
     async def create(self, **kwargs: Any) -> SandboxSession:
         session = await super().create(**kwargs)
-        network = _sandbox_network()
         inner = session._inner
+        if self.airaider_egress is not None:
+            container_id = cast("Any", inner.state).container_id
+            await asyncio.to_thread(self.airaider_egress.attach, container_id)
+            inner.__class__ = AiRaiderDockerSandboxSession
+            cast(
+                "AiRaiderDockerSandboxSession", inner
+            ).relay_endpoint = self.airaider_egress.relay_endpoint
+            return session
+        network = _sandbox_network()
         if network and isinstance(inner, DockerSandboxSession):
             inner.__class__ = AiRaiderDockerSandboxSession
             cast("AiRaiderDockerSandboxSession", inner).sandbox_network = network

@@ -16,14 +16,19 @@ from agents.sandbox.entries import BaseEntry, LocalDir
 from agents.sandbox.manifest import Environment, Manifest
 
 from airaider.config import load_settings
-from airaider.runtime.backends import backend_supports_bind_mounts, get_backend
+from airaider.core.paths import run_dir_for
+from airaider.engagement import get_active_policy
+from airaider.runtime.backends import backend_supports_bind_mounts, create_egress, get_backend
 from airaider.runtime.caido_bootstrap import bootstrap_caido
 from airaider.runtime.caido_handle import CaidoBootstrapHandle
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from agents.sandbox.session import BaseSandboxSession
 
+    from airaider.runtime.egress import EgressStack
     from airaider.runtime.status import StatusSink
 
 
@@ -32,6 +37,9 @@ logger = logging.getLogger(__name__)
 
 # In-container Caido sidecar port (matches the image's caido-cli bind).
 _CONTAINER_CAIDO_PORT = 48080
+
+# The egress gateway's event log, kept in the run directory.
+EGRESS_LOG_NAME = "egress-gateway.jsonl"
 
 
 _SESSION_CACHE: dict[str, dict[str, Any]] = {}
@@ -283,6 +291,42 @@ async def create_or_reuse(
         return cached
 
     backend_name = load_settings().runtime.backend
+    egress: EgressStack | None = None
+    policy = get_active_policy()
+    if policy is not None:
+        egress = create_egress(backend_name, policy, relay_port=_CONTAINER_CAIDO_PORT)
+        report("Confining the sandbox network to the engagement scope")
+    try:
+        if egress is not None:
+            await asyncio.to_thread(egress.start)
+        bundle = await _bring_up(
+            scan_id,
+            backend_name=backend_name,
+            image=image,
+            local_sources=local_sources,
+            extra_files=extra_files,
+            egress=egress,
+            report=report,
+        )
+    except BaseException:
+        if egress is not None:
+            await _close_egress(egress, scan_id)
+        raise
+    _SESSION_CACHE[scan_id] = bundle
+    logger.info("Sandbox session for scan %s ready and cached", scan_id)
+    return bundle
+
+
+async def _bring_up(
+    scan_id: str,
+    *,
+    backend_name: str,
+    image: str,
+    local_sources: list[dict[str, Any]],
+    extra_files: list[dict[str, Any]] | None,
+    egress: EgressStack | None,
+    report: Callable[[str], None],
+) -> dict[str, Any]:
     backend = get_backend(backend_name)
 
     if backend_supports_bind_mounts(backend_name):
@@ -306,7 +350,7 @@ async def create_or_reuse(
         environment=Environment(
             value={
                 "PYTHONUNBUFFERED": "1",
-                "HOST_GATEWAY": "host.docker.internal",
+                **({} if egress else {"HOST_GATEWAY": "host.docker.internal"}),
                 **_host_identity_env(),
                 "http_proxy": container_caido_url,
                 "https_proxy": container_caido_url,
@@ -328,6 +372,8 @@ async def create_or_reuse(
         manifest=manifest,
         exposed_ports=(_CONTAINER_CAIDO_PORT,),
         bind_mounts=bind_mounts,
+        # Only passed when set, so custom backends keep their signature.
+        **({"egress": egress} if egress else {}),
     )
 
     if extra_file_archive is not None:
@@ -359,14 +405,22 @@ async def create_or_reuse(
         )
     )
 
-    bundle = {
+    return {
         "client": client,
         "session": session,
         "caido_client": caido_client,
+        "egress": egress,
     }
-    _SESSION_CACHE[scan_id] = bundle
-    logger.info("Sandbox session for scan %s ready and cached", scan_id)
-    return bundle
+
+
+async def _close_egress(egress: EgressStack, scan_id: str) -> None:
+    """Remove the scan's network enforcement and keep its log with the run."""
+    try:
+        run_dir = run_dir_for(scan_id)
+        log_path = run_dir / EGRESS_LOG_NAME if run_dir.is_dir() else None
+        await asyncio.to_thread(egress.close, log_path)
+    except Exception:
+        logger.exception("Removing the egress gateway for scan %s failed", scan_id)
 
 
 async def _discard_session(client: Any, session: Any) -> None:
@@ -406,6 +460,10 @@ async def cleanup(scan_id: str) -> None:
             "cleanup(%s): client.delete raised; container may need manual reaping",
             scan_id,
         )
+
+    egress = bundle.get("egress")
+    if egress is not None:
+        await _close_egress(egress, scan_id)
 
     docker_client = getattr(client, "docker_client", None)
     if docker_client is not None:
