@@ -744,7 +744,7 @@ async def run_airaider_scan(
     except RateLimitError as exc:
         logger.warning(
             "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
-            "Resume with 'airaider --resume %s' once the limit clears.",
+            "Resume with 'ai-raider --resume %s' once the limit clears.",
             scan_id,
             exc,
             scan_id,

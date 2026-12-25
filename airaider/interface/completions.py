@@ -86,13 +86,13 @@ def _matching(candidates: Any, prefix: str) -> list[str]:
 
 
 def _zsh_script() -> str:
-    return r"""#compdef airaider
+    return r"""#compdef ai-raider
 _airaider() {
   local -a candidates
   candidates=("${(@f)$($words[1] completions --candidates "${words[@]:2}")}")
-  _describe 'airaider' candidates
+  _describe 'ai-raider' candidates
 }
-compdef _airaider airaider
+compdef _airaider ai-raider
 """
 
 
@@ -113,7 +113,7 @@ def _bash_script() -> str:
     fi
   done
 }
-complete -F _airaider_completion airaider
+complete -F _airaider_completion ai-raider
 """
 
 
@@ -123,5 +123,5 @@ def _fish_script() -> str:
   set -e words[1]
   command ai-raider completions --candidates $words (commandline -ct)
 end
-complete -c airaider -f -a '(__airaider_candidates)'
+complete -c ai-raider -f -a '(__airaider_candidates)'
 """
