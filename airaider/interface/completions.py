@@ -5,11 +5,21 @@ from __future__ import annotations
 import sys
 from typing import Any
 
+from airaider.core.paths import run_record_path, runs_base_dir
 from airaider.interface.terminal_text import has_terminal_control, sanitize_terminal_text
 
 
-_ROOT_COMMANDS = ("auth", "view", "completions", "completion")
+_ROOT_COMMANDS = (
+    "auth",
+    "view",
+    "findings",
+    "compare",
+    "retest",
+    "completions",
+    "completion",
+)
 _AUTH_SUBCOMMANDS = ("login", "status", "logout")
+_FINDINGS_SUBCOMMANDS = ("list", "triage")
 
 
 def run_completions(argv: list[str]) -> int:
@@ -46,10 +56,23 @@ def completion_candidates(words: list[str]) -> list[str]:
         candidates = _matching(_ROOT_COMMANDS, current)
     elif prior[0] == "auth" and len(prior) == 1:
         candidates = _matching(_AUTH_SUBCOMMANDS, current)
+    elif prior[0] == "findings" and len(prior) == 1:
+        candidates = _matching(_FINDINGS_SUBCOMMANDS, current)
+    elif (prior[0] == "retest" and len(prior) == 1) or (prior[0] == "compare" and len(prior) < 3):
+        candidates = _matching(_run_names(), current)
     else:
         candidates = []
     # The line-oriented shell protocol cannot represent these names safely.
     return [candidate for candidate in candidates if not has_terminal_control(candidate)]
+
+
+def _run_names() -> list[str]:
+    try:
+        return [
+            child.name for child in runs_base_dir().iterdir() if run_record_path(child).is_file()
+        ]
+    except OSError:
+        return []
 
 
 def _split_cursor(words: list[str]) -> tuple[list[str], str]:

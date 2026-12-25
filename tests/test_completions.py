@@ -1,8 +1,15 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from airaider.interface.completions import completion_candidates, run_completions
+from tests.lifecycle_helpers import make_run
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
 
 
 def test_root_completion_candidates() -> None:
@@ -16,6 +23,16 @@ def test_root_completion_candidates() -> None:
 def test_auth_subcommand_candidates() -> None:
     candidates = completion_candidates(["auth", ""])
     assert {"login", "status", "logout"} <= set(candidates)
+
+
+def test_lifecycle_candidates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert {"findings", "compare", "retest"} <= set(completion_candidates([""]))
+    assert completion_candidates(["findings", ""]) == ["list", "triage"]
+    assert completion_candidates(["retest", ""]) == []
+    make_run(tmp_path, "app_1a2b", [])
+    assert completion_candidates(["retest", "app"]) == ["app_1a2b"]
+    assert completion_candidates(["compare", "app_1a2b", ""]) == ["app_1a2b"]
 
 
 def test_unknown_group_has_no_candidates() -> None:
