@@ -358,3 +358,43 @@ def test_auth_check_follows_the_policy(
     if code:
         assert "closed" in capsys.readouterr().err
         assert app.requests == []
+
+
+# --- NAT64 ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("address", "message"),
+    [
+        ("64:ff9b::a9fe:a9fe", "metadata"),  # 169.254.169.254
+        ("64:ff9b::7f00:1", "metadata, local"),
+        ("64:ff9b:1::a9fe:a9fe", "metadata, local or reserved"),
+        ("64:ff9b::cb00:7105", "excluded network"),  # 203.0.113.5
+        ("64:ff9b::a00:5", "private address"),  # 10.0.0.5
+        ("64:ff9b::5db8:d863", "shares an address"),  # 93.184.216.99
+    ],
+)
+def test_a_login_does_not_reach_a_closed_address_through_nat64(
+    monkeypatch: pytest.MonkeyPatch, address: str, message: str
+) -> None:
+    names(monkeypatch, app_example_com=[address], secret_example_com=["93.184.216.99"])
+    rules = policy(
+        "scope: {hosts: ['*.example.com']}\n"
+        "exclusions: {hosts: [secret.example.com], networks: [203.0.113.0/24]}\n"
+    )
+    with pytest.raises(EngagementError, match=message):
+        host_requests.allowed_addresses(rules, "app.example.com", 443)
+
+
+def test_a_login_works_on_a_network_with_nat64(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An IPv6-only machine can only connect to the form that the lookup gave.
+    names(monkeypatch, app_example_com=["64:ff9b::5db8:d822"])
+    rules = policy("scope: {hosts: ['*.example.com']}\n")
+    found = host_requests.allowed_addresses(rules, "app.example.com", 443)
+    assert found == ["64:ff9b::5db8:d822"]
+
+
+def test_this_machine_is_never_looked_for_behind_nat64(monkeypatch: pytest.MonkeyPatch) -> None:
+    names(monkeypatch, localhost=["::1", "64:ff9b::7f00:1"])
+    rules = policy("scope: {hosts: [localhost]}\nnetwork: {allow_host_gateway: true}\n")
+    assert host_requests.allowed_addresses(rules, "localhost", 80) == ["::1", "127.0.0.1"]

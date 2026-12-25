@@ -61,7 +61,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
 
-CONFIG_VERSION = 4
+CONFIG_VERSION = 5
 UPSTREAM_DNS = ("127.0.0.11", 53)  # Docker's embedded resolver on the uplink network
 DNS_TIMEOUT_S = 4.0
 EXCLUDED_LOOKUP_TRIES = 3

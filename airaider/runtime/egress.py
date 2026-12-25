@@ -67,7 +67,7 @@ logger = logging.getLogger(__name__)
 
 # The tag's number is the gateway's config version; containers/egress-gateway/build.sh
 # builds the same tag.
-GATEWAY_CONFIG_VERSION = 4
+GATEWAY_CONFIG_VERSION = 5
 DEFAULT_GATEWAY_IMAGE = f"ai-raider-egress-gateway:{GATEWAY_CONFIG_VERSION}"
 GATEWAY_IMAGE_ENV = "AIRAIDER_EGRESS_GATEWAY_IMAGE"
 UPLINK_NETWORK_ENV = "AIRAIDER_EGRESS_UPLINK_NETWORK"

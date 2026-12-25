@@ -240,7 +240,9 @@ All notable changes to this project are documented here. The format follows
 - `web_get_contents` is refused under an engagement policy unless `network.allow_page_fetch` is set, and
   never fetches in-scope or excluded hosts, also when the address has no scheme or stands inside another one.
 - Other containers on `AIRAIDER_EGRESS_UPLINK_NETWORK` can no longer connect to the sandbox's Caido
-  through the gateway. The gateway image changes: build `ai-raider-egress-gateway:4`.
+  through the gateway. The gateway image changes: build `ai-raider-egress-gateway:5`.
+- On a network with NAT64, logins of `--auth-profile` no longer reach a closed or excluded IPv4 address
+  through its IPv6 form (`64:ff9b::/96`). Addresses of the local prefix `64:ff9b:1::/48` are always refused.
 - The title of an API specification reaches the agents as one short quoted line that names the file as
   its source, and a base URL with spaces or line breaks is ignored. Both could pose as instructions.
 - Pull request scans read `--engagement` from the base revision, and refuse a policy that only the

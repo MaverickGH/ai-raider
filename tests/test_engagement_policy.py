@@ -13,9 +13,11 @@ from airaider.engagement import EngagementError, TestingWindowClosedError, parse
 from airaider.engagement.matching import (
     MatchError,
     ScopeRules,
+    is_never_allowed,
     merge_ports,
     normalize_host,
     normalize_name,
+    parse_ip,
     parse_ports,
     subtract_ports,
 )
@@ -110,6 +112,26 @@ def test_a_mapped_exclusion_covers_the_ipv4_address() -> None:
         'scope: {networks: [203.0.113.0/24]}\nexclusions: {networks: ["::ffff:203.0.113.9/128"]}'
     )
     assert not scope.is_host_allowed("203.0.113.9")
+
+
+def test_a_nat64_address_is_the_ipv4_address_it_leads_to() -> None:
+    scope = policy(
+        "scope: {networks: [203.0.113.0/24, 169.0.0.0/8]}\n"
+        'exclusions: {networks: [203.0.113.9/32, "64:ff9b::203.0.113.16/124"]}'
+    )
+    assert scope.is_host_allowed("64:ff9b::203.0.113.5")
+    for closed in ("cb00:7109", "cb00:7112", "a9fe:a9fe", "c633:6401"):
+        assert not scope.is_host_allowed(f"64:ff9b::{closed}")
+    assert not scope.is_host_allowed("203.0.113.18")
+    # Only the well-known prefix: elsewhere the last four bytes mean nothing.
+    assert str(parse_ip("2001:db8::a9fe:a9fe")) == "2001:db8::a9fe:a9fe"
+
+
+@pytest.mark.parametrize("address", ["64:ff9b:1::a9fe:a9fe", "64:ff9b:1:a9fe:a9:fe00::"])
+def test_addresses_of_a_local_nat64_prefix_are_closed(address: str) -> None:
+    parsed = parse_ip(address)
+    assert parsed is not None
+    assert is_never_allowed(parsed)
 
 
 @pytest.mark.parametrize("host", ["127.1", "0x7f.1", "2130706433", "0x7f000001", "010.0.0.1"])

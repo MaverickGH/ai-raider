@@ -11,7 +11,8 @@ Rules that hold everywhere:
 * ``example.com`` matches that name only. ``*.example.com`` matches every name below
   it, at any depth, but not ``example.com`` itself.
 * Names are compared as lower-case ASCII (IDNA) without the trailing root dot.
-* IPv4-mapped IPv6 addresses are the IPv4 address they carry.
+* IPv4-mapped IPv6 addresses, and those of the well-known NAT64 prefix ``64:ff9b::/96``,
+  are the IPv4 address they carry.
 * Loopback names and addresses all mean "the machine running the scan", written
   ``host.docker.internal``, and match only when the policy turns the host gateway on.
 * Anything that cannot be parsed is out of scope.
@@ -52,9 +53,15 @@ NEVER_ALLOWED: tuple[IPNetwork, ...] = tuple(
         "::1/128",
         "fe80::/10",
         "fd00:ec2::/32",  # AWS metadata and DNS over IPv6
+        # NAT64 with a prefix of the network's own choice. How long that prefix is, and so
+        # where the IPv4 address starts, cannot be seen, so it cannot be compared.
+        "64:ff9b:1::/48",
         "ff00::/8",
     )
 )
+
+# A NAT64 router sends what is addressed to one of these on to the IPv4 address in it.
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 
 _LABEL_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
 _NUMERIC_LABEL_RE = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)$")
@@ -109,14 +116,22 @@ def parse_ports(items: list[int | str]) -> Ports:
     return merge_ports(tuple(parsed))
 
 
+def _carried(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address that connecting to ``address`` really reaches, if it holds one."""
+    if address in _NAT64:
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return address.ipv4_mapped
+
+
 def parse_ip(value: str) -> IPAddress | None:
-    """Return the address ``value`` spells, unwrapping IPv4-mapped IPv6."""
+    """Return the address ``value`` spells, unwrapping an IPv4 address inside IPv6."""
     try:
         address = ipaddress.ip_address(value.strip().removeprefix("[").removesuffix("]"))
     except ValueError:
         return None
-    mapped = getattr(address, "ipv4_mapped", None)
-    return mapped if mapped is not None else address
+    if isinstance(address, ipaddress.IPv6Address):
+        return _carried(address) or address
+    return address
 
 
 def parse_network(value: str) -> IPNetwork:
@@ -125,9 +140,9 @@ def parse_network(value: str) -> IPNetwork:
     except ValueError as exc:
         raise MatchError(f"invalid network {value!r}: {exc}") from None
     if isinstance(network, ipaddress.IPv6Network) and network.prefixlen >= 96:
-        mapped = network.network_address.ipv4_mapped
-        if mapped is not None:
-            return ipaddress.ip_network(f"{mapped}/{network.prefixlen - 96}")
+        carried = _carried(network.network_address)
+        if carried is not None:
+            return ipaddress.ip_network(f"{carried}/{network.prefixlen - 96}")
     return network
 
 

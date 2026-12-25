@@ -23,6 +23,8 @@ from airaider.engagement.policy import EngagementError
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from airaider.engagement.matching import IPAddress
     from airaider.engagement.policy import EngagementPolicy
 
@@ -67,8 +69,10 @@ def allowed_addresses(policy: EngagementPolicy, host: str, port: int) -> list[st
             raise EngagementError(
                 f"the engagement policy does not allow {host} at {text}: {problem}"
             )
-    if not own_machine:
-        _require_not_shared(policy, host, port, set(addresses))
+    if own_machine:
+        # As checked: a NAT64 router would take its form of a loopback address elsewhere.
+        return _canonical(addresses)
+    _require_not_shared(policy, host, port, set(addresses))
     return addresses
 
 
@@ -86,6 +90,11 @@ def _problem(policy: EngagementPolicy, name: str, address: IPAddress, port: int)
     return ""
 
 
+def _canonical(addresses: Iterable[str]) -> list[str]:
+    """One spelling for each address; IPv6 can hold an IPv4 address."""
+    return list(dict.fromkeys(str(parse_ip(a.partition("%")[0]) or a) for a in addresses))
+
+
 def _require_not_shared(
     policy: EngagementPolicy, host: str, port: int, addresses: set[str]
 ) -> None:
@@ -101,7 +110,7 @@ def _require_not_shared(
             raise EngagementError(
                 f"the address of the excluded host {name} is unknown, so {host} could lead to it"
             )
-        if addresses & set(closed):
+        if set(_canonical(addresses)) & set(_canonical(closed)):
             raise EngagementError(
                 f"the engagement policy does not allow {host}: it shares an address with the "
                 f"excluded host {name}"
