@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from airaider.audit.calls import POLICY, note_decision
 from airaider.engagement import get_active_policy, set_active_policy
 from airaider.engagement.policy import (
     EngagementError,
@@ -120,6 +121,7 @@ def refuse_url(url: str) -> str | None:
     policy = get_active_policy()
     if policy is None or policy.is_url_allowed(url):
         return None
+    note_decision("refused", POLICY, f"{url} is out of scope or excluded")
     return f"Refused by the engagement policy: {url} is out of scope or excluded."
 
 
@@ -135,6 +137,7 @@ def refuse_text(text: str) -> str | None:
         return None
     for url in _URL_RE.findall(text):
         if policy.is_url_excluded(url):
+            note_decision("refused", POLICY, f"{url} is excluded from testing")
             return (
                 f"Refused by the engagement policy: {url} is excluded from testing. "
                 "Do not request it by any other means."

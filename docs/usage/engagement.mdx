@@ -17,6 +17,7 @@ With a policy:
 - The agents see the rules in their instructions.
 - The scan stops with status `failed` if the gateway is lost on the way. See [When enforcement is lost](#when-enforcement-is-lost).
 - `run.json` records the policy text and its SHA-256, and `egress-gateway.jsonl` in the run directory records what the gateway opened, refused and blocked.
+- The [audit log](/usage/audit-log) records every tool call with the policy's hash. If it cannot be written, the scan stops.
 
 Without `--engagement` nothing changes. The sandbox can then reach any host, and AI-Raider prints a warning for remote targets.
 

@@ -81,6 +81,16 @@ class EgressError(EngagementError):
     """Network enforcement is unavailable, so the scan must not start."""
 
 
+def _parse_events(logged: bytes) -> list[dict[str, Any]]:
+    events = []
+    for line in logged.decode("utf-8", errors="replace").splitlines():
+        with contextlib.suppress(json.JSONDecodeError):
+            event = json.loads(line)
+            if isinstance(event, dict):
+                events.append(event)
+    return events
+
+
 class EgressStack:
     """The networks, gateway and settings that confine one sandbox."""
 
@@ -96,6 +106,8 @@ class EgressStack:
         self._gateway: Any = None
         self._resolv_conf: Path | None = None
         self._closed = False
+        #: What the gateway logged, once closed; ``None`` when Docker would not say.
+        self.final_events: list[dict[str, Any]] | None = None
         self._started_at = ""
         self._confirmed_at = time.monotonic()
         # A cancelled bring-up closes the stack while start() still runs in its thread.
@@ -260,13 +272,7 @@ class EgressStack:
         raise EgressError(f"the egress gateway did not start: {self._last_words()}")
 
     def _events(self, tail: int | str = "all") -> list[dict[str, Any]]:
-        events = []
-        for line in self._gateway.logs(tail=tail).decode("utf-8", errors="replace").splitlines():
-            with contextlib.suppress(json.JSONDecodeError):
-                event = json.loads(line)
-                if isinstance(event, dict):
-                    events.append(event)
-        return events
+        return _parse_events(self._gateway.logs(tail=tail))
 
     def _last_words(self) -> str:
         """What the gateway said went wrong, or the end of its output."""
@@ -363,9 +369,11 @@ class EgressStack:
             with contextlib.suppress(*_DOCKER_ERRORS, OSError):
                 # A clean stop makes the gateway write its closing summary.
                 self._gateway.stop(timeout=5)
+                logged = self._gateway.logs()
+                self.final_events = _parse_events(logged)
                 if log_path is not None:
                     with log_path.open("ab") as handle:
-                        handle.write(self._gateway.logs())
+                        handle.write(logged)
         self._closed = _remove_stack(self.client, self.stack_id)
         if not self._closed:
             logger.warning(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -130,15 +131,28 @@ def check_targets(policy: EngagementPolicy, targets_info: list[dict[str, Any]]) 
         raise EngagementError(f"the engagement policy does not cover every target:\n{listed}")
 
 
+def _named_values(target: dict[str, Any]) -> list[str]:
+    details = target.get("details") or {}
+    values = [details.get("target_url"), details.get("target_ip")]
+    return [str(value) for value in [*values, *(details.get("base_urls") or [])] if value]
+
+
+def target_hosts(targets_info: list[dict[str, Any]]) -> tuple[str, ...]:
+    """The hosts and addresses a run tests."""
+    hosts: dict[str, None] = {}
+    for target in targets_info:
+        for value in _named_values(target):
+            with contextlib.suppress(MatchError):
+                hosts[str(normalize_host(_url_host(value)))] = None
+    return tuple(hosts)
+
+
 def has_remote_target(targets_info: list[dict[str, Any]]) -> bool:
     """Whether the run tests something over the network other than this machine."""
     for target in targets_info:
-        details = target.get("details") or {}
-        values = [details.get("target_url"), details.get("target_ip")]
-        values += details.get("base_urls") or []
-        for value in filter(None, values):
+        for value in _named_values(target):
             try:
-                if normalize_host(_url_host(str(value))) != HOST_GATEWAY_NAME:
+                if normalize_host(_url_host(value)) != HOST_GATEWAY_NAME:
                     return True
             except MatchError:
                 return True

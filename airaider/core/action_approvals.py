@@ -39,6 +39,7 @@ from agents.tool import FunctionTool, invoke_function_tool
 from litellm.exceptions import BadRequestError
 from openai.types.responses import ResponseOutputMessage
 
+from airaider.audit.calls import CHECKED_TOOLS, note_decision, note_start
 from airaider.config import load_settings
 from airaider.config.models import (
     DEFAULT_MODEL_RETRY,
@@ -46,7 +47,7 @@ from airaider.config.models import (
     configure_sdk_model_defaults,
 )
 from airaider.core.action_approval_files import command_files
-from airaider.core.action_rules import classify
+from airaider.core.action_rules import RuleMatch, classify
 from airaider.core.inputs import make_model_settings
 from airaider.engagement import ActionClass, EngagementPolicy, get_active_policy
 from airaider.report.state import get_global_report_state
@@ -62,9 +63,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 ApprovalEventSink = Callable[[dict[str, Any]], None]
-ACTION_APPROVAL_TOOLS = frozenset(
-    {"exec_command", "write_stdin", "repeat_request", "call_mcp", "apply_patch"}
-)
+ACTION_APPROVAL_TOOLS = CHECKED_TOOLS
 
 
 CATEGORIES = frozenset(
@@ -483,6 +482,7 @@ class ActionApprovalGuard:
 
     def _decide(self, event: dict[str, Any], decision: str, decided_by: str) -> None:
         self.counts[decision] += 1
+        event.update(decision=decision, decided_by=decided_by)
         if decision not in {"allowed", "approved"}:
             logger.warning(
                 "Action %s by %s: tool=%s, category=%s",
@@ -516,17 +516,21 @@ class ActionApprovalGuard:
         context = _context(ctx)
         agent_id = str(context.get("agent_id", ""))
         if self._closed or agent_id in self._stopped_agents:
-            return self._blocked("the agent or scan stopped")
+            return self._stopped()
         task = asyncio.create_task(self._check(context, tool_name, copy.deepcopy(args)))
         self._checks[task] = agent_id
         try:
             return await task
         except asyncio.CancelledError:
             if self._closed or agent_id in self._stopped_agents:
-                return self._blocked("the agent or scan stopped")
+                return self._stopped()
             raise
         finally:
             self._checks.pop(task, None)
+
+    def _stopped(self) -> str:
+        note_decision("blocked", "scan stopped")
+        return self._blocked("the agent or scan stopped")
 
     async def _evaluate(self, state: dict[str, Any], *, flagged: bool) -> Verdict | None:
         """The judge's verdict, or ``None`` when there is none in time."""
@@ -580,9 +584,7 @@ class ActionApprovalGuard:
             await asyncio.sleep(delay)
         return None
 
-    async def _check(  # noqa: PLR0911 - one return per way to decide
-        self, context: dict[str, Any], tool: str, args: dict[str, Any]
-    ) -> str | None:
+    async def _check(self, context: dict[str, Any], tool: str, args: dict[str, Any]) -> str | None:
         agent_id = str(context.get("agent_id", ""))
         coordinator = context.get("coordinator")
         files: dict[str, str] = {}
@@ -607,13 +609,22 @@ class ActionApprovalGuard:
             "decided_by": None,
             "created_at": datetime.now(UTC).isoformat(),
         }
+        try:
+            state = self._judge_state(context, tool, args, files, truncated)
+            return await self._decide_on(event, rule, state)
+        finally:
+            if event["decision"] != "pending":
+                note_decision(event["decision"], event["decided_by"], event["reason"])
+
+    async def _decide_on(  # noqa: PLR0911 - one return per way to decide
+        self, event: dict[str, Any], rule: RuleMatch, state: dict[str, Any]
+    ) -> str | None:
         if refusal := self._refuse_forbidden(event, rule.classes):
             return refusal
         if self.mode == "off":
             self._decide(event, "allowed", "rules")
             return None
 
-        state = self._judge_state(context, tool, args, files, truncated)
         # An action too long to hand over whole was not checked, so it is never cleared.
         verdict = (
             Verdict(
@@ -739,9 +750,10 @@ async def check_action(ctx: Any, tool_name: str, args: dict[str, Any]) -> str | 
     guard: ActionApprovalGuard | None = getattr(
         _context(ctx).get("coordinator"), "action_approvals", None
     )
-    if guard is None:
-        return None
-    return await guard.check(ctx, tool_name, args)
+    blocked = await guard.check(ctx, tool_name, args) if guard is not None else None
+    # The audit entry of an action is on disk before the action runs.
+    note_start(args)
+    return blocked
 
 
 def separate_tool_timeout(tool: FunctionTool) -> Callable[[Any, str], Awaitable[Any]]:

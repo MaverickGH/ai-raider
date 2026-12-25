@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, cast
 from uuid import uuid4
 
+from airaider.audit import RUN_RECORD_KEY as AUDIT_RUN_RECORD_KEY
+from airaider.audit import get_active_audit_log
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
@@ -863,6 +865,13 @@ class ReportState:
         self.run_record[ENFORCEMENT_LOST_KEY] = True
         self.save_run_data(status="failed")
 
+    def mark_unrecorded(self, message: str) -> None:
+        """Fail the run, finished or not: its audit log could not be kept to the end."""
+        self.scan_ended_exit_reason = "audit_log_failed"
+        self.run_record["status"] = "failed"
+        self.run_record["stop_reason"] = message
+        self.save_run_data(status="failed")
+
     def mark_paused(self, reason: str, detail: str) -> None:
         """Record that the run stopped with work left and can be resumed."""
         self.run_record["pause"] = {"reason": reason, "detail": detail}
@@ -992,6 +1001,9 @@ class ReportState:
         except Exception:
             logger.exception("SARIF emit failed (non-fatal; CSV/MD unaffected)")
 
+        audit_log = get_active_audit_log()
+        if audit_log is not None and audit_log.run_dir == run_dir:
+            self.run_record[AUDIT_RUN_RECORD_KEY] = audit_log.head()
         write_run_record(run_dir, self.run_record)
 
         # Self-contained, shareable HTML mirror of the report. Isolated in its

@@ -19,6 +19,7 @@ from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
 from airaider.agents.prompt import render_system_prompt
+from airaider.audit.calls import audited
 from airaider.config import load_settings
 from airaider.config.tool_call_arguments import describe_malformed_arguments
 from airaider.core.action_approvals import check_action, separate_tool_timeout
@@ -367,7 +368,7 @@ def _wrap_apply_patch(tool: CustomTool | FunctionTool) -> None:
 def _configure_filesystem_tools(
     toolset: Any, *, chat_completions: bool, strict_schemas: bool = True
 ) -> None:
-    for name, tool in vars(toolset).items():
+    for name, tool in list(vars(toolset).items()):
         if isinstance(tool, CustomTool | FunctionTool) and tool.name == "apply_patch":
             _wrap_apply_patch(tool)
         if chat_completions:
@@ -391,6 +392,14 @@ def _configure_filesystem_tools(
                     _with_strictness(_with_coerced_arguments(tool), strict_schemas)
                 ),
             )
+    _record_calls(toolset)
+
+
+def _record_calls(toolset: Any) -> None:
+    """Put the audit log around every tool of a sandbox toolset, outside all other wrappers."""
+    for name, tool in list(vars(toolset).items()):
+        if isinstance(tool, CustomTool | FunctionTool):
+            setattr(toolset, name, audited(tool))
 
 
 def _make_filesystem_configurator(*, chat_completions: bool, strict_schemas: bool) -> Any:
@@ -582,6 +591,7 @@ def _configure_shell_tools(toolset: Any, *, strict_schemas: bool = True) -> None
         elif tool.name == "write_stdin":
             wrapped = _wrap_write_stdin(wrapped)
         setattr(toolset, name, _function_tool_with_error_result(wrapped))
+    _record_calls(toolset)
 
 
 def _make_shell_configurator(*, strict_schemas: bool) -> Any:
@@ -812,7 +822,11 @@ def build_airaider_agent(
         tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [
-        _with_bounded_result(_with_strictness(_with_coerced_arguments(tool), strict_tool_schemas))
+        audited(
+            _with_bounded_result(
+                _with_strictness(_with_coerced_arguments(tool), strict_tool_schemas)
+            )
+        )
         if isinstance(tool, FunctionTool)
         else tool
         for tool in tools

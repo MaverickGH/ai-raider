@@ -1,0 +1,61 @@
+---
+title: "Audit log"
+description: "Show a client what the scan did, and detect later changes"
+---
+
+Every run writes `audit.jsonl` in its run directory: one JSON object per line for every tool call an agent made. It is written with and without `--engagement`.
+
+```bash
+ai-raider audit verify <run>
+ai-raider audit export <run> --format csv -o audit.csv
+ai-raider audit export <run> --format json -o audit.json
+```
+
+## What is recorded
+
+| `type` | Contents |
+| --- | --- |
+| `run_started`, `run_ended` | Targets, approval mode, whether the run was resumed, how it ended |
+| `action` | Time (UTC), agent, tool, target URLs and hosts, the command or a summary of the request, the decision and who made it |
+| `result` | The number of its `action` and the result: exit code, HTTP status, `ok`, `error`, `not run` or `cancelled` |
+| `gateway` | What the [engagement gateway](/usage/engagement) opened, refused and blocked, with the gateway's own time |
+
+Every entry carries the SHA-256 of the engagement policy, or `null` without one.
+
+An `action` is on disk before it runs. Its `decision` is `allowed`, `approved`, `blocked`, `denied`, `timed_out` or `refused`, and `decided_by` names the policy, the rules, the model or the person. `not checked` means that [action approvals](/usage/action-approvals) were off, or that they do not cover this tool.
+
+The gateway's events are added when it stops, so they are at the end of the file. `audit export` puts everything in order of time and joins each action with its result. It never overwrites a file.
+
+## When the log cannot be written
+
+With `--engagement` the run stops: no further tool call runs, the status is `failed` and the exit code is 1. The same happens when the file is changed or replaced while the run is going. A run whose log was changed cannot be resumed.
+
+Without a policy the scan goes on. `run.json` keeps the reason, and `audit verify` reports the log as incomplete.
+
+## Checking the log
+
+Each entry contains the hash of the one before it, and `run.json` keeps the number of entries and the final hash. `audit verify` therefore finds edited, removed, reordered and added lines, and lines cut off at the end.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Intact |
+| 1 | Changed, or not readable |
+| 3 | Nothing contradicts the log, but it is incomplete: the run did not close it, recording stopped, or the run has no log |
+
+Send the final hash to your client separately, for example by e-mail right after the test. They can then check the files they receive against it:
+
+```bash
+ai-raider audit verify ./received-run --final-hash <sha256>
+```
+
+## Limits
+
+- **A hash chain does not prove who wrote the log.** Someone who can change both `audit.jsonl` and `run.json` can build a new, valid pair. Only a final hash that was handed over earlier shows that.
+- **A command is recorded as it was given.** If it starts a script, the log shows the script's name and not what the script did. The gateway's events still show which addresses were reached.
+- **Targets are read from the text of the call.** A host that a script or a variable hides is not listed.
+- The gateway records hosts, addresses and dropped packets. It does not see URLs, and it does not log every connection.
+- The log starts with the first tool call of a sandbox. Requests AI-Raider makes before that, such as cloning a repository, are not in it.
+
+## Secrets
+
+Passwords, tokens, cookies and `Authorization` headers in the usual forms are replaced before an entry is written, and the bodies of replayed requests are left out except for their length. This is best effort. Read the log before you send it.

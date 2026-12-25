@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any
 from agents.sandbox.entries import BaseEntry, LocalDir
 from agents.sandbox.manifest import Environment, Manifest
 
+from airaider.audit import AuditLogError
+from airaider.audit.calls import record_gateway_events
 from airaider.config import load_settings
 from airaider.core.paths import run_dir_for
 from airaider.engagement import get_active_policy
@@ -487,6 +489,9 @@ async def _close_egress(egress: EgressStack, scan_id: str) -> None:
         await asyncio.to_thread(egress.close, log_path)
     except Exception:
         logger.exception("Removing the egress gateway for scan %s failed", scan_id)
+    # A log that fails here is reported when the run closes it.
+    with contextlib.suppress(AuditLogError):
+        record_gateway_events(egress.final_events)
 
 
 async def _discard_session(client: Any, session: Any) -> None:

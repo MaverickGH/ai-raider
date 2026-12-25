@@ -32,6 +32,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from agents.sandbox.errors import ExecTimeoutError
 
+from airaider.audit import AuditLog, set_active_audit_log, verify_audit_log
+from airaider.audit.calls import record_gateway_events
+from airaider.audit.log import read_entries
 from airaider.engagement import (
     EnforcementLostError,
     TestingWindowClosedError,
@@ -407,6 +410,17 @@ def test_the_gateway_goes_away_when_the_testing_window_closes(
     assert leftovers(client, stack.stack_id) == 0
     names = [json.loads(line)["event"] for line in log.read_text().splitlines()]
     assert names[-2:] == ["testing_window_closed", "summary"]
+
+    audit = AuditLog(tmp_path, policy_sha256=stack.policy.sha256, required=True)
+    audit.open()
+    set_active_audit_log(audit)
+    try:
+        record_gateway_events(stack.final_events)
+    finally:
+        set_active_audit_log(None)
+    audit.end("testing_window_closed")
+    assert [entry.get("event") for entry in read_entries(audit.path)] == [*names, None]
+    assert verify_audit_log(audit.path, audit.head()).status == "intact"
 
 
 def wait_for(stack: Any, event: str, seconds: float = 40) -> dict[str, Any]:

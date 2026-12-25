@@ -220,7 +220,7 @@ In the TUI the agents stay parked. Send a message to continue; after a budget pa
 | Code | Meaning |
 |------|---------|
 | 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
-| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), lost [network enforcement](/usage/engagement#when-enforcement-is-lost), or a paused scan with work left |
+| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), lost [network enforcement](/usage/engagement#when-enforcement-is-lost), a lost [audit log](/usage/audit-log) under `--engagement`, or a paused scan with work left |
 | 2 | Headless: at least one finding counts |
 | 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
 
@@ -233,7 +233,7 @@ Reports the agents withdrew never count. When several codes apply, the first mat
 
 | How the run ended | A finding counts | None counts |
 |-------------------|------------------|-------------|
-| Network enforcement was lost under `--engagement`, whatever else happened | 1 | 1 |
+| Network enforcement or the audit log was lost under `--engagement`, whatever else happened | 1 | 1 |
 | Scan completed, or stopped at `--max-budget` | 2 | 0 |
 | Scan paused (budget, quota or rate limit) | 2 | 1 |
 | Retest, every verdict decided | 2 | 0, or 1 if it paused |

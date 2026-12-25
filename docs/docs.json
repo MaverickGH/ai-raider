@@ -28,6 +28,7 @@
               "usage/instructions",
               "usage/engagement",
               "usage/action-approvals",
+              "usage/audit-log",
               "usage/viewer",
               "usage/findings-lifecycle"
             ]

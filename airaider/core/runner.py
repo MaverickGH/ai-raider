@@ -20,6 +20,9 @@ from openai import RateLimitError
 
 from airaider.agents.factory import build_airaider_agent, make_child_factory
 from airaider.agents.prompt import render_system_prompt
+from airaider.audit import RUN_RECORD_KEY as AUDIT_RUN_RECORD_KEY
+from airaider.audit import AuditLog, AuditLogError, set_active_audit_log
+from airaider.audit.log import AUDIT_LOG_VERSION
 from airaider.config import load_settings
 from airaider.config.models import (
     AiRaiderProvider,
@@ -63,7 +66,9 @@ from airaider.engagement import (
     get_active_policy,
 )
 from airaider.engagement.run import require_in_policy, run_under_policy
+from airaider.engagement.targets import target_hosts
 from airaider.report.state import get_global_report_state
+from airaider.report.writer import read_run_record
 from airaider.runtime import session_manager
 from airaider.telemetry import set_scan_phase
 from airaider.telemetry.logging import set_scan_id, setup_scan_logging
@@ -79,6 +84,7 @@ if TYPE_CHECKING:
 
     from airaider.config.settings import ActionApprovalMode
     from airaider.core.action_approvals import ApprovalEventSink
+    from airaider.engagement import EngagementPolicy
     from airaider.runtime.status import StatusSink
     from airaider.tools.mcp import (
         ConnectedMcpServer,
@@ -159,6 +165,14 @@ async def _end_paused(
         report_state.mark_paused(reason, detail)
 
 
+def _outcome(coordinator: AgentCoordinator, root_id: str | None) -> str:
+    """How the run ended, for its audit log."""
+    report_state = get_global_report_state()
+    reason = report_state.scan_ended_exit_reason if report_state is not None else None
+    status = coordinator.statuses.get(root_id) if root_id is not None else None
+    return str(reason or status or "ended")
+
+
 def _record_action_approvals(approvals: ActionApprovalGuard) -> None:
     """Keep the mode and the number of decisions of each kind with the run."""
     report_state = get_global_report_state()
@@ -169,6 +183,52 @@ def _record_action_approvals(approvals: ActionApprovalGuard) -> None:
         }
         with contextlib.suppress(Exception):
             report_state.save_run_data()
+
+
+def _open_audit_log(
+    run_dir: Path, scan_config: dict[str, Any], policy: EngagementPolicy | None, **about: Any
+) -> AuditLog:
+    """Start or continue the run's audit log. Under a policy, no log means no run."""
+    report_state = get_global_report_state()
+    record = report_state.run_record if report_state is not None else read_run_record(run_dir)
+    audit = AuditLog(
+        run_dir,
+        policy_sha256=policy.sha256 if policy is not None else None,
+        required=policy is not None,
+        target_hosts=target_hosts(scan_config.get("targets") or []),
+    )
+    audit.open(record.get(AUDIT_RUN_RECORD_KEY))
+    try:
+        audit.append(
+            "run_started",
+            {
+                "log_version": AUDIT_LOG_VERSION,
+                "targets": [
+                    str(target.get("original") or "") for target in scan_config.get("targets") or []
+                ],
+                **about,
+            },
+        )
+    except AuditLogError:
+        audit.close()
+        raise
+    set_active_audit_log(audit)
+    return audit
+
+
+def _end_audit_log(audit: AuditLog, outcome: str) -> None:
+    """Close the log and keep its last hash in run.json; fail the run if it is not whole."""
+    report_state = get_global_report_state()
+    try:
+        audit.end(outcome)
+        if report_state is not None:
+            report_state.save_run_data()
+    except AuditLogError as exc:
+        if report_state is not None:
+            report_state.mark_unrecorded(str(exc))
+        raise
+    finally:
+        set_active_audit_log(None)
 
 
 def _persist_mcp_status(roster: list[dict[str, Any]]) -> None:
@@ -443,15 +503,28 @@ async def run_airaider_scan(
     else:
         root_id = uuid.uuid4().hex[:8]
 
+    audit = _open_audit_log(
+        run_dir,
+        scan_config,
+        policy,
+        run=scan_id,
+        resumed=is_resume,
+        action_approvals=approvals.mode,
+    )
     logger.info("Bringing up sandbox session for scan %s", scan_id)
     set_scan_phase("sandbox_init")
-    bundle = await session_manager.create_or_reuse(
-        scan_id,
-        image=image,
-        local_sources=local_sources or [],
-        extra_files=extra_files,
-        status_sink=status_sink,
-    )
+    try:
+        bundle = await session_manager.create_or_reuse(
+            scan_id,
+            image=image,
+            local_sources=local_sources or [],
+            extra_files=extra_files,
+            status_sink=status_sink,
+        )
+    except BaseException:
+        with contextlib.suppress(AuditLogError):
+            _end_audit_log(audit, "the sandbox did not start")
+        raise
     report("Waiting for the first model response")
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")
@@ -771,11 +844,16 @@ async def run_airaider_scan(
             hooks=hooks,
         )
         egress = bundle.get("egress")
+
+        def check_enforcement() -> bool:
+            audit.check()
+            return egress.check() if egress is not None else True
+
         try:
             result: RunResultBase | None = await run_under_policy(
                 policy,
                 run_until_paused(coordinator, loop) if exit_when_paused else loop,
-                check=egress.check if egress is not None else None,
+                check=check_enforcement,
             )
         finally:
             loop.close()  # Only has an effect when the window closed before the start.
@@ -821,6 +899,16 @@ async def run_airaider_scan(
         report_state = get_global_report_state()
         if report_state is not None:
             report_state.mark_untrustworthy("network_enforcement_lost", str(exc))
+        if root_id is not None:
+            with contextlib.suppress(Exception):
+                await coordinator.set_status(root_id, "failed")
+        raise
+    except AuditLogError as exc:
+        logger.error("Scan %s stopped: %s", scan_id, exc)  # noqa: TRY400
+        report("Stopped: the audit log cannot be written")
+        report_state = get_global_report_state()
+        if report_state is not None:
+            report_state.mark_unrecorded(str(exc))
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "failed")
@@ -877,5 +965,8 @@ async def run_airaider_scan(
         if cleanup_on_exit:
             logger.info("Tearing down sandbox session for scan %s", scan_id)
             await session_manager.cleanup(scan_id)
-        logger.info("AiRaider scan %s done", scan_id)
-        teardown_logging()
+        try:
+            _end_audit_log(audit, _outcome(coordinator, root_id))
+        finally:
+            logger.info("AiRaider scan %s done", scan_id)
+            teardown_logging()
