@@ -161,6 +161,8 @@ class RunFiles:
     findings: list[dict[str, Any]]
     coverage: dict[str, Any] | None
     warnings: list[str] = field(default_factory=list)
+    #: Reports the agents withdrew as disproved: id to title and reason.
+    withdrawn: dict[str, str] = field(default_factory=dict)
 
 
 def _read_json(path: Path) -> Any:
@@ -187,6 +189,24 @@ def check_findings(data: Any, source: str) -> list[dict[str, Any]]:
             raise RunFilesError(f"{source}: finding id {finding_id} appears twice")
         seen.add(str(finding_id))
     return data
+
+
+def _withdrawn(record: dict[str, Any]) -> dict[str, str]:
+    entries = record.get("deleted_vulnerability_reports")
+    withdrawn: dict[str, str] = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and is_safe_id(entry.get("id")):
+            parts = (entry.get("title"), entry.get("reason"))
+            withdrawn[entry["id"]] = ": ".join(str(part)[:300] for part in parts if part)
+    return withdrawn
+
+
+def without_withdrawn(
+    record: dict[str, Any], findings: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Drop reports an agent withdrew. Ids are never reissued, so a listed one is stale."""
+    withdrawn = _withdrawn(record)
+    return [finding for finding in findings if str(finding.get("id")) not in withdrawn]
 
 
 def load_run(run_dir: Path) -> RunFiles:
@@ -227,9 +247,10 @@ def load_run(run_dir: Path) -> RunFiles:
         path=run_dir,
         name=str(record.get("run_name") or run_dir.name),
         record=record,
-        findings=findings,
+        findings=without_withdrawn(record, findings),
         coverage=coverage,
         warnings=warnings,
+        withdrawn=_withdrawn(record),
     )
 
 
@@ -343,6 +364,11 @@ def _comparison_caveats(old: RunFiles, new: RunFiles) -> list[str]:
         caveats.append(f"The new run did not include these targets: {', '.join(missing)}")
     if new.record.get("status") != "completed":
         caveats.append(f"The new run did not complete (status: {new.record.get('status')}).")
+    for label, run in (("old", old), ("new", new)):
+        caveats.extend(
+            f"The {label} run withdrew {finding_id} as disproved ({detail})."
+            for finding_id, detail in run.withdrawn.items()
+        )
     completeness = (new.coverage or {}).get("completeness")
     if isinstance(completeness, dict) and isinstance(completeness.get("caveats"), list):
         caveats.extend(str(caveat) for caveat in completeness["caveats"])

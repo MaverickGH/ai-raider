@@ -20,6 +20,7 @@ class LLMUsageLedger:
         self._total_usage = Usage()
         self._agent_usage: dict[str, Usage] = {}
         self._agent_metadata: dict[str, dict[str, str]] = {}
+        self._agent_estimated_cost: dict[str, float] = {}
         self._observed_cost = 0.0
         self._estimated_cost = 0.0
         self._has_observed_cost = False
@@ -52,6 +53,9 @@ class LLMUsageLedger:
             estimated = _estimate_litellm_cost(usage, model)
             if estimated:
                 self._estimated_cost += estimated
+                self._agent_estimated_cost[normalized_agent_id] = (
+                    self._agent_estimated_cost.get(normalized_agent_id, 0.0) + estimated
+                )
 
         return True
 
@@ -73,13 +77,13 @@ class LLMUsageLedger:
         record["cost"] = self.total_cost
         record["agents"] = []
 
-        agent_tokens = {aid: _resolve_total_tokens(u) for aid, u in self._agent_usage.items()}
-        total_tokens = sum(agent_tokens.values())
+        weights = self._cost_weights()
+        total_weight = sum(weights.values())
         for agent_id in sorted(self._agent_usage):
             usage = self._agent_usage[agent_id]
             metadata = self._agent_metadata.get(agent_id, {})
             agent_cost = (
-                self.total_cost * (agent_tokens[agent_id] / total_tokens) if total_tokens else 0.0
+                self.total_cost * (weights[agent_id] / total_weight) if total_weight else 0.0
             )
 
             agent_record = serialize_usage(usage)
@@ -89,16 +93,33 @@ class LLMUsageLedger:
                     "agent_name": metadata.get("agent_name") or agent_id,
                     "model": metadata.get("model"),
                     "cost": _round_cost(agent_cost),
+                    "estimated_cost": _round_cost(self._agent_estimated_cost.get(agent_id, 0.0)),
                 }
             )
             record["agents"].append(agent_record)
 
         return record
 
+    def _cost_weights(self) -> dict[str, float]:
+        """How the scan's cost is split between agents.
+
+        An agent weighs its LiteLLM estimate, so tokens on a costlier model count
+        for more. One LiteLLM cannot price weighs its tokens at the priced agents'
+        average rate. With no estimate at all the split is by tokens.
+        """
+        tokens = {aid: _resolve_total_tokens(u) for aid, u in self._agent_usage.items()}
+        priced = {aid: cost for aid, cost in self._agent_estimated_cost.items() if cost > 0}
+        priced_tokens = sum(tokens.get(aid, 0) for aid in priced)
+        if not priced_tokens:
+            return {aid: float(count) for aid, count in tokens.items()}
+        rate = sum(priced.values()) / priced_tokens
+        return {aid: priced.get(aid, count * rate) for aid, count in tokens.items()}
+
     def hydrate(self, raw_usage: Any) -> None:
         self._total_usage = Usage()
         self._agent_usage.clear()
         self._agent_metadata.clear()
+        self._agent_estimated_cost.clear()
         self._observed_cost = 0.0
         self._estimated_cost = 0.0
         self._has_observed_cost = False
@@ -128,6 +149,10 @@ class LLMUsageLedger:
                 logger.exception("Failed to hydrate llm_usage for agent %s", agent_id)
                 self._agent_usage[agent_id] = Usage()
 
+            # Records from before the estimate was kept only have the agent's cost.
+            self._agent_estimated_cost[agent_id] = _float_or_zero(
+                raw_agent.get("estimated_cost", raw_agent.get("cost"))
+            )
             metadata: dict[str, str] = {}
             agent_name = raw_agent.get("agent_name")
             model = raw_agent.get("model")

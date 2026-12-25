@@ -104,6 +104,11 @@ class RetestSession:
             raise RunFilesError(f"Run {run.name} has no recorded findings to retest")
         known = {finding["id"]: finding for finding in run.findings}
         wanted = list(dict.fromkeys(finding_ids or known))
+        if gone := [i for i in wanted if i not in known and i in run.withdrawn]:
+            raise RunFilesError(
+                f"Run {run.name} withdrew {', '.join(gone)} as disproved, "
+                "so there is nothing to retest"
+            )
         if missing := [finding_id for finding_id in wanted if finding_id not in known]:
             raise RunFilesError(
                 f"Run {run.name} has no finding {', '.join(missing)}. "

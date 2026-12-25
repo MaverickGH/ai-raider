@@ -6,7 +6,7 @@ description: "Command-line options for AiRaider"
 ## Basic Usage
 
 ```bash
-airaider (--target <target> | --target-list <path>) [options]
+ai-raider (--target <target> | --target-list <path>) [options]
 ```
 
 ## Options
@@ -37,6 +37,20 @@ airaider (--target <target> | --target-list <path>) [options]
   Path to a file containing detailed instructions.
 </ParamField>
 
+<ParamField path="--skills" type="string">
+  Comma-separated skills to load into the root agent before the scan starts, for
+  example `idor,mass_assignment,custom/my_method`. Use the bare name or
+  `<category>/<name>`. Unknown names stop the run and list the available skills.
+  See [Skills](/advanced/skills#load-skills-yourself).
+</ParamField>
+
+<ParamField path="--skills-dir" type="string">
+  Directory with extra skills, in the same `<category>/<name>.md` layout as the
+  built-in set. Repeat the option for more directories. A skill with the same
+  path as a built-in skill replaces it. AiRaider also reads `AIRAIDER_SKILLS_DIR`. See
+  [Add your own skills](/advanced/skills#add-your-own-skills).
+</ParamField>
+
 <ParamField path="--workspace-file" type="string">
   Path to a file on your machine to place into the sandbox workspace before the
   scan starts. Repeat the option for more files. Write `PATH:DEST` to choose the
@@ -63,6 +77,14 @@ airaider (--target <target> | --target-list <path>) [options]
 
 <ParamField path="--non-interactive, -n" type="boolean">
   Run in headless mode without TUI. Ideal for CI/CD.
+</ParamField>
+
+<ParamField path="--fail-on" type="string">
+  Headless mode only (requires `-n`). Minimum severity that makes the run exit
+  `2`: `critical`, `high`, `medium`, `low`, or `info`. Findings below the
+  threshold are still written to every report artifact. A finding whose
+  severity AiRaider does not recognize always counts, so the gate never passes on a
+  value it cannot rank. Omit the flag to exit `2` on any finding.
 </ParamField>
 
 <ParamField path="--config" type="string">
@@ -109,6 +131,10 @@ airaider (--target <target> | --target-list <path>) [options]
     counts.
 </ParamField>
 
+<ParamField path="--budget-policy" type="string" default="stop">
+  What happens at `--max-budget`. `stop` warns the agents as the limit approaches and ends the scan at it. `pause` tells them nothing and parks every agent at the limit, so the scan can continue with a higher one. See [Paused scans](#paused-scans).
+</ParamField>
+
 <ParamField path="--max-turns" type="integer" default="500">
   Maximum number of turns (one model response plus its tool round) allotted to
   **each** agent, applied per run. When an agent reaches this limit it is
@@ -126,45 +152,85 @@ airaider (--target <target> | --target-list <path>) [options]
 
 ```bash
 # Basic scan
-airaider --target https://example.com
+ai-raider --target https://example.com
 
 # Authenticated testing
-airaider --target https://app.com --instruction "Use credentials: user:pass"
+ai-raider --target https://app.com --instruction "Use credentials: user:pass"
 
 # Focused testing
-airaider --target api.example.com --instruction "Focus on IDOR and auth bypass"
+ai-raider --target api.example.com --instruction "Focus on IDOR and auth bypass"
 
 # CI/CD mode
-airaider -n --target ./ --scan-mode quick
+ai-raider -n --target ./ --scan-mode quick
+
+# CI/CD mode, failing only on high or critical findings
+ai-raider -n --target ./ --scan-mode quick --fail-on high
 
 # Cap cost and per-agent turns
-airaider --target https://example.com --max-budget 25 --max-turns 300
+ai-raider --target https://example.com --max-budget 25 --max-turns 300
 
 # Force diff-scope against a specific base ref
-airaider -n --target ./ --scan-mode quick --scope-mode diff --diff-base origin/main
+ai-raider -n --target ./ --scan-mode quick --scope-mode diff --diff-base origin/main
 
 # Multi-target white-box testing
-airaider -t https://github.com/org/app -t https://staging.example.com
+ai-raider -t https://github.com/org/app -t https://staging.example.com
 
 # API spec + live target (OpenAPI/Swagger file or Postman collection)
-airaider -t ./openapi.yaml -t https://api.example.com
+ai-raider -t ./openapi.yaml -t https://api.example.com
 
 # Postman collection pulled live by id (+ optional environment)
-airaider -t "postman://<collection-uuid>?env=<environment-uuid>"
+ai-raider -t "postman://<collection-uuid>?env=<environment-uuid>"
 
 # Targets from a file
-airaider --target-list ./targets.txt
+ai-raider --target-list ./targets.txt
 
 # Extra files placed in the sandbox workspace
-airaider --target ./my-project --workspace-file ./wordlist.txt
-airaider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
+ai-raider --target ./my-project --workspace-file ./wordlist.txt
+ai-raider --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
 ```
+
+## Paused scans
+
+A headless run (`-n`) ends as *paused* instead of failing or hanging when it cannot go on but can be continued later:
+
+- the LLM provider account is out of quota or credits (turn off with `AIRAIDER_PAUSE_ON_PROVIDER_QUOTA=false`),
+- the provider keeps rejecting calls with a rate limit after all retries,
+- the scan reaches `--max-budget` under `--budget-policy pause`.
+
+The run exits `1` (or `2` when it already has findings that fail the build), and `run.json` has `"status": "paused"` with the cause under `pause.reason` (`provider_quota`, `rate_limited`, or `budget`). Findings and agent progress are saved, and the run prints the command that continues it:
+
+```bash
+ai-raider -n --resume <run-name> --max-budget 40 --budget-policy pause
+```
+
+A resume does not restore `--max-budget`, so pass it again. The spend of the earlier run counts toward the limit.
+
+In the TUI the agents stay parked. Send a message to continue; after a budget pause this raises the limit by the original amount.
 
 ## Exit Codes
 
 | Code | Meaning |
 |------|---------|
-| 0 | Scan completed successfully (interactive mode always exits `0`; in headless mode, `0` means no vulnerabilities were found) |
-| 1 | A fatal error occurred before or during the scan (e.g. missing environment variables, Docker unavailable, invalid config file, diff-scope resolution failure, or an unhandled error) |
-| 2 | Vulnerabilities found (headless mode only). Findings triaged as `false_positive` or unexpired `accepted_risk` do not count |
-| 3 | `ai-raider retest` only: nothing was reproduced, but at least one verdict is inconclusive |
+| 0 | Scan completed. Headless: no finding that counts; lower or triaged findings are still in the report. Interactive mode always exits `0` |
+| 1 | A fatal error before or during the scan (missing environment variables, Docker unavailable, unusable config or triage file, diff-scope failure, unhandled error), or a paused scan with work left |
+| 2 | Headless: at least one finding counts |
+| 3 | `ai-raider retest` only: no finding counts, but at least one verdict is inconclusive |
+
+A finding **counts** when it passes both filters, in this order:
+
+1. Triage: it is not triaged as `false_positive` or an unexpired `accepted_risk`.
+2. `--fail-on`: its severity is at or above the threshold. Without the flag every severity counts.
+
+Reports the agents withdrew never count. When several codes apply:
+
+| How the run ended | A finding counts | None counts |
+|-------------------|------------------|-------------|
+| Scan completed, or stopped at `--max-budget` | 2 | 0 |
+| Scan paused (budget, quota or rate limit) | 2 | 1 |
+| Retest, every verdict decided | 2 | 0, or 1 if it paused |
+| Retest, a verdict is inconclusive | 2 | 3 |
+
+In a retest, findings that were reproduced (`still_vulnerable`) are filtered the same way as new
+ones. A retest that paused or stopped early cannot prove a fix, so its unverified findings are
+inconclusive and it exits `3`; resume it to get the remaining verdicts. An invalid command line also
+exits `2`, before any run directory exists.

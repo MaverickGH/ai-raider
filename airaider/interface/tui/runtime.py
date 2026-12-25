@@ -93,6 +93,7 @@ class GoTuiRuntime:
             "local_sources": self.args.local_sources or [],
             "workspace_files": getattr(self.args, "workspace_files", None) or [],
             "scope_mode": self.args.scope_mode,
+            "skills": list(getattr(self.args, "skills", None) or []),
             "diff_base": self.args.diff_base,
             "resume_instruction": self.args.user_explicit_instruction or "",
             "workspace_mount": getattr(self.args, "workspace_mount", None) or "",
@@ -112,6 +113,9 @@ class GoTuiRuntime:
             self.controller.notify_changed()
         )
         self.report_state.vulnerability_updated_callback = lambda _report: (
+            self.controller.notify_changed()
+        )
+        self.report_state.vulnerability_deleted_callback = lambda _report: (
             self.controller.notify_changed()
         )
         self.controller.notify_changed()
@@ -245,6 +249,7 @@ class GoTuiRuntime:
                 interactive=True,
                 max_turns=self.args.max_turns,
                 max_budget_usd=self.args.max_budget_usd,
+                budget_policy=getattr(self.args, "budget_policy", "stop"),
                 event_sink=self.capture_event,
                 mcp_status_sink=self.capture_mcp_status,
             )
@@ -284,8 +289,21 @@ class GoTuiRuntime:
         safe. The controller renders it as the sidebar MCP connections panel."""
         self.controller.set_mcp_connections(roster)
 
+    def _with_provider_pause(
+        self, statuses: dict[str, Any], errors: dict[str, str]
+    ) -> dict[str, str]:
+        """Label agents parked on an exhausted provider account, so the UI names the cause."""
+        if self.coordinator.pause_reason is None:
+            return errors
+        detail = self.coordinator.pause_detail
+        message = "LLM provider account is out of quota or credits" + (
+            f": {detail[:300]}" if detail else ""
+        )
+        return {**errors, **{a: message for a, s in statuses.items() if s == "budget_paused"}}
+
     async def _sync_agent_state(self) -> bool:
         parent_of, statuses, names, errors = await self.coordinator.graph_snapshot()
+        errors = self._with_provider_pause(statuses, errors)
         changed = False
         for agent_id, status in statuses.items():
             error = errors.get(agent_id)

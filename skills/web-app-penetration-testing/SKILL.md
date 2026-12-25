@@ -11,7 +11,7 @@ metadata:
 
 Black-box (and optionally source-assisted) penetration testing of a running web app with AiRaider's autonomous agents. Every reported finding is validated with a working exploit, so there are no signature-based false positives to triage.
 
-Install, LLM setup, and all CLI flags are covered in the **penetration-testing-with-airaider** skill — read it if the target is not a running web app, or if `airaider --version` fails. This skill is the web-app-specific workflow.
+Install, LLM setup, and all CLI flags are covered in the **penetration-testing-with-airaider** skill — read it if the target is not a running web app, or if `ai-raider --version` fails. This skill is the web-app-specific workflow.
 
 ## 1. Confirm authorization and scope
 
@@ -27,7 +27,7 @@ Ask for anything missing rather than guessing.
 ## 2. Run the scan
 
 ```bash
-airaider -n -t https://staging.example.com --max-budget 20 \
+ai-raider -n -t https://staging.example.com --max-budget 20 \
   --instruction "Test account: qa@example.com / <password>. In scope: /app/*, /api/*. Do not touch /billing or send email. Focus on access control between the two seeded orgs."
 ```
 

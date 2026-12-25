@@ -6,6 +6,12 @@ from functools import lru_cache
 from typing import Any, cast
 
 
+# Pricing a model through these makes LiteLLM start a device login and block the
+# event loop while it waits for someone to approve it. They are subscriptions,
+# so they carry no per-token price worth matching anyway.
+_LOGIN_PROVIDER_PREFIXES = ("github_copilot/", "chatgpt/")
+
+
 @lru_cache(maxsize=512)
 def resolve_litellm_model(model: str) -> str | None:
     """Return a provider-qualified model name that LiteLLM can price."""
@@ -36,7 +42,11 @@ def resolve_litellm_model(model: str) -> str | None:
         if "/" in normalized:
             names.append(normalized.rsplit("/", 1)[-1])
         for name in names:
-            matches = sorted(key for key in model_cost if key.endswith(f"/{name}"))
+            matches = sorted(
+                key
+                for key in model_cost
+                if key.endswith(f"/{name}") and not key.startswith(_LOGIN_PROVIDER_PREFIXES)
+            )
             if not matches:
                 continue
             prices = {

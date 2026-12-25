@@ -55,6 +55,7 @@ as usual; the default scan mode is quick. Targets, scope and --resume cannot be 
 To continue an interrupted retest, use: ai-raider --resume <retest-run>
 
 Exit codes: 0 all fixed, 1 error, 2 still vulnerable or new findings, 3 inconclusive.
+Triage decisions and --fail-on limit which findings give 2, as in a normal scan.
 """
 
 _INSTRUCTION = """\

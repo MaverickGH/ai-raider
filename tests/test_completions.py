@@ -46,6 +46,17 @@ def test_completion_scripts_cover_supported_shells(capsys: Any) -> None:
         assert "completions --candidates" in output
 
 
+def test_completion_scripts_register_the_installed_command(capsys: Any) -> None:
+    registrations = {
+        "zsh": "compdef _airaider ai-raider\n",
+        "bash": "complete -F _airaider_completion ai-raider\n",
+        "fish": "complete -c ai-raider ",
+    }
+    for shell, registration in registrations.items():
+        assert run_completions([shell]) == 0
+        assert registration in capsys.readouterr().out
+
+
 def test_bash_completion_preserves_candidates_with_spaces(capsys: Any) -> None:
     assert run_completions(["bash"]) == 0
     output = capsys.readouterr().out

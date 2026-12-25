@@ -22,15 +22,75 @@ All notable changes to this project are documented here. The format follows
   the viewer PDF; Cyrillic-safe PDF (registers a system Unicode font).
 - Self-host onboarding: `setup.sh`, `env.example`, `SELF-HOST.md`.
 - CI: `pytest` on pull requests and pushes to `main`.
+- `--fail-on <severity>`: a headless run exits `2` only for findings at or above that
+  severity. Without the flag any finding still exits `2`. The GitHub Action has a matching
+  `fail-on` input. (upstream #1399)
+- `--skills-dir` / `AIRAIDER_SKILLS_DIR` load private skill packs, and `--skills` puts named
+  skills in the root agent's prompt from the start. (upstream #1779)
+- `--budget-policy pause` parks every agent at `--max-budget` instead of ending the scan, and
+  a scan whose LLM account runs out of quota or credits pauses instead of failing. Headless
+  runs end with status `paused`, exit code `1` and a resume command.
+  `AIRAIDER_PAUSE_ON_PROVIDER_QUOTA=false` restores the old quota behaviour.
+  (upstream #1387, #1536, #1826)
+- `AIRAIDER_EFFORT_LLMS` lists cheaper and stronger models for sub-agents; agents pick an
+  effort level per task, and `run.json` splits the scan cost by model price.
+  (upstream #1899, #1902)
+- Agents can withdraw a report they disproved (`delete_vulnerability_report`). `run.json`
+  records who withdrew it and why, and the write-up moves to `.state/withdrawn/`.
+  (upstream #1354)
+- Skills `internal_network`, `query_language_injection` and `opengrep`. The default sandbox
+  image still ships Semgrep, so `semgrep` stays the default and `opengrep` falls back to it.
+  (upstream #1897, #1720, #1625)
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
   `~/.ai-raider`, env `AIRAIDER_*`.
 - Documentation is English-first with Russian kept as `*.ru.md` and a language switcher.
+- `benchmarks/README.md` attributes the inherited XBEN results to Strix; AI-Raider has no
+  published results of its own yet.
 - Telemetry off by default; the upstream managed-cloud client and its UI were removed.
+
+### Fixed
+- A finding is suppressed as a duplicate only when the judge's answer is well-formed and
+  names a report that exists; reports filed at the same time are checked against each other.
+  (upstream #1634, #1912)
+- Tool calls with blank ids or malformed JSON arguments no longer break every later request;
+  a tool error is returned to the agent on the Responses API too.
+- Estimating the cost of a model LiteLLM has no price for no longer starts a GitHub Copilot
+  login and freezes the scan while it waits.
+- Models on OpenRouter get their earlier reasoning back on the next step instead of starting
+  each one without it. (upstream #2022)
+- Images are stripped from an agent's history only when the provider rejects images, not on
+  any 400, 404 or 422.
+- HTTP exchange evidence stays on a finding when the proxy is slow to confirm it, and Caido
+  errors are logged as warnings without a traceback.
+- Token usage no longer rewrites every artifact after each model reply; saves are spaced out.
+- `exec_command` tells agents about the 30-second output wait and refuses a runaway `workdir`.
+- An API key or extra header with a non-ASCII character is named before the scan starts.
+- MCP connection failures say what failed, target lists may start with a byte-order mark, and
+  SARIF code regions keep their indentation.
+- GitHub Action: the `sarif` and `run-dir` outputs are written when the scan exits non-zero,
+  `fail-on-findings: "false"` works, and only the run created by the step is reported.
+- Docs, skills and `scripts/install.sh` point at this repository instead of upstream Strix, and
+  name the command `ai-raider`. The installer puts the binary there under that name and no longer
+  deletes an `ai-raider` that another package manager installed.
+- Shell completion registers for `ai-raider`; it was registered for a command that does not exist.
+- The test suite no longer writes run directories into the repository's `ai-raider_runs/`.
+- TUI: loading or resuming a long history no longer stalls the interface on text clean-up; each
+  event is also processed once instead of twice.
 
 ### Security
 - A pull request can no longer triage its own findings: scans of a proposed change read
   `.ai-raider/triage.yaml` from the base revision, list decisions that exist only in the change as
   ignored, and apply none when the base revision cannot be read.
+- GitHub Action: a pull request could make the install step use its own package index through
+  `uv.toml` or `pyproject.toml`, and so run code on the runner. The install now ignores them and
+  uses a virtual environment outside of the checkout. If you install with `uv` in your own workflow,
+  add `--no-config`.
+- A change can no longer hide its files from diff-scope with a git repository committed as plain
+  files, or add lines to the agents' instructions through file names. Pull request scans warn about
+  MCP, skill, instruction and configuration files that lie inside the change.
+- LiteLLM no longer loads a `.env` file from the scanned directory at import.
+- Other web pages can no longer frame the local run viewer.
+- GitHub Action: inputs reach the scripts through `env:` instead of being pasted into shell code.
 - Reports keep provider keys out of the tool (entered via env/Keychain, never printed).

@@ -304,7 +304,7 @@ def _print_success(console: Console) -> None:
     text.append(") — runs are billed to your ChatGPT plan.", style="white")
     text.append("\n\n", style="white")
     text.append("Run a scan as usual, e.g. ", style="white")
-    text.append("airaider --target https://example.com", style="bold cyan")
+    text.append("ai-raider --target https://example.com", style="bold cyan")
     console.print()
     console.print(
         Panel(
@@ -418,7 +418,8 @@ _CALLBACK_HTML = """<!doctype html>
       <a href="https://github.com/MaverickGH/ai-raider#readme"
          target="_blank" rel="noopener">docs</a>
       <span class="dot">·</span>
-      <a href="https://discord.gg/airaider-ai" target="_blank" rel="noopener">community</a>
+      <a href="https://github.com/MaverickGH/ai-raider/issues"
+         target="_blank" rel="noopener">help</a>
     </nav>
   </main>
   <p class="close">You can close this tab.</p>

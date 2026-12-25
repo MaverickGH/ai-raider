@@ -108,7 +108,7 @@ The job fails on validated findings (set `fail-on-findings: "false"` to only rep
 
 ```yaml
 - uses: github/codeql-action/upload-sarif@v3
-  if: always()                       # upload even when the scan step failed on findings
+  if: always() && steps.airaider.outputs.sarif != ''   # also when the job failed on findings
   with:
     sarif_file: ${{ steps.airaider.outputs.sarif }}
 ```

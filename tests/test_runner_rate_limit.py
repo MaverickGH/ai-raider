@@ -37,6 +37,7 @@ async def test_persistent_rate_limit_stops_gracefully(
     settings = types.SimpleNamespace(
         llm=types.SimpleNamespace(
             model="openai/gpt-4o",
+            effort_models=[],
             reasoning_effort="high",
             force_required_tool_choice=False,
             timeout=300,
@@ -90,5 +91,5 @@ async def test_persistent_rate_limit_stops_gracefully(
     assert len(root_ids) == 1
     assert coordinator.statuses[root_ids[0]] == "stopped"
     # the resume hint must carry the real scan id, not a literal placeholder
-    assert "airaider --resume scan-test" in caplog.text
+    assert "ai-raider --resume scan-test" in caplog.text
     assert "<run_name>" not in caplog.text

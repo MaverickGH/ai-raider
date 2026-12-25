@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import functools
 import io
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,11 +24,12 @@ from airaider.config import load_settings
 from airaider.config.models import (
     AiRaiderProvider,
     configure_sdk_model_defaults,
+    resolve_effort_models,
     supports_strict_tool_schemas,
     uses_chat_completions_tool_schema,
 )
 from airaider.config.settings import DEFAULT_MAX_TURNS
-from airaider.core.agents import AgentCoordinator
+from airaider.core.agents import AgentCoordinator, BudgetPolicy
 from airaider.core.execution import (
     respawn_subagents,
     run_agent_loop,
@@ -34,7 +37,12 @@ from airaider.core.execution import (
 from airaider.core.execution import (
     spawn_child_agent as start_child_agent,
 )
-from airaider.core.hooks import BudgetExceededError, ReportUsageHooks, recomputed_budget_flags
+from airaider.core.hooks import (
+    LLM_MODEL_KEY,
+    BudgetExceededError,
+    ReportUsageHooks,
+    recomputed_budget_flags,
+)
 from airaider.core.inputs import (
     build_root_task,
     build_scan_targets,
@@ -42,6 +50,7 @@ from airaider.core.inputs import (
     make_model_settings,
 )
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.core.pause import PauseReason, ScanPausedError, run_until_paused
 from airaider.core.sessions import open_agent_session
 from airaider.report.state import get_global_report_state
 from airaider.runtime import session_manager
@@ -124,6 +133,19 @@ def _note_exit_reason(reason: str) -> None:
         report_state.scan_ended_exit_reason = reason
 
 
+async def _end_paused(
+    coordinator: AgentCoordinator, root_id: str | None, reason: PauseReason, detail: str
+) -> None:
+    """Record a resumable stop, leaving the root ready to continue on resume."""
+    _note_exit_reason(f"paused_{reason}")
+    if root_id is not None:
+        with contextlib.suppress(Exception):
+            await coordinator.set_status(root_id, "running")
+    report_state = get_global_report_state()
+    if report_state is not None:
+        report_state.mark_paused(reason, detail)
+
+
 def _persist_mcp_status(roster: list[dict[str, Any]]) -> None:
     """Write the run's non-secret MCP connection status roster to run.json.
 
@@ -187,6 +209,15 @@ def _compose_root_instructions_override(
     )
 
 
+def _effort_model(models: Sequence[str], effort: int | None) -> str:
+    """The model at ``effort``, counted from 1. A single model takes any effort."""
+    if len(models) == 1:
+        return models[0]
+    if effort is None or effort not in range(1, len(models) + 1):
+        raise ValueError(f"effort must be a whole number from 1 to {len(models)}")
+    return models[effort - 1]
+
+
 async def run_airaider_scan(
     *,
     scan_config: dict[str, Any],
@@ -198,6 +229,7 @@ async def run_airaider_scan(
     interactive: bool = False,
     max_turns: int = DEFAULT_MAX_TURNS,
     max_budget_usd: float | None = None,
+    budget_policy: BudgetPolicy = "stop",
     model: str | None = None,
     cleanup_on_exit: bool = True,
     event_sink: StreamEventSink | None = None,
@@ -206,6 +238,7 @@ async def run_airaider_scan(
     status_sink: StatusSink | None = None,
     mcp_connection_requests: list[McpConnectionRequest] | None = None,
     mcp_status_sink: McpStatusSink | None = None,
+    exit_when_paused: bool = False,
 ) -> RunResultBase | None:
     """Run or resume one AiRaider scan against a sandbox.
 
@@ -217,11 +250,32 @@ async def run_airaider_scan(
     ``extra_system_prompt_context`` is merged into the root agent's scan
     context before prompt rendering. Child agents keep the standard scan prompt
     and context.
+    ``budget_policy`` decides what happens when the LLM spend reaches
+    ``max_budget_usd``: ``"stop"`` warns the agents as the limit approaches and
+    ends the scan at it; ``"pause"`` tells the agents nothing and parks every
+    agent before its next LLM call until the caller resumes the scan through
+    ``coordinator.resume_budget()`` (optionally with a higher limit) or cancels
+    it. ``coordinator.pause_budget()`` parks a running scan the same way.
+    When the LLM provider rejects a call because the account is out of quota or
+    credits, the scan pauses under either policy: every agent parks with its
+    session intact and ``coordinator.pause_reason`` is set. It stays paused until
+    ``coordinator.resume_budget()``, a user message in interactive mode, or a
+    restart with ``--resume``.
+    ``exit_when_paused`` is for runs with nobody to resume them: once every agent
+    is parked the scan ends with run status ``paused`` instead of waiting, and a
+    later run with the same ``scan_id`` continues it.
     ``mcp_connection_requests`` supplies the run's MCP connections from any
     source: when given, the engine connects those requests; when ``None`` (the
     command-line default) it reads ``~/.ai-raider/mcp-servers.json`` itself. Either
     way the engine does the connecting, so the caller passes inert configs plus
     metadata and never live sessions.
+    ``AIRAIDER_EFFORT_LLMS`` lists sub-agent models on the same provider from
+    lowest to highest effort. Any agent that spawns a
+    sub-agent, the root or a sub-agent itself, gives it an effort from 1 to the
+    length of the list, without seeing the models, and the sub-agent runs on the
+    model at that position. With one model every sub-agent runs on it and no
+    agent is asked, which is how to run the root on ``model`` and every
+    sub-agent on another model.
     """
 
     def report(phase: str) -> None:
@@ -264,10 +318,18 @@ async def run_airaider_scan(
     strict_tool_schemas = supports_strict_tool_schemas(resolved_model)
     if not strict_tool_schemas:
         logger.info("Sending non-strict tool schemas: %s caps strict tools", resolved_model)
+    resolved_effort_models = resolve_effort_models(resolved_model, settings)
+    if resolved_effort_models:
+        logger.info("Sub-agent effort models, lowest first: %s", resolved_effort_models)
+    # One model leaves an agent nothing to choose: every sub-agent runs on it.
+    effort_levels = len(resolved_effort_models) if len(resolved_effort_models) > 1 else 0
 
+    if budget_policy not in ("stop", "pause"):
+        raise ValueError(f"unknown budget_policy: {budget_policy!r}")
     if coordinator is None:
         coordinator = AgentCoordinator()
     coordinator.set_snapshot_path(agents_path)
+    coordinator.set_budget_policy(budget_policy)
 
     from airaider.tools.coverage.tools import hydrate_coverage_from_disk
     from airaider.tools.notes.tools import hydrate_notes_from_disk
@@ -292,17 +354,27 @@ async def run_airaider_scan(
                 f"Cannot resume scan {scan_id}: missing SDK session database at {agents_db}",
             )
         await coordinator.restore(snap)
+        await coordinator.clear_restored_provider_pause()
+        if exit_when_paused:
+            # Nobody can lift an operator's pause here; starting the run is the resume.
+            await coordinator.resume_budget()
         report_state = get_global_report_state()
         if report_state is not None:
             budget_stopped, reserve_stopped = recomputed_budget_flags(
                 report_state.get_total_llm_cost(),
                 max_budget_usd,
                 interactive=interactive,
+                budget_policy=budget_policy,
             )
+            # Under the pause policy the hooks re-park at the first call if the
+            # spend is still at the limit, so a restored pause flag would only
+            # hold agents back after the limit was raised.
             await coordinator.reset_budget_stops(
                 budget_stopped=budget_stopped,
                 reserve_stopped=reserve_stopped,
-                budget_paused=interactive and coordinator.budget_paused,
+                budget_paused=(
+                    interactive and budget_policy != "pause" and coordinator.budget_paused
+                ),
             )
         for aid, parent in coordinator.parent_of.items():
             if parent is None:
@@ -358,9 +430,9 @@ async def run_airaider_scan(
         is_diff_scoped = bool(isinstance(diff_scope, dict) and diff_scope.get("active"))
         skills = list(scan_config.get("skills") or [])
         root_task = build_root_task(scan_config)
-        model_settings = make_model_settings(
+        model_settings_for = functools.partial(
+            make_model_settings,
             settings.llm.reasoning_effort,
-            model_name=resolved_model,
             force_required_tool_choice=settings.llm.force_required_tool_choice,
             request_timeout=settings.llm.timeout,
             prompt_cache=settings.llm.prompt_cache,
@@ -369,19 +441,29 @@ async def run_airaider_scan(
         run_config = RunConfig(
             model=resolved_model,
             model_provider=AiRaiderProvider(),
-            model_settings=model_settings,
+            model_settings=model_settings_for(model_name=resolved_model),
             sandbox=SandboxRunConfig(client=bundle["client"], session=bundle["session"]),
             trace_include_sensitive_data=False,
             # A hallucinated tool name is a recoverable model mistake, not a scan-ending
             # error: hand it back as a tool result so the agent can correct itself.
             tool_not_found_behavior="return_error_to_model",
         )
+
+        def run_config_for(name: str) -> RunConfig:
+            return dataclasses.replace(
+                run_config,
+                model=name,
+                model_settings=model_settings_for(model_name=name),
+            )
+
         hooks = ReportUsageHooks(
             model=resolved_model,
             max_budget_usd=max_budget_usd,
             max_turns=max_turns,
             interactive=interactive,
+            budget_policy=budget_policy,
         )
+        coordinator.set_budget_limit_setter(hooks.set_max_budget_usd)
         if interactive:
             coordinator.set_budget_extender(hooks.extend_budget)
 
@@ -490,6 +572,7 @@ async def run_airaider_scan(
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=root_context,
             instructions_override=root_instructions,
+            effort_levels=effort_levels,
         )
 
         if not is_resume:
@@ -501,18 +584,44 @@ async def run_airaider_scan(
                 skills=skills,
             )
 
-        child_agent_builder = make_child_factory(
+        child_factory_for = functools.partial(
+            make_child_factory,
             scan_mode=scan_mode,
             is_whitebox=is_whitebox,
             is_diff_scoped=is_diff_scoped,
             interactive=interactive,
+            system_prompt_context=scope_context,
+            # A sub-agent picks an effort for each of its own sub-agents too.
+            effort_levels=effort_levels,
+        )
+        child_agent_builder = child_factory_for(
             chat_completions_tools=chat_completions_tools,
             strict_tool_schemas=strict_tool_schemas,
-            system_prompt_context=scope_context,
         )
+        # Each effort model has its own tool-schema dialect. The main model gets an
+        # entry too, so a sub-agent given it by effort is saved with it and stays
+        # on it when a resume changes the main model.
+        # Each entry is the factory, the run config and the context values for it.
+        child_models: dict[str, tuple[Any, RunConfig, dict[str, Any]]] = {}
+        for effort_model in resolved_effort_models:
+            if effort_model in child_models:
+                continue
+            child_models[effort_model] = (
+                child_factory_for(
+                    chat_completions_tools=uses_chat_completions_tool_schema(
+                        effort_model, settings
+                    ),
+                    strict_tool_schemas=supports_strict_tool_schemas(effort_model),
+                ),
+                run_config_for(effort_model),
+                {LLM_MODEL_KEY: effort_model},
+            )
 
-        async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
+        async def spawn_child_agent(*, effort: int | None = None, **kwargs: Any) -> dict[str, Any]:
+            if resolved_effort_models:
+                kwargs["model"] = _effort_model(resolved_effort_models, effort)
             return await start_child_agent(
+                child_models=child_models,
                 coordinator=coordinator,
                 factory=child_agent_builder,
                 agents_db_path=agents_db,
@@ -555,6 +664,7 @@ async def run_airaider_scan(
                 root_id=root_id,
                 event_sink=event_sink,
                 hooks=hooks,
+                child_models=child_models,
             )
 
         initial_input: Any = [] if is_resume else root_task
@@ -584,7 +694,7 @@ async def run_airaider_scan(
             root_status = coordinator.statuses.get(root_id)
 
         set_scan_phase("agent_loop")
-        result = await run_agent_loop(
+        loop = run_agent_loop(
             agent=root_agent,
             initial_input=initial_input,
             run_config=run_config,
@@ -598,6 +708,7 @@ async def run_airaider_scan(
             event_sink=event_sink,
             hooks=hooks,
         )
+        result = await (run_until_paused(coordinator, loop) if exit_when_paused else loop)
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)
             scan_completed = False
@@ -626,14 +737,21 @@ async def run_airaider_scan(
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")
         return None
+    except ScanPausedError as exc:
+        logger.warning("Scan %s paused (%s): %s", scan_id, exc.reason, exc.detail)
+        await _end_paused(coordinator, root_id, exc.reason, exc.detail)
+        return None
     except RateLimitError as exc:
         logger.warning(
             "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
-            "Resume with 'airaider --resume %s' once the limit clears.",
+            "Resume with 'ai-raider --resume %s' once the limit clears.",
             scan_id,
             exc,
             scan_id,
         )
+        if exit_when_paused:
+            await _end_paused(coordinator, root_id, "rate_limited", str(exc)[:500])
+            return None
         _note_exit_reason("rate_limited")
         if root_id is not None:
             with contextlib.suppress(Exception):

@@ -16,7 +16,7 @@ AiRaider runs autonomous AI pentesting agents that dynamically exploit a target 
 ## Prerequisites
 
 1. **Docker running** — check with `docker info`. The first scan pulls the sandbox image automatically.
-2. **AiRaider installed** — check with `airaider --version`. Install if missing:
+2. **AiRaider installed** — check with `ai-raider --version`. Install if missing:
    ```bash
    git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .   # or: pipx install airaider-agent
    ```
@@ -33,26 +33,26 @@ Always use `-n` (non-interactive/headless) — the default TUI blocks agents. Al
 
 ```bash
 # Local code (white-box)
-airaider -n -t ./ --scan-mode standard --max-budget 10
+ai-raider -n -t ./ --scan-mode standard --max-budget 10
 
 # Deployed app / API (black-box)
-airaider -n -t https://staging.example.com --max-budget 20
+ai-raider -n -t https://staging.example.com --max-budget 20
 
 # Repo + deployed app together (best coverage)
-airaider -n -t https://github.com/org/app -t https://staging.example.com
+ai-raider -n -t https://github.com/org/app -t https://staging.example.com
 
 # Focused testing with credentials or scope hints
-airaider -n -t https://app.example.com \
+ai-raider -n -t https://app.example.com \
   --instruction "Use credentials user@example.com:pass123. Focus on IDOR and auth bypass."
 
 # API spec as a first-class target (OpenAPI/Swagger or a Postman collection export)
-airaider -n -t ./openapi.yaml -t https://api.staging.example.com
+ai-raider -n -t ./openapi.yaml -t https://api.staging.example.com
 
 # Many targets from a file, one per line
-airaider -n --target-list ./targets.txt --max-budget 30
+ai-raider -n --target-list ./targets.txt --max-budget 30
 
 # Give the agents a file to work with (wordlist, spec, notes) without making it a target
-airaider -n -t https://staging.example.com --workspace-file ./wordlist.txt --max-budget 20
+ai-raider -n -t https://staging.example.com --workspace-file ./wordlist.txt --max-budget 20
 ```
 
 A local path passed with `-t` is mounted into the sandbox **writable** — the agents can read and modify it, so point at a clean checkout, not uncommitted work you care about.
@@ -69,6 +69,7 @@ Key flags:
 | `--workspace-file PATH[:DEST]` | Copy a file from this machine into `/workspace` before the scan, for a wordlist, a spec, or notes. Repeatable. |
 | `--max-budget USD` | Hard LLM spend cap; scan wraps up cleanly at the limit. |
 | `--max-turns N` | Per-agent turn cap (default 500). |
+| `--fail-on SEVERITY` | Headless only: exit `2` only for findings at or above `critical`/`high`/`medium`/`low`/`info`. Default: any finding. |
 | `--resume RUN_NAME` | Resume a prior run from `ai-raider_runs/`, with its agent history and targets. Cannot be combined with `-t`. |
 | `--scope-mode` | For code targets: `auto` (diff-scope in CI/headless), `diff` (force changed files only), `full` (whole tree). |
 | `--diff-base REF` | Branch or commit that `diff` scope compares against. Defaults to the repo's default branch. |
@@ -77,9 +78,9 @@ Scans take minutes (`quick`) to hours (`deep`). Run them in the background and p
 
 ### Exit codes (headless)
 
-- `0` — finished with no validated vulnerabilities **in what was analyzed**
+- `0` — finished with no validated vulnerabilities **in what was analyzed** (with `--fail-on`, none at or above the threshold; lower ones are still in the artifacts)
 - `1` — fatal error (missing env vars, Docker down, bad config)
-- `2` — vulnerabilities found
+- `2` — vulnerabilities found (with `--fail-on`, at least one at or above that severity)
 
 A `0` is not proof of full coverage: if `--max-budget`/`--max-turns` is reached before the scan completes, it wraps up early and still exits `0`. When you need assurance the scan finished, give it enough budget and check `ai-raider_runs/<run>/run.json`: a hard budget stop leaves `status: "stopped"`, but an agent that wrapped up early on a budget *warning* still calls `finish_scan` and records `"completed"` — so also sanity-check the run's cost against `--max-budget` and the report's stated coverage before treating a clean result as full coverage.
 

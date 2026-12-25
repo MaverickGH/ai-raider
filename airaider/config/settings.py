@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+from typing import Annotated, Literal
 
-from pydantic import AliasChoices, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AliasChoices, Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -24,6 +25,11 @@ class LlmSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
     model: str | None = Field(default=None, validation_alias=AliasChoices("AIRAIDER_LLM"))
+    # Sub-agent models from lowest to highest effort, on the same connection as
+    # ``AIRAIDER_LLM``. An agent picks an effort level per sub-agent, never a model.
+    effort_models: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, alias="AIRAIDER_EFFORT_LLMS"
+    )
     api_type: ApiType | None = Field(
         default=None,
         validation_alias=AliasChoices("AIRAIDER_API_TYPE", "AIRAIDER_FORCE_API"),
@@ -61,6 +67,12 @@ class LlmSettings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("AIRAIDER_PROMPT_CACHE"),
     )
+    # Park the scan instead of failing it when the provider account runs out of
+    # quota or credits. A headless run then ends as ``paused`` and can be resumed.
+    pause_on_provider_quota: bool = Field(
+        default=True,
+        alias="AIRAIDER_PAUSE_ON_PROVIDER_QUOTA",
+    )
     disable_streaming: bool = Field(
         default=False,
         alias="LLM_DISABLE_STREAMING",
@@ -72,6 +84,19 @@ class LlmSettings(BaseSettings):
         ge=0,
         alias="LLM_MAX_TOOL_CALLS_PER_TURN",
     )
+
+    @field_validator("effort_models", mode="before")
+    @classmethod
+    def _split_effort_models(cls, value: object) -> object:
+        """Accept a comma-separated list or a JSON array of model names."""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            text = value.strip()
+            value = json.loads(text) if text.startswith("[") else text.split(",")
+        if isinstance(value, list):
+            return [name.strip() for name in value if isinstance(name, str) and name.strip()]
+        return value
 
 
 class DedupeSettings(BaseSettings):

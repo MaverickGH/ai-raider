@@ -148,10 +148,15 @@ triage file is not updated for you.
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | Every finding is fixed, or triaged out |
-| 1 | Error |
-| 2 | A finding is still vulnerable, or a new one was found |
-| 3 | Nothing was reproduced, but at least one verdict is inconclusive |
+| 0 | Every finding is fixed, triaged out, or below `--fail-on` |
+| 1 | Error, or the retest paused after every verdict was decided |
+| 2 | A finding is still vulnerable, or a new one was found, and it counts |
+| 3 | No finding counts, but at least one verdict is inconclusive |
+
+Which findings count, and which code wins, is in [Exit Codes](/usage/cli#exit-codes).
+
+Reports the agents withdrew as disproved are not findings: they never count, cannot be retested, and
+`compare` lists them under its caveats.
 
 Proofs of concept are never run on your machine. They are placed in the sandbox as a data file, and
 only the agent runs them there.

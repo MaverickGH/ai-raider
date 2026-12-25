@@ -1,8 +1,10 @@
+import asyncio
 import json
 import logging
 import re
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -44,9 +46,32 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Token usage changes after every model reply, and one save rewrites every
+# artifact, so usage-triggered saves are spaced out: at least this many seconds
+# apart, and at least this multiple of how long the last save took.
+_USAGE_SAVE_MIN_INTERVAL = 5.0
+_USAGE_SAVE_COST_MULTIPLE = 20.0
+
 _global_report_state: Optional["ReportState"] = None
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+class ReportRollbackError(RuntimeError):
+    """Raised when a failed deletion could not rewrite the on-disk indexes.
+
+    The report is still on file in memory; the indexes are rewritten from
+    memory on the next save.
+    """
+
+    def __init__(self, report_id: str, *, cause: BaseException) -> None:
+        self.report_id = report_id
+        self.cause = cause
+        super().__init__(
+            f"Deletion of report '{report_id}' failed ({cause}) and the on-disk indexes "
+            "could not be restored; the report is still on file and the indexes are "
+            "rewritten on the next save"
+        )
 
 
 def _airaider_version() -> str | None:
@@ -230,12 +255,17 @@ class ReportState:
         }
         self._run_dir: Path | None = None
         self._saved_vuln_ids: set[str] = set()
+        self._llm_usage_record_stale = False
+        self._last_save_at: float | None = None
+        self._last_save_seconds = 0.0
+        self._pending_usage_save: asyncio.TimerHandle | None = None
         # Triage view last written to each finding's markdown card.
         self._written_triage: dict[str, Any] = {}
 
         self.caido_url: str | None = None
         self.vulnerability_found_callback: Callable[[dict[str, Any]], None] | None = None
         self.vulnerability_updated_callback: Callable[[dict[str, Any]], None] | None = None
+        self.vulnerability_deleted_callback: Callable[[dict[str, Any]], None] | None = None
 
         self._sarif_repo_ctx: dict[str, Any] | None = None
         self._sarif_repo_ctx_ready: bool = False
@@ -365,7 +395,7 @@ class ReportState:
         agent_id: str | None = None,
         agent_name: str | None = None,
     ) -> str:
-        report_id = f"vuln-{len(self.vulnerability_reports) + 1:04d}"
+        report_id = self._next_report_id()
 
         report: dict[str, Any] = {
             "id": report_id,
@@ -440,6 +470,24 @@ class ReportState:
 
         self.save_run_data()
         return report_id
+
+    def _deleted_vulnerability_reports(self) -> list[dict[str, Any]]:
+        raw = self.run_record.get("deleted_vulnerability_reports")
+        return [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
+
+    def _next_report_id(self) -> str:
+        """Allocate the id after every id this run has ever handed out.
+
+        A deleted report leaves the list, so counting entries would hand its id
+        to the next finding and let that finding overwrite the deleted MD on disk
+        and inherit its history in every consumer that keys on the id.
+        """
+        used = 0
+        for entry in [*self.vulnerability_reports, *self._deleted_vulnerability_reports()]:
+            match = re.fullmatch(r"vuln-(\d+)", str(entry.get("id", "")))
+            if match:
+                used = max(used, int(match.group(1)))
+        return f"vuln-{used + 1:04d}"
 
     def update_vulnerability_report(
         self,
@@ -539,6 +587,94 @@ class ReportState:
         self.save_run_data()
         return report
 
+    def delete_vulnerability_report(
+        self,
+        report_id: str,
+        *,
+        delete_reason: str,
+        deleted_by_agent_id: str | None = None,
+        deleted_by_agent_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Withdraw a report from the run, keeping a record of the withdrawal.
+
+        Returns the removed report, or ``None`` when the id is unknown. Every
+        agent in a run shares one trust boundary, so any of them may withdraw
+        any report (just as any of them may revise one); the run record keeps
+        who filed it, who withdrew it and why. The report leaves
+        ``vulnerability_reports`` and its rendered artifacts, and its id is
+        never reissued.
+
+        The rewritten artifacts and the ``vulnerability_deleted_callback`` must
+        both accept the deletion first: if either fails the report is put back
+        and the error propagates, so the deletion can be retried
+        (:class:`ReportRollbackError` when the indexes could not be put back).
+        """
+        report = next((r for r in self.vulnerability_reports if r.get("id") == report_id), None)
+        if report is None:
+            logger.warning("cannot delete unknown vulnerability report %s", report_id)
+            return None
+
+        entry: dict[str, Any] = {
+            "id": report_id,
+            "title": report.get("title"),
+            "severity": report.get("severity"),
+            "filed_at": report.get("timestamp"),
+            "deleted_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "reason": delete_reason.strip()[:500],
+        }
+        if report.get("agent_id"):
+            entry["filed_by_agent_id"] = report["agent_id"]
+        if deleted_by_agent_id:
+            entry["agent_id"] = deleted_by_agent_id
+        if deleted_by_agent_name:
+            entry["agent_name"] = deleted_by_agent_name
+
+        position = self.vulnerability_reports.index(report)
+        was_saved = report_id in self._saved_vuln_ids
+        history = self._deleted_vulnerability_reports()
+
+        self.vulnerability_reports.remove(report)
+        self._saved_vuln_ids.discard(report_id)
+        self.run_record["deleted_vulnerability_reports"] = [*history, entry]
+        try:
+            # Local artifacts first: they can be put back if persistence then
+            # refuses, whereas a row deleted elsewhere cannot.
+            self._sync_llm_usage_record()
+            self._write_artifacts()
+            if self.vulnerability_deleted_callback:
+                self.vulnerability_deleted_callback({**report, "deletion": entry})
+        except Exception as exc:
+            self.vulnerability_reports.insert(position, report)
+            if was_saved:
+                self._saved_vuln_ids.add(report_id)
+            if history:
+                self.run_record["deleted_vulnerability_reports"] = history
+            else:
+                self.run_record.pop("deleted_vulnerability_reports", None)
+            try:
+                self._write_artifacts()
+            except Exception as rollback_exc:
+                logger.exception(
+                    "could not restore artifacts after failed deletion of %s", report_id
+                )
+                raise ReportRollbackError(report_id, cause=exc) from rollback_exc
+            raise
+
+        # The write-up leaves the deliverables but stays with the run's internal
+        # state, so a reviewer can check a withdrawal the agent got wrong.
+        run_dir = self.get_run_dir()
+        md_path = run_dir / "vulnerabilities" / f"{report_id}.md"
+        withdrawn_dir = runtime_state_dir(run_dir) / "withdrawn"
+        try:
+            if md_path.exists():
+                withdrawn_dir.mkdir(parents=True, exist_ok=True)
+                md_path.replace(withdrawn_dir / md_path.name)
+        except OSError:
+            logger.exception("could not move %s out of the findings", md_path)
+
+        logger.info("Deleted vulnerability report %s - %s", report_id, report.get("title"))
+        return report
+
     def get_existing_vulnerabilities(self) -> list[dict[str, Any]]:
         return list(self.vulnerability_reports)
 
@@ -557,12 +693,43 @@ class ReportState:
             model=model,
             usage=usage,
         ):
+            self._llm_usage_record_stale = True
+            self._save_usage_soon()
+
+    def _save_usage_soon(self) -> None:
+        """Persist new usage now, or once the save interval has passed.
+
+        With many agents a save per model reply keeps the event loop busy
+        writing files instead of reading model streams.
+        """
+        if self._pending_usage_save is not None:
+            return
+        wait = 0.0
+        if self._last_save_at is not None:
+            interval = max(
+                _USAGE_SAVE_MIN_INTERVAL, self._last_save_seconds * _USAGE_SAVE_COST_MULTIPLE
+            )
+            wait = self._last_save_at + interval - time.monotonic()
+        if wait <= 0:
             self.save_run_data()
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop to defer on: the next save of any kind carries the usage.
+            return
+        self._pending_usage_save = loop.call_later(wait, self._save_pending_usage)
+
+    def _save_pending_usage(self) -> None:
+        self._pending_usage_save = None
+        self.save_run_data()
 
     def record_observed_llm_cost(self, cost: float) -> None:
         self._llm_usage.record_observed_cost(cost)
 
     def get_total_llm_usage(self) -> dict[str, Any]:
+        if self._llm_usage_record_stale:
+            self._sync_llm_usage_record()
         return dict(self.run_record.get("llm_usage") or self._build_llm_usage_record())
 
     def get_process_llm_usage(self) -> dict[str, int | float]:
@@ -645,6 +812,7 @@ class ReportState:
         self.run_record["status"] = "running"
         self.run_record["end_time"] = None
         self.run_record.pop("scan_results", None)
+        self.run_record.pop("pause", None)
         self.end_time = None
         self.scan_results = None
         self.final_scan_result = None
@@ -662,6 +830,7 @@ class ReportState:
                 "report_lang": get_report_lang(),
                 # Which decisions applied, and which were ignored as untrusted.
                 "triage_source": active_triage_source(),
+                "skills": list(config.get("skills") or []),
             }
         )
 
@@ -672,7 +841,7 @@ class ReportState:
             self.run_record["status"] = "completed"
         elif status and self.run_record.get("status") != "completed":
             current_status = self.run_record.get("status")
-            if status == "stopped" and current_status in {"failed", "interrupted"}:
+            if status == "stopped" and current_status in {"failed", "interrupted", "paused"}:
                 status = str(current_status)
             if self.end_time is None:
                 self.end_time = datetime.now(UTC).isoformat()
@@ -682,6 +851,11 @@ class ReportState:
         self._sync_llm_usage_record()
         self._record_tool_version()
         self._save_artifacts()
+
+    def mark_paused(self, reason: str, detail: str) -> None:
+        """Record that the run stopped with work left and can be resumed."""
+        self.run_record["pause"] = {"reason": reason, "detail": detail}
+        self.save_run_data(status="paused")
 
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)
@@ -771,68 +945,86 @@ class ReportState:
         return context
 
     def _save_artifacts(self) -> None:
-        """Write scan artifacts under ``run_dir``."""
-        run_dir = self.get_run_dir()
+        """Write scan artifacts under ``run_dir``; a write failure is logged."""
         try:
-            run_dir.mkdir(parents=True, exist_ok=True)
-            reports = self._annotated_reports()
-            retest = self._retest_document(run_dir)
-
-            coverage = self._coverage_document()
-            if coverage is not None:
-                try:
-                    write_coverage(run_dir, coverage)
-                except OSError:
-                    logger.exception("coverage.json write failed (non-fatal)")
-
-            audit = self._audit_context(run_dir, reports, coverage)
-            if self.final_scan_result or retest is not None:
-                try:
-                    write_markdown_report(run_dir, audit, self.final_scan_result or "", retest)
-                except Exception:
-                    logger.exception("audit sections failed; writing the plain report")
-                    write_executive_report(run_dir, self.final_scan_result or "", retest)
-
-            if reports:
-                write_vulnerabilities(run_dir, reports, self._saved_vuln_ids)
-
-            # SARIF 2.1.0 emitter for CI / ASPM integration. Always emit (even
-            # empty) so a clean run overwrites a prior findings.sarif rather than
-            # leaving a stale one — codeql-action's "absent from new submission →
-            # fixed" needs the fresh empty doc to auto-resolve alerts. Isolated
-            # in its own try: a SARIF-build error must NEVER break the CSV/MD/
-            # run-record path (the emitter's own contract).
-            try:
-                write_sarif(
-                    run_dir,
-                    reports,
-                    tool_version=_airaider_version(),
-                    repository_context=self._sarif_repository_context(),
-                    coverage=coverage,
-                )
-            except Exception:
-                logger.exception("SARIF emit failed (non-fatal; CSV/MD unaffected)")
-
-            write_run_record(run_dir, self.run_record)
-
-            # Self-contained, shareable HTML mirror of the report. Isolated in its
-            # own try: a render error must never break the MD/CSV/SARIF/run-record
-            # path above.
-            try:
-                write_html_report(
-                    run_dir,
-                    self.run_record,
-                    reports,
-                    self.final_scan_result,
-                    retest,
-                    audit,
-                )
-            except Exception:
-                logger.exception("HTML report write failed (non-fatal)")
-
-            logger.info("Essential scan data saved to: %s", run_dir)
+            self._write_artifacts()
         except (OSError, RuntimeError):
             logger.exception("Failed to save scan data")
+
+    def _write_artifacts(self) -> None:
+        """Write scan artifacts under ``run_dir``, raising when the index or
+        run record cannot be written."""
+        if self._pending_usage_save is not None:
+            self._pending_usage_save.cancel()
+            self._pending_usage_save = None
+        started = time.monotonic()
+        try:
+            self._write_artifacts_now()
+        finally:
+            self._last_save_at = time.monotonic()
+            self._last_save_seconds = self._last_save_at - started
+
+    def _write_artifacts_now(self) -> None:
+        run_dir = self.get_run_dir()
+        run_dir.mkdir(parents=True, exist_ok=True)
+        reports = self._annotated_reports()
+        retest = self._retest_document(run_dir)
+
+        coverage = self._coverage_document()
+        if coverage is not None:
+            try:
+                write_coverage(run_dir, coverage)
+            except OSError:
+                logger.exception("coverage.json write failed (non-fatal)")
+
+        audit = self._audit_context(run_dir, reports, coverage)
+        if self.final_scan_result or retest is not None:
+            try:
+                write_markdown_report(run_dir, audit, self.final_scan_result or "", retest)
+            except Exception:
+                logger.exception("audit sections failed; writing the plain report")
+                write_executive_report(run_dir, self.final_scan_result or "", retest)
+
+        # An index is written for an empty list too once a report was
+        # deleted, or the CSV/JSON on disk would still list it.
+        if reports or self._deleted_vulnerability_reports():
+            write_vulnerabilities(run_dir, reports, self._saved_vuln_ids)
+
+        # SARIF 2.1.0 emitter for CI / ASPM integration. Always emit (even
+        # empty) so a clean run overwrites a prior findings.sarif rather than
+        # leaving a stale one — codeql-action's "absent from new submission →
+        # fixed" needs the fresh empty doc to auto-resolve alerts. Isolated
+        # in its own try: a SARIF-build error must NEVER break the CSV/MD/
+        # run-record path (the emitter's own contract).
+        try:
+            write_sarif(
+                run_dir,
+                reports,
+                tool_version=_airaider_version(),
+                repository_context=self._sarif_repository_context(),
+                coverage=coverage,
+            )
+        except Exception:
+            logger.exception("SARIF emit failed (non-fatal; CSV/MD unaffected)")
+
+        write_run_record(run_dir, self.run_record)
+
+        # Self-contained, shareable HTML mirror of the report. Isolated in its
+        # own try: a render error must never break the MD/CSV/SARIF/run-record
+        # path above.
+        try:
+            write_html_report(
+                run_dir,
+                self.run_record,
+                reports,
+                self.final_scan_result,
+                retest,
+                audit,
+            )
+        except Exception:
+            logger.exception("HTML report write failed (non-fatal)")
+
+        logger.info("Essential scan data saved to: %s", run_dir)
 
     def _sarif_repository_context(self) -> dict[str, Any] | None:
         """Repo/commit/branch context for SARIF provenance (repo scans only).
@@ -884,6 +1076,7 @@ class ReportState:
 
     def _sync_llm_usage_record(self) -> None:
         self.run_record["llm_usage"] = self._build_llm_usage_record()
+        self._llm_usage_record_stale = False
 
     def _build_llm_usage_record(self) -> dict[str, Any]:
         return self._llm_usage.to_record()
