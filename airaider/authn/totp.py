@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import threading
 import time
 from typing import TYPE_CHECKING
 
@@ -36,6 +37,10 @@ def hotp(key: bytes, counter: int, *, digits: int = 6, algorithm: str = "SHA1") 
     return str(number % 10**digits).zfill(digits)
 
 
+#: A code made this close to the end of its time step could expire on the way.
+_MARGIN = 5.0
+
+
 def _wait(seconds: float) -> None:
     time.sleep(seconds)
 
@@ -45,6 +50,7 @@ class TotpGenerator:
 
     RFC 6238 tells servers to accept a code once, so a second login within the same step
     waits for the next one instead of spending a login attempt on a code that must fail.
+    Identities with the same seed share one generator for the same reason.
     """
 
     def __init__(
@@ -63,13 +69,25 @@ class TotpGenerator:
         self._algorithm = algorithm
         self._clock = clock
         self._sleep = sleep or _wait
-        self._last_step = -1
+        #: Steps, not only the last one: after the clock was set back, earlier steps are
+        #: free again except for the ones that were really used.
+        self._used: set[int] = set()
+        self._lock = threading.Lock()
+
+    @property
+    def settings(self) -> tuple[bytes, int, int, str]:
+        """What decides the codes; equal settings give equal codes."""
+        return self._key, self._digits, self._period, self._algorithm
 
     def next_code(self) -> str:
-        now = self._clock()
-        step = int(now // self._period)
-        if step <= self._last_step:
-            self._sleep((self._last_step + 1) * self._period - now + 0.05)
-            step = max(int(self._clock() // self._period), self._last_step + 1)
-        self._last_step = step
-        return hotp(self._key, step, digits=self._digits, algorithm=self._algorithm)
+        with self._lock:
+            now = self._clock()
+            step = int(now // self._period)
+            if (step + 1) * self._period - now < _MARGIN:
+                step += 1
+            while step in self._used:
+                step += 1
+            if (wait := step * self._period - now) > 0:
+                self._sleep(wait + 0.05)
+            self._used.add(step)
+            return hotp(self._key, step, digits=self._digits, algorithm=self._algorithm)

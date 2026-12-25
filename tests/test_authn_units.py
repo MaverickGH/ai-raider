@@ -13,7 +13,7 @@ from urllib.parse import quote, quote_plus
 
 import pytest
 
-from airaider.authn import scope, secret_refs
+from airaider.authn import scope, secret_refs, totp
 from airaider.authn.profile import ProfileError, load_profile
 from airaider.authn.redaction import (
     Redactor,
@@ -326,3 +326,59 @@ def test_file_content_is_masked_or_refused() -> None:
     assert redact_bytes(b"\x00s3cret-value") is None
     assert redact_bytes("s3cret-value".encode("utf-16")) is None
     clear_secrets()
+
+
+# --- forms found by the review ----------------------------------------------
+
+
+# --- TOTP and time ----------------------------------------------------------
+
+
+def _codes(start: float) -> tuple[TotpGenerator, list[float], list[float]]:
+    now, slept = [start], []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    return TotpGenerator("JBSWY3DPEHPK3PXP", clock=lambda: now[0], sleep=sleep), now, slept
+
+
+def test_totp_after_the_clock_was_set_back() -> None:
+    codes, now, slept = _codes(3600 * 100.0)
+    codes.next_code()
+    now[0] -= 3600
+    codes.next_code()
+    assert sum(slept) == 0
+    # A step that was used before the change is still not used twice.
+    now[0] += 3600
+    codes.next_code()
+    assert slept == [pytest.approx(30.05)]
+
+
+def test_totp_leaves_time_to_send_the_code() -> None:
+    codes, now, slept = _codes(118.0)
+    assert codes.next_code() == hotp(decode_seed("JBSWY3DPEHPK3PXP"), 4)
+    assert slept == [pytest.approx(2.05)]
+    assert now[0] >= 120
+
+
+def test_identities_with_one_seed_do_not_send_the_same_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PW", "password-1")
+    monkeypatch.setenv("SEED", "JBSWY3DPEHPK3PXP")
+    monkeypatch.setattr(totp, "_wait", lambda _seconds: None)
+    auth = "{method: form, login_url: /l, username: %s, password: 'env:PW', "
+    auth += "totp: {secret: 'env:SEED'}}"
+    file = tmp_path / "shared.yaml"
+    file.write_text(
+        "version: 1\norigin: https://app.example.com\ncheck: {url: /me}\nidentities:\n"
+        f"  one: {{role: r, auth: {auth % 'ann@x.example'}}}\n"
+        f"  two: {{role: r, auth: {auth % 'eve@x.example'}}}\n",
+        encoding="utf-8",
+    )
+    one, two = load_profile(file).identities.values()
+    assert one.totp is not None
+    assert two.totp is not None
+    assert one.totp.next_code() != two.totp.next_code()

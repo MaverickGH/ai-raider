@@ -145,6 +145,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     monkeypatch.setenv("AIRAIDER_LLM", "openai/gpt-4o")
     monkeypatch.setattr(loader, "_cached", None)
     monkeypatch.setattr(totp, "_wait", lambda _seconds: None)
+    monkeypatch.setattr(totp, "_MARGIN", 0.0)
     monkeypatch.setattr(factory, "_EXTRA_TOOLS", [])
     monkeypatch.chdir(tmp_path)
     yield

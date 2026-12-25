@@ -36,6 +36,7 @@ def _secrets(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("CLIENT", "client/secret 1")
     # Nothing here waits for a real TOTP step.
     monkeypatch.setattr(totp, "_wait", lambda _seconds: None)
+    monkeypatch.setattr(totp, "_MARGIN", 0.0)
     yield
     clear_secrets()
 

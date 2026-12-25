@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 from urllib.parse import urljoin
@@ -464,11 +464,17 @@ def load_profile(path: str | Path, *, default_origin: str = "") -> AuthProfile:
         raise ProfileError(f"{file}: {exc}") from None
 
     identities: dict[str, Identity] = {}
+    generators: dict[tuple[bytes, int, int, str], TotpGenerator] = {}
     for name, entry in document.identities.items():
         try:
-            identities[name] = _build_identity(
+            identity = _build_identity(
                 name, entry, document, base_dir=base_dir, default_origin=default_origin
             )
+            if identity.totp is not None:
+                # One seed gives one code per time step, however many identities use it.
+                shared = generators.setdefault(identity.totp.settings, identity.totp)
+                identity = replace(identity, totp=shared)
+            identities[name] = identity
         except (ProfileError, SecretError) as exc:
             raise ProfileError(f"{file}: identity {name}: {exc}") from None
     for owner in identities.values():
