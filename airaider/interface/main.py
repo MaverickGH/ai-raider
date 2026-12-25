@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import sys
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console
 from rich.panel import Panel
@@ -30,6 +31,7 @@ from airaider.interface.scan_setup import (
     preflight_model_connection,
     prepare_run,
     telemetry_start,
+    unenforced_scope_warning,
 )
 from airaider.interface.update_check import (
     is_binary_install,
@@ -409,6 +411,11 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
     telemetry_start(args)
 
 
+def warn_unenforced_scope(targets_info: list[dict[str, Any]]) -> None:
+    if warning := unenforced_scope_warning(targets_info):
+        Console(stderr=True).print(warning, style="yellow", markup=False, soft_wrap=True)
+
+
 def main() -> None:
     configure_dependency_logging()
 
@@ -450,6 +457,7 @@ def main() -> None:
     from airaider.report.i18n import set_report_lang
 
     set_report_lang(getattr(args, "report_lang", "en"))
+    warn_unenforced_scope(args.targets_info)
 
     start_background_check()
     if not args.non_interactive and prompt_update_if_available(Console()):

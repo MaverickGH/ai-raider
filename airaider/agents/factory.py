@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from airaider.agents.prompt import render_system_prompt
 from airaider.config import load_settings
+from airaider.engagement.run import refuse_text
 from airaider.tools.agents_graph.tools import (
     agent_finish,
     create_agent,
@@ -434,6 +435,8 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
         except (json.JSONDecodeError, TypeError):
             parsed = None
         if isinstance(parsed, dict):
+            if refusal := refuse_text(str(parsed.get("cmd") or "")):
+                return refusal
             if "shell" not in parsed:
                 parsed["shell"] = "bash"
             _apply_shell_output_cap(parsed)
@@ -463,6 +466,8 @@ def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, dict):
+            if refusal := refuse_text(str(parsed.get("chars") or "")):
+                return refusal
             if isinstance(parsed.get("chars"), str):
                 parsed["chars"] = _decode_chars_escape(parsed["chars"])
             _apply_shell_output_cap(parsed)

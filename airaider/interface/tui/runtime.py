@@ -22,6 +22,7 @@ from airaider.interface.scan_setup import (
     preflight_model_connection,
     prepare_run,
     telemetry_start,
+    unenforced_scope_warning,
 )
 from airaider.interface.tui.backend import TuiBackendServer, TuiController
 from airaider.interface.tui.backend.live_view import TuiLiveView
@@ -189,6 +190,8 @@ class GoTuiRuntime:
             candidate.target = list(self.controller.targets)
             candidate.target_list = []
             build_targets_info(candidate)
+            if warning := unenforced_scope_warning(candidate.targets_info):
+                self.controller.add_message(warning)
         try:
             prepare_run(candidate)
         except Exception as exc:
@@ -251,6 +254,11 @@ class GoTuiRuntime:
             await self._sync_agent_state()
             if self.controller.scan_state == "running":
                 self.controller.scan_state = "stopped"
+            if (
+                self.report_state is not None
+                and self.report_state.scan_ended_exit_reason == "testing_window_closed"
+            ):
+                self.controller.add_message("The engagement's testing window has closed", "error")
         except (asyncio.CancelledError, BudgetExceededError):
             report_status = (
                 self.report_state.run_record.get("status")

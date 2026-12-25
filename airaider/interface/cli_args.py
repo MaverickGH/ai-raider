@@ -10,6 +10,12 @@ from pathlib import Path
 from airaider.config import apply_config_override
 from airaider.config.settings import DEFAULT_MAX_TURNS
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.engagement.run import (
+    RUN_RECORD_KEY,
+    activate_policy,
+    require_in_policy,
+    resume_policy,
+)
 from airaider.interface.scan_setup import attach_workspace_mount, build_targets_info
 from airaider.interface.update_check import self_update
 from airaider.interface.utils import (
@@ -231,6 +237,15 @@ Examples:
     )
 
     parser.add_argument(
+        "--engagement",
+        type=str,
+        metavar="PATH",
+        help="Path to an engagement policy (rules of engagement, YAML). Every target must "
+        "fall inside it, and the sandbox can then reach only what it allows. "
+        "--resume reuses the policy the run was started with.",
+    )
+
+    parser.add_argument(
         "--config",
         type=str,
         help="Path to a custom config file (JSON) to use instead of ~/.ai-raider/cli-config.json",
@@ -351,6 +366,12 @@ Examples:
     # transcript shows as their opening message.
     args.user_instruction = args.instruction or None
 
+    if not args.resume:
+        try:
+            activate_policy(args.engagement)
+        except ValueError as e:
+            parser.error(f"--engagement: {e}")
+
     if args.resume:
         if args.target or args.target_list:
             parser.error(
@@ -405,6 +426,11 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         parser.error(f"--resume {args.resume}: run.json unreadable: {exc}")
 
     args.targets_info = state.get("targets_info") or []
+    try:
+        resume_policy(state.get(RUN_RECORD_KEY), args.engagement)
+        require_in_policy(args.targets_info)
+    except ValueError as exc:
+        parser.error(f"--resume {args.resume}: {exc}")
     # A target-less run has no targets_info at all. It is driven by its
     # instruction, over a mounted working directory or over nothing when the
     # mount was declined, so either of those is enough to resume it.

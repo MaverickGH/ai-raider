@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.engagement.run import refuse_text, refuse_url
 from airaider.runtime.caido_handle import CaidoBootstrapHandle
 from airaider.tools.nullish import clean_optional
 from airaider.tools.proxy import caido_api
@@ -432,6 +433,14 @@ async def repeat_request(
         components = caido_api.parse_raw_request(raw_str)
         full_url = caido_api.full_url_from_components(original, components, mods)
         modified = caido_api.apply_modifications(components, mods, full_url)
+        # A Host header may name an excluded virtual host on an in-scope address.
+        host_header = next(
+            (value for key, value in modified["headers"].items() if key.lower() == "host"), ""
+        )
+        scheme = "https" if modified["url"].lower().startswith("https") else "http"
+        refusal = refuse_url(modified["url"]) or refuse_text(f"{scheme}://{host_header}/")
+        if refusal:
+            raise PermissionError(refusal)
         connection, raw = caido_api.build_raw_request(
             method=modified["method"],
             url=modified["url"],

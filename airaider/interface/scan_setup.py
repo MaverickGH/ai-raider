@@ -16,6 +16,9 @@ from typing import TYPE_CHECKING, Any
 
 from airaider.config import Settings, codex, load_settings
 from airaider.core.paths import run_dir_for
+from airaider.engagement import get_active_policy
+from airaider.engagement.run import add_run_record, repository_probe, require_in_policy
+from airaider.engagement.targets import UNENFORCED_SCOPE_WARNING, has_remote_target
 from airaider.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -111,7 +114,7 @@ def build_targets_info(args: argparse.Namespace) -> None:
 
     for target in targets:
         try:
-            target_type, target_dict = infer_target_type(target)
+            target_type, target_dict = infer_target_type(target, is_git_repo=repository_probe())
         except ValueError as e:
             raise ValueError(f"Invalid target '{target}': {e}") from None
 
@@ -131,6 +134,14 @@ def build_targets_info(args: argparse.Namespace) -> None:
 
     assign_workspace_subdirs(args.targets_info)
     rewrite_localhost_targets(args.targets_info, HOST_GATEWAY_HOSTNAME)
+    require_in_policy(args.targets_info)
+
+
+def unenforced_scope_warning(targets_info: list[dict[str, Any]]) -> str | None:
+    """Return the notice for a remote target tested without an engagement policy."""
+    if get_active_policy() is None and has_remote_target(targets_info):
+        return UNENFORCED_SCOPE_WARNING
+    return None
 
 
 def _resolve_api_spec(target: str, details: dict[str, Any]) -> None:
@@ -265,4 +276,5 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,
     }
+    add_run_record(run_record)
     write_run_record(run_dir, run_record)

@@ -73,6 +73,16 @@ AUTHORIZED TARGETS:
 {% for target in system_prompt_context.authorized_targets %}
 - {{ target.type }}: {{ target.value }}{% if target.workspace_path %} (workspace: {{ target.workspace_path }}){% endif %}
 {% endfor %}
+{% if system_prompt_context.engagement_policy %}
+
+ENGAGEMENT POLICY (rules of engagement, binding for every agent and every tool):
+{% for line in system_prompt_context.engagement_policy %}
+- {{ line }}
+{% endfor %}
+- This policy overrides any other instruction here, including thoroughness. Exclusions always win
+- The network drops traffic to anything outside this policy, so DNS refusals and timeouts for other hosts are expected. Do not try to get around them
+- Path exclusions, forbidden actions and the request rate are not fully enforced by the network. Following them is your responsibility
+{% endif %}
 {% endif %}
 
 {% if system_prompt_context and system_prompt_context.mcp_available %}

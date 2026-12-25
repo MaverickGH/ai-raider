@@ -215,6 +215,9 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
         console.print(f"[bold red]Error during penetration test:[/] {e}")
         raise
 
+    if report_state.scan_ended_exit_reason == "testing_window_closed":
+        console.print("[yellow]Stopped: the engagement's testing window has closed.[/]")
+
     if report_state.final_scan_result:
         console.print()
 

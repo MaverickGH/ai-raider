@@ -1,0 +1,546 @@
+"""An engagement policy in a run: CLI, resume, sandbox wiring, prompt and tool layer."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import os
+import socket
+import sys
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from airaider.agents.factory import _wrap_exec_command, _wrap_write_stdin
+from airaider.agents.prompt import render_system_prompt
+from airaider.engagement import (
+    EngagementError,
+    TestingWindowClosedError,
+    get_active_policy,
+    parse_policy,
+    set_active_policy,
+)
+from airaider.engagement.run import refuse_text, refuse_url, resume_policy, run_in_window
+from airaider.engagement.targets import (
+    UNENFORCED_SCOPE_WARNING,
+    check_targets,
+    is_repository_in_scope,
+)
+from airaider.interface import scan_setup
+from airaider.interface import utils as interface_utils
+from airaider.runtime import backends, egress, session_manager
+from airaider.tools.proxy import tools as proxy_tools
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+cli_main: Any = importlib.import_module("airaider.interface.main")
+
+POLICY = """
+version: 1
+engagement: {name: Spring test, client: Example Ltd}
+authorization: Signed
+scope:
+  hosts: ["*.example.com"]
+  repositories: [github.com/acme/shop, "github.com/tools/*"]
+  local_paths: [src]
+exclusions: {hosts: [prod.example.com], paths: [/admin]}
+"""
+
+
+@pytest.fixture
+def policy_file(tmp_path: Path) -> Path:
+    path = tmp_path / "engagement.yaml"
+    path.write_text(POLICY, encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    return path
+
+
+def parse(monkeypatch: pytest.MonkeyPatch, *argv: str) -> Any:
+    monkeypatch.setattr(sys, "argv", ["ai-raider", "-n", *argv])
+    return cli_main.parse_arguments()
+
+
+# ------------------------------------------------------------------- start of a run
+
+
+def test_in_scope_targets_are_accepted(monkeypatch: pytest.MonkeyPatch, policy_file: Path) -> None:
+    args = parse(
+        monkeypatch,
+        "--engagement",
+        str(policy_file),
+        "-t",
+        "https://app.example.com",
+        "-t",
+        "git@github.com:acme/shop.git",
+        "-t",
+        str(policy_file.parent / "src"),
+    )
+    assert [t["type"] for t in args.targets_info] == ["web_application", "repository", "local_code"]
+    assert get_active_policy() is not None
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://notexample.com",
+        "https://example.com",
+        "https://prod.example.com",
+        "https://app.example.com/admin/",
+        "203.0.113.5",
+        "2001:db8::1",
+        "http://localhost:3000",
+        "https://github.com/acme/other.git",
+        "https://evil.test/a/b",
+    ],
+)
+def test_an_out_of_scope_target_stops_the_run_before_any_request(
+    monkeypatch: pytest.MonkeyPatch,
+    policy_file: Path,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+) -> None:
+    def no_network(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("contacted a target before checking it")
+
+    monkeypatch.setattr(interface_utils.requests, "get", no_network)
+    with pytest.raises(SystemExit) as stopped:
+        parse(
+            monkeypatch,
+            "--engagement",
+            str(policy_file),
+            "-t",
+            "https://app.example.com",
+            "-t",
+            target,
+        )
+    assert stopped.value.code == 2
+    assert "does not cover every target" in capsys.readouterr().err
+
+
+def test_a_directory_outside_local_paths_is_refused(
+    monkeypatch: pytest.MonkeyPatch, policy_file: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "other").mkdir()
+    with pytest.raises(SystemExit):
+        parse(monkeypatch, "--engagement", str(policy_file), "-t", str(tmp_path / "other"))
+
+
+def test_an_invalid_policy_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("version: 1\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        parse(monkeypatch, "--engagement", str(bad), "-t", "https://app.example.com")
+    assert "--engagement" in capsys.readouterr().err
+
+
+def test_a_closed_window_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, policy_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    policy_file.write_text(
+        POLICY + "testing_window: {timezone: UTC, end: 2020-01-01T00:00}\n", encoding="utf-8"
+    )
+    with pytest.raises(SystemExit):
+        parse(monkeypatch, "--engagement", str(policy_file), "-t", "https://app.example.com")
+    assert "testing window closed" in capsys.readouterr().err
+
+
+def test_api_spec_servers_must_be_in_scope() -> None:
+    policy = parse_policy(POLICY)
+
+    def spec(url: str) -> list[dict[str, Any]]:
+        return [{"type": "api_spec", "details": {"target_spec": "x.yaml", "base_urls": [url]}}]
+
+    check_targets(policy, spec("https://api.example.com/v1"))
+    with pytest.raises(EngagementError, match="evil"):
+        check_targets(policy, spec("https://evil.test/v1"))
+    with pytest.raises(EngagementError, match="cannot be checked"):
+        check_targets(policy, [{"type": "something_new"}])
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        ("https://github.com/acme/shop", True),
+        ("https://GitHub.com/acme/shop.git", True),
+        ("ssh://git@github.com/acme/shop.git", True),
+        ("git@github.com:acme/shop.git", True),
+        ("https://token@github.com/tools/anything", True),
+        ("https://github.com/acme/shop2", False),
+        ("https://github.com/tools", False),
+        ("https://github.com.evil.test/acme/shop", False),
+        ("https://github.com/tools/../acme/other", False),
+    ],
+)
+def test_repository_matching(url: str, allowed: bool) -> None:
+    assert is_repository_in_scope(parse_policy(POLICY), url) is allowed
+
+
+def test_the_unenforced_scope_warning_is_for_remote_targets_only() -> None:
+    def warning(kind: str, **details: Any) -> str | None:
+        return scan_setup.unenforced_scope_warning([{"type": kind, "details": details}])
+
+    assert "\n" not in UNENFORCED_SCOPE_WARNING
+    remote = "https://example.com"
+    assert warning("web_application", target_url=remote) == UNENFORCED_SCOPE_WARNING
+    assert warning("ip_address", target_ip="203.0.113.5") == UNENFORCED_SCOPE_WARNING
+    assert warning("api_spec", base_urls=[remote]) == UNENFORCED_SCOPE_WARNING
+    assert warning("web_application", target_url="http://host.docker.internal:3000") is None
+    assert warning("local_code", target_path="/src") is None
+    set_active_policy(parse_policy(POLICY))
+    assert warning("web_application", target_url=remote) is None
+
+
+# ------------------------------------------------------------------ record and resume
+
+
+def test_the_policy_is_recorded_with_its_hash(
+    monkeypatch: pytest.MonkeyPatch, policy_file: Path, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = parse(monkeypatch, "--engagement", str(policy_file), "-t", "https://app.example.com")
+    scan_setup.prepare_run(args)
+    record = json.loads((scan_setup.run_dir_for(args.run_name) / "run.json").read_text())
+    active = get_active_policy()
+    assert active is not None
+    assert record["engagement"] == {
+        "sha256": active.sha256,
+        "source": str(policy_file.resolve()),
+        "document": POLICY,
+    }
+
+
+def test_resume_reuses_the_recorded_policy(policy_file: Path) -> None:
+    recorded = parse_policy(POLICY, source=str(policy_file))
+    resume_policy(recorded.run_record(), None)
+    assert get_active_policy() == recorded
+    resume_policy(recorded.run_record(), str(policy_file))
+    assert get_active_policy() == recorded
+    policy_file.unlink()
+    resume_policy(recorded.run_record(), None)
+    assert get_active_policy() == recorded
+
+
+def test_resume_refuses_a_changed_policy(policy_file: Path, tmp_path: Path) -> None:
+    record = parse_policy(POLICY, source=str(policy_file)).run_record()
+    wider = POLICY.replace("*.example.com", "*.other.example")
+
+    other = tmp_path / "other.yaml"
+    other.write_text(wider, encoding="utf-8")
+    with pytest.raises(EngagementError, match="differs"):
+        resume_policy(record, str(other))
+
+    policy_file.write_text(wider, encoding="utf-8")
+    with pytest.raises(EngagementError, match="has changed"):
+        resume_policy(record, None)
+
+    with pytest.raises(EngagementError, match="SHA-256"):
+        resume_policy({**record, "document": wider}, None)
+    with pytest.raises(EngagementError, match="unreadable"):
+        resume_policy({"sha256": record["sha256"]}, None)
+
+
+def test_resume_cannot_add_a_policy_to_an_unconfined_run(policy_file: Path) -> None:
+    resume_policy(None, None)
+    assert get_active_policy() is None
+    with pytest.raises(EngagementError, match="without an engagement policy"):
+        resume_policy(None, str(policy_file))
+
+
+# --------------------------------------------------------------------- testing window
+
+
+async def test_work_is_cancelled_when_the_window_closes() -> None:
+    end = (datetime.now(UTC) + timedelta(seconds=0.5)).replace(tzinfo=None).isoformat()
+    policy = parse_policy(POLICY + f"testing_window: {{timezone: UTC, end: {end}}}\n")
+    cancelled = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await asyncio.sleep(60)
+        finally:
+            cancelled.set()
+
+    with pytest.raises(TestingWindowClosedError):
+        await run_in_window(policy, work())
+    assert cancelled.is_set()
+
+
+async def test_finished_work_and_errors_pass_through() -> None:
+    policy = parse_policy(POLICY + "testing_window: {timezone: UTC, end: 2999-01-01T00:00}\n")
+
+    async def value() -> int:
+        return 7
+
+    async def failure() -> None:
+        raise LookupError("boom")
+
+    assert await run_in_window(policy, value()) == 7
+    assert await run_in_window(None, value()) == 7
+    with pytest.raises(LookupError):
+        await run_in_window(policy, failure())
+
+
+# ------------------------------------------------------------------ prompt and tools
+
+
+def test_the_policy_is_in_the_prompt_next_to_the_targets() -> None:
+    context: dict[str, Any] = {
+        "authorized_targets": [{"type": "web_application", "value": "https://app.example.com"}]
+    }
+    assert "ENGAGEMENT POLICY" not in render_system_prompt(system_prompt_context=context)
+    context["engagement_policy"] = parse_policy(POLICY).prompt_lines()
+    prompt = render_system_prompt(system_prompt_context=context)
+    assert prompt.index("AUTHORIZED TARGETS") < prompt.index("ENGAGEMENT POLICY")
+    assert "- Excluded, even where a rule above matches: prod.example.com" in prompt
+
+
+def test_text_is_refused_only_for_excluded_urls() -> None:
+    assert refuse_text("curl https://app.example.com/admin/users") is None
+    set_active_policy(parse_policy(POLICY))
+    assert refuse_text("curl 'https://app.example.com/admin/users'") is not None
+    assert refuse_text("curl https://prod.example.com") is not None
+    assert refuse_text("curl https://app.example.com/ && ls /admin") is None
+    # An SSRF payload names a foreign URL and is a normal thing to send.
+    assert refuse_text("curl 'https://app.example.com/?u=http://169.254.169.254/'") is None
+    assert refuse_url("https://evil.test/") is not None
+    assert refuse_url("https://app.example.com/") is None
+
+
+async def test_shell_tools_refuse_excluded_urls() -> None:
+    set_active_policy(parse_policy(POLICY))
+    for wrap, field in ((_wrap_exec_command, "cmd"), (_wrap_write_stdin, "chars")):
+        calls: list[str] = []
+
+        async def invoke(_ctx: Any, raw: str, calls: list[str] = calls) -> str:
+            calls.append(raw)
+            return "ran"
+
+        tool: Any = wrap(SimpleNamespace(name="tool", on_invoke_tool=invoke))  # type: ignore[arg-type]
+        refused = await tool.on_invoke_tool(
+            None, json.dumps({field: "curl https://app.example.com/admin"})
+        )
+        assert "engagement policy" in refused
+        assert calls == []
+        assert await tool.on_invoke_tool(None, json.dumps({field: "ls"})) == "ran"
+
+
+@pytest.mark.parametrize(
+    ("modifications", "sent"),
+    [
+        ({}, True),
+        ({"headers": {"Host": "attacker.test"}}, True),
+        ({"url": "https://app.example.com/admin"}, False),
+        ({"url": "https://evil.test/"}, False),
+        ({"headers": {"Host": "prod.example.com"}}, False),
+    ],
+)
+async def test_replayed_requests_are_checked(
+    monkeypatch: pytest.MonkeyPatch, modifications: dict[str, Any], sent: bool
+) -> None:
+    set_active_policy(parse_policy(POLICY))
+    original = SimpleNamespace(
+        raw=b"GET /x HTTP/1.1\r\nHost: app.example.com\r\n\r\n",
+        host="app.example.com",
+        port=443,
+        is_tls=True,
+        path="/x",
+        query="",
+    )
+    replayed: list[Any] = []
+
+    async def get_request(*_args: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(request=original)
+
+    async def replay(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        replayed.append(kwargs)
+        return {"status": "DONE", "session_id": "1", "elapsed_ms": 1, "response_raw": None}
+
+    monkeypatch.setattr(proxy_tools.caido_api, "get_request_with_client", get_request)
+    monkeypatch.setattr(proxy_tools.caido_api, "replay_send_raw", replay)
+    context: Any = SimpleNamespace(
+        context={"caido_client": object()}, tool_name="repeat_request", run_config=None
+    )
+    result = await proxy_tools.repeat_request.on_invoke_tool(
+        context, json.dumps({"request_id": "1", "modifications": modifications})
+    )
+    assert bool(replayed) is sent, result
+    assert ("engagement policy" in result) is not sent
+
+
+# ------------------------------------------------------------------- sandbox wiring
+
+
+def fake_docker(api: str = "1.55") -> MagicMock:
+    client = MagicMock()
+    client.version.return_value = {"ApiVersion": api, "Version": "29"}
+    client.containers.list.return_value = []
+    client.networks.list.return_value = []
+    network = client.networks.create.return_value
+    network.name = "uplink"
+    network.attrs = {
+        "Internal": True,
+        "EnableIPv6": False,
+        "Driver": "macvlan",
+        "Options": {},
+        "IPAM": {"Config": [{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}]},
+    }
+    gateway = client.containers.create.return_value
+    gateway.logs.return_value = b'{"event": "ready", "gateway": "172.30.0.2"}\n'
+    gateway.attrs = {"NetworkSettings": {"Ports": {"48080/tcp": [{"HostPort": "5555"}]}}}
+    return client
+
+
+@pytest.fixture
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        egress.SANDBOX_NETWORK_ENV,
+        egress.UPLINK_NETWORK_ENV,
+        egress.GATEWAY_IMAGE_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def stack_for(client: MagicMock) -> egress.EgressStack:
+    return egress.EgressStack(parse_policy(POLICY), client=client, relay_port=48080)
+
+
+@pytest.mark.usefixtures("_clean_env")
+def test_the_sandbox_gets_the_internal_network_and_nothing_else() -> None:
+    client = fake_docker()
+    stack = stack_for(client)
+    stack.start()
+    try:
+        created = client.networks.create.call_args_list[0].kwargs
+        assert (created["driver"], created["internal"]) == ("macvlan", True)
+        gateway = client.containers.create.call_args.kwargs
+        assert gateway["cap_drop"] == ["ALL"]
+        assert gateway["ports"] == {"48080/tcp": ("127.0.0.1", None)}
+        config = json.loads(gateway["environment"]["AIRAIDER_GATEWAY_CONFIG"])
+        assert config["host_addresses"] == ["172.30.0.1"]
+        assert stack.relay_endpoint == ("127.0.0.1", 5555)
+
+        settings: dict[str, Any] = {
+            "ports": {"48080/tcp": None},
+            "extra_hosts": {"host.docker.internal": "host-gateway"},
+        }
+        stack.confine(settings)
+        assert "ports" not in settings
+        assert "extra_hosts" not in settings
+        assert settings["network"] == stack.network_name
+        assert list(settings["networking_config"]) == [stack.network_name]
+        assert settings["labels"][egress.STACK_LABEL] == stack.stack_id
+        [resolv] = settings["mounts"]
+        assert resolv["Target"] == "/etc/resolv.conf"
+    finally:
+        stack.close()
+
+
+@pytest.mark.usefixtures("_clean_env")
+@pytest.mark.parametrize(
+    ("breakage", "message"),
+    [
+        ({"api": "1.44"}, "Docker Engine 26"),
+        ({"EnableIPv6": True}, "IPv4-only"),
+        ({"Internal": False}, "IPv4-only"),
+        ({"Driver": "bridge"}, "IPv4-only"),
+        ({"Options": {"parent": "eth0"}}, "IPv4-only"),
+        ({"env": True}, "does not control"),
+        ({"image": True}, "build.sh"),
+        ({"exited": True}, "did not start: nft rejected"),
+    ],
+)
+def test_the_stack_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, breakage: dict[str, Any], message: str
+) -> None:
+    from docker import errors  # noqa: PLC0415
+
+    client = fake_docker(breakage.pop("api", "1.55"))
+    if breakage.pop("env", None):
+        monkeypatch.setenv(egress.SANDBOX_NETWORK_ENV, "bridge")
+    if breakage.pop("image", None):
+        client.images.get.side_effect = errors.ImageNotFound("no")
+    if breakage.pop("exited", None):
+        client.containers.create.return_value.logs.return_value = b"nft rejected the ruleset"
+        client.containers.create.return_value.status = "exited"
+    client.networks.create.return_value.attrs.update(breakage)
+    with pytest.raises(egress.EgressError, match=message):
+        stack_for(client).start()
+
+
+@pytest.mark.usefixtures("_clean_env")
+def test_a_sandbox_on_another_network_is_refused() -> None:
+    client = fake_docker()
+    stack = stack_for(client)
+    sandbox = client.containers.get.return_value
+    sandbox.attrs = {
+        "NetworkSettings": {"Networks": {stack.network_name: {}, "bridge": {}}},
+        "HostConfig": {},
+    }
+    with pytest.raises(egress.EgressError, match="not confined"):
+        stack.attach("abc")
+    client.containers.run.assert_not_called()
+
+
+def test_only_stacks_of_dead_local_processes_are_reaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    def container(stack: str, host: str, pid: str) -> SimpleNamespace:
+        labels = {
+            egress.STACK_LABEL: stack,
+            egress.OWNER_HOST_LABEL: host,
+            egress.OWNER_PID_LABEL: pid,
+        }
+        return SimpleNamespace(attrs={"Config": {"Labels": labels}})
+
+    def kill(pid: int, _signal: int) -> None:
+        if pid == 4242:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(egress.os, "kill", kill)
+    here = socket.gethostname()
+    client = MagicMock()
+    client.containers.list.return_value = [
+        container("mine", here, str(os.getpid())),
+        container("dead", here, "4242"),
+        container("elsewhere", "other-host", "4242"),
+        container("garbled", here, "x"),
+    ]
+    client.networks.list.return_value = []
+    removed: list[str] = []
+    monkeypatch.setattr(egress, "_remove_stack", lambda _client, stack: removed.append(stack))
+    assert egress.reap_orphans(client) == ["dead"]
+    assert removed == ["dead"]
+
+
+def test_other_backends_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def backend(**_kwargs: Any) -> tuple[Any, Any]:
+        raise AssertionError("started unconfined")
+
+    monkeypatch.setitem(backends._BACKENDS, "remote", backend)
+    with pytest.raises(egress.EgressError, match="cannot enforce"):
+        backends.create_egress("remote", parse_policy(POLICY), relay_port=1)
+
+
+async def test_a_failed_bring_up_closes_the_stack(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_active_policy(parse_policy(POLICY))
+    stack = MagicMock()
+    monkeypatch.setattr(session_manager, "create_egress", lambda *_a, **_k: stack)
+
+    async def backend(**kwargs: Any) -> tuple[Any, Any]:
+        assert kwargs["egress"] is stack
+        assert "HOST_GATEWAY" not in kwargs["manifest"].environment.value
+        raise RuntimeError("no container")
+
+    monkeypatch.setattr(session_manager, "get_backend", lambda _name: backend)
+    with pytest.raises(RuntimeError, match="no container"):
+        await session_manager.create_or_reuse("engagement-fail", image="i", local_sources=[])
+    stack.start.assert_called_once()
+    stack.close.assert_called_once()
+    assert "engagement-fail" not in session_manager._SESSION_CACHE

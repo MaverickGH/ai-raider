@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1130,7 +1131,12 @@ def _is_http_git_repo(url: str) -> bool:
         return False
 
 
-def infer_target_type(target: str) -> tuple[str, dict[str, str]]:  # noqa: PLR0911
+def infer_target_type(  # noqa: PLR0911
+    target: str, *, is_git_repo: Callable[[str], bool] | None = None
+) -> tuple[str, dict[str, str]]:
+    """Classify a target. ``is_git_repo`` replaces the request that tells whether an
+    http(s) URL is a Git remote."""
+    is_git_repo = is_git_repo or _is_http_git_repo
     if not target or not isinstance(target, str):
         raise ValueError("Target must be a non-empty string")
 
@@ -1169,7 +1175,7 @@ def infer_target_type(target: str) -> tuple[str, dict[str, str]]:  # noqa: PLR09
         if parsed.query or parsed.fragment:
             return "web_application", {"target_url": target}
         path_segments = [s for s in parsed.path.split("/") if s]
-        if len(path_segments) >= 2 and _is_http_git_repo(target):
+        if len(path_segments) >= 2 and is_git_repo(target):
             return "repository", {"target_repo": target}
         return "web_application", {"target_url": target}
 
@@ -1203,7 +1209,7 @@ def infer_target_type(target: str) -> tuple[str, dict[str, str]]:  # noqa: PLR09
         host_part, _, path_part = target.partition("/")
         if "." in host_part and not host_part.startswith(".") and path_part:
             full_url = f"https://{target}"
-            if _is_http_git_repo(full_url):
+            if is_git_repo(full_url):
                 return "repository", {"target_repo": full_url}
             return "web_application", {"target_url": full_url}
 

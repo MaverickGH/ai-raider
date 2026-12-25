@@ -43,6 +43,8 @@ from airaider.core.inputs import (
 )
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.core.sessions import open_agent_session
+from airaider.engagement import TestingWindowClosedError, get_active_policy
+from airaider.engagement.run import require_in_policy, run_in_window
 from airaider.report.state import get_global_report_state
 from airaider.runtime import session_manager
 from airaider.telemetry import set_scan_phase
@@ -228,6 +230,9 @@ async def run_airaider_scan(
         if status_sink is not None:
             status_sink(phase)
 
+    policy = get_active_policy()
+    require_in_policy(scan_config.get("targets") or [])
+
     if scan_id is None:
         scan_id = f"scan-{uuid.uuid4().hex[:8]}"
 
@@ -386,6 +391,8 @@ async def run_airaider_scan(
             coordinator.set_budget_extender(hooks.extend_budget)
 
         scope_context = build_scope_context(scan_config)
+        if policy is not None:
+            scope_context["engagement_policy"] = policy.prompt_lines()
 
         # Attach the run's MCP connections and hold their live sessions in a
         # per-run registry. The connections are source-agnostic: a caller
@@ -406,7 +413,11 @@ async def run_airaider_scan(
 
         mcp_registry = McpRegistry()
         try:
-            if mcp_connection_requests is None:
+            if policy is not None and not policy.document.network.allow_mcp:
+                # MCP servers run outside the sandbox, so the gateway cannot confine them.
+                mcp_requests = []
+                report("MCP connections are off: the engagement policy does not allow them")
+            elif mcp_connection_requests is None:
                 # Command-line default: read the user's file and wrap each config
                 # in a bare request (no provider or transform), so this path is
                 # exactly the old behavior.
@@ -584,19 +595,22 @@ async def run_airaider_scan(
             root_status = coordinator.statuses.get(root_id)
 
         set_scan_phase("agent_loop")
-        result = await run_agent_loop(
-            agent=root_agent,
-            initial_input=initial_input,
-            run_config=run_config,
-            context=context,
-            max_turns=max_turns,
-            coordinator=coordinator,
-            agent_id=root_id,
-            interactive=interactive,
-            session=root_session,
-            start_parked=bool(interactive and is_resume and root_status != "running"),
-            event_sink=event_sink,
-            hooks=hooks,
+        result = await run_in_window(
+            policy,
+            run_agent_loop(
+                agent=root_agent,
+                initial_input=initial_input,
+                run_config=run_config,
+                context=context,
+                max_turns=max_turns,
+                coordinator=coordinator,
+                agent_id=root_id,
+                interactive=interactive,
+                session=root_session,
+                start_parked=bool(interactive and is_resume and root_status != "running"),
+                event_sink=event_sink,
+                hooks=hooks,
+            ),
         )
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)
@@ -622,6 +636,14 @@ async def run_airaider_scan(
     except BudgetExceededError as exc:
         logger.info("Scan %s stopped: %s", scan_id, exc)
         _note_exit_reason("budget_exceeded")
+        if root_id is not None:
+            with contextlib.suppress(Exception):
+                await coordinator.set_status(root_id, "stopped")
+        return None
+    except TestingWindowClosedError as exc:
+        logger.warning("Scan %s stopped: %s", scan_id, exc)
+        report("Stopped: the testing window has closed")
+        _note_exit_reason("testing_window_closed")
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")
