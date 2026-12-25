@@ -96,6 +96,9 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- Audit log: more forms of a credential are replaced, among them `--password X`, `mysql -pX`,
+  `hydra -p X`, `curl -b`, `pass=`, `AWS_SECRET_ACCESS_KEY=`, session headers, known key formats and
+  private key blocks. A value in quotes is replaced up to the closing quote.
 - A request for approval shows the working directory, the shell and the text of the scripts a command
   runs. The action is blocked if one of its files changes before the answer. The model is told about
   every file it does not see, also beyond the eighth.

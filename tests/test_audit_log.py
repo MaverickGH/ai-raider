@@ -826,3 +826,66 @@ async def test_the_scans_own_redaction_covers_the_first_entry_and_ends_with_the_
     first = read_entries(state.get_run_dir() / AUDIT_LOG_NAME)[0]
     assert first["targets"] == ["https://a.example.com/***"]
     assert redact_text("hunter2") == "hunter2"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "sqlmap --password S3xyz",
+        "tool --db-password=S3xyz --verbose",
+        "curl --oauth2-bearer S3xyz https://a.example.com",
+        "mysql -u root -pS3xyz shop",
+        "mysqldump -h a -p'S3 xyz' shop",
+        "hydra -l admin -p S3xyz ssh://a",
+        "nxc smb a -u b -p S3xyz",
+        "nxc smb a -u b -H S3xyz",
+        "sshpass -p S3xyz ssh a",
+        "ldapsearch -x -D cn=a -w S3xyz",
+        "curl 'https://a/?x=1&y=2' -b 'sid=S3xyz; b=S3xyz'",
+        "curl --cookie sid=S3xyz https://a",
+        "curl -d 'user=a&pass=S3xyz&b=1' https://a",
+        """curl -d '{"pass":"S3xyz"}' https://a""",
+        r"""curl -d "{\\"password\\":\\"S3 xyz\\"}" https://a""",
+        "export AWS_SECRET_ACCESS_KEY=S3xyz",
+        "curl -H 'X-Session: S3xyz' https://a",
+        "curl -H 'X-CSRF-Token: S3xyz' https://a",
+        "curl -H 'PRIVATE-TOKEN: S3xyz' https://a",
+        "password: 'correct S3xyz battery'",
+        'password="a \\" S3xyz"',
+        "curl -u 'admin:pa S3xyz word' https://a",
+        "curl -su admin:S3xyz https://a",
+        "smbclient -U 'admin%S3xyz' //a/b",
+        "-----BEGIN RSA PRIVATE KEY-----\nS3xyz\n-----END RSA PRIVATE KEY-----\n",
+        "-----BEGIN PRIVATE KEY-----\nS3xyz",
+    ],
+)
+def test_usual_forms_of_a_credential_are_redacted_whole(text: str) -> None:
+    once = redact_text(text)
+    assert "S3" not in once
+    assert "xyz" not in once
+    assert "battery" not in once
+    assert "word'" not in once
+    assert "[redacted]" in once
+    assert redact_text(once) == once
+
+
+@pytest.mark.parametrize("key", ["AKIAIOSFODNN7EXAMPLE", "ghp_abcdefghijklmnop1234"])
+def test_keys_are_known_by_their_form(key: str) -> None:
+    assert redact_text(f"found {key} in config") == "found [redacted] in config"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "curl -b cookies.txt https://a/?page=2",
+        "hydra -L users.txt -P pass.txt ssh://a",
+        "nmap -p 443 a",
+        "ssh -p 2222 a@b",
+        "tool --password-file p.txt --max-tokens 500",
+        "docker run -u 1000 a; tar -xzf b",
+        "bypass=1&compass=north",
+        "mysql -h a -u root -e 'select 1'",
+    ],
+)
+def test_ordinary_commands_stay_readable(text: str) -> None:
+    assert redact_text(text) == text
