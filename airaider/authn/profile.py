@@ -37,6 +37,7 @@ ANONYMOUS = "anonymous"
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
 _HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}")
 _MAX_FILE_BYTES = 1_000_000
+_USERNAME = "{username}"
 #: "admin" or "alice" are ordinary words: masking them would damage paths and reports.
 _PLAIN_WORD = re.compile(r"[A-Za-z]+")
 
@@ -66,6 +67,8 @@ class Check(_Strict):
     status: int = Field(default=200, ge=100, le=599)
     text: Line | None = None
     absent_text: Line | None = None
+    #: Text that names the logged-in user; ``{username}`` is the user name of the identity.
+    user: Line | None = None
 
 
 class Totp(_Strict):
@@ -250,6 +253,8 @@ class Identity:
     required: bool
     check: Check
     check_url: str
+    #: The user the check page must show, or "" if the profile does not say.
+    check_user: str
     max_login_attempts: int
     auth: Any
     secrets: dict[str, str]
@@ -383,6 +388,13 @@ def _build_identity(
         username = resolve(
             username, base_dir=base_dir, allow_plain=document.allow_plaintext_secrets
         )
+    if isinstance(entry.auth, NoAuth):
+        check = check.model_copy(update={"user": None})
+    if check.user and _USERNAME in check.user and not username:
+        raise ProfileError(
+            f"check.user contains {_USERNAME}, but the method {entry.auth.method} has no user "
+            "name; give the identity its own check"
+        )
     totp: Totp | None = getattr(entry.auth, "totp", None)
     try:
         generator = (
@@ -403,6 +415,7 @@ def _build_identity(
         required=entry.required,
         check=check,
         check_url=_absolute(origin, check.url, "check.url"),
+        check_user=(check.user or "").replace(_USERNAME, username),
         max_login_attempts=entry.max_login_attempts or document.max_login_attempts,
         auth=entry.auth,
         secrets=secrets,

@@ -79,7 +79,10 @@ async def list_identities(ctx: RunContextWrapper) -> str:
         row["status"] = state.status if state is not None else "ok"
         if state is not None and state.reason:
             row["reason"] = state.reason
-    return _dump({"success": True, "identities": rows})
+    answer: dict[str, Any] = {"success": True, "identities": rows}
+    if warnings := manager.warnings():
+        answer["same_account_warnings"] = warnings
+    return _dump(answer)
 
 
 @function_tool(timeout=300)

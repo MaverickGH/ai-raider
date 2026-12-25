@@ -80,6 +80,17 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "no recorded result rests on it",
         "ru": "ни один записанный результат на нём не основан",
     },
+    "auth_same_title": {
+        "en": "Identities that may be the same account; access-control tests between them "
+        "prove nothing",
+        "ru": "Учётные записи, которые могут быть одной и той же; проверки разграничения "
+        "доступа между ними ничего не доказывают",
+    },
+    "auth_same_user": {"en": "same user name", "ru": "одинаковое имя пользователя"},
+    "auth_same_session": {
+        "en": "same session value",
+        "ru": "одинаковое значение сессии",
+    },
     # --- vulnerability card: header ---
     "untitled": {"en": "Untitled vulnerability", "ru": "Уязвимость без названия"},
     "severity": {"en": "Severity", "ru": "Критичность"},

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import html
+import itertools
 import logging
 import math
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -22,6 +25,7 @@ from airaider.authn.client import (
 )
 from airaider.authn.login import (
     LoginError,
+    credentials_in,
     log_in,
     parse_storage_state,
     register_session,
@@ -87,6 +91,8 @@ class IdentityState:
     #: Start and kind of the period that has not ended yet.
     gap_since: float = 0.0
     gap_kind: str = ""
+    #: Every session value seen so far, to notice identities that share one.
+    credentials: set[str] = field(default_factory=set)
 
     @property
     def failed_attempts(self) -> int:
@@ -150,6 +156,12 @@ def _count(value: Any) -> int:
     return value if isinstance(value, int) and value > 0 else 0
 
 
+def _names_user(page: str, user: str) -> bool:
+    """Whether the page shows ``user`` as a word of its own: ``al`` is not in ``alice``."""
+    word = rf"(?<![\w@+-])(?<!\w\.){re.escape(user)}(?![\w@+-]|\.\w)"
+    return re.search(word, html.unescape(page), re.IGNORECASE) is not None
+
+
 class AuthManager:
     """Thread-safe owner of every session. Secrets stay inside this process."""
 
@@ -197,6 +209,8 @@ class AuthManager:
             and (check.text is None or check.text in page.text)
             and (check.absent_text is None or check.absent_text not in page.text)
         )
+        if logged_in and identity.check_user and not _names_user(page.text, identity.check_user):
+            return "expired", "the check page does not show the expected user"
         if logged_in:
             # Servers with sliding sessions renew the cookie on any request.
             if session.cookies and client.cookies != session.cookies:
@@ -215,7 +229,7 @@ class AuthManager:
     def _require_meaningful_check(self, state: IdentityState) -> None:
         """An indicator that also passes without a login would hide every failure."""
         identity = state.identity
-        key = (identity.check_url, repr(identity.check))
+        key = (identity.check_url, repr(identity.check), identity.check_user)
         if key in self._indicator_ok:
             return
         health, reason = self._probe(state, Session())
@@ -288,6 +302,7 @@ class AuthManager:
 
     def _store(self, state: IdentityState, session: Session) -> None:
         register_session(state.identity, session)
+        state.credentials |= credentials_in(session)
         state.session = session
         state.version += 1
         state.confirmed()
@@ -451,6 +466,20 @@ class AuthManager:
                     found.append(gap)
         return found
 
+    def warnings(self) -> list[dict[str, Any]]:
+        """Pairs of identities that look like one account, which makes comparing them useless."""
+        found = []
+        states = [state for state in self.states.values() if not state.identity.is_anonymous]
+        for first, second in itertools.combinations(states, 2):
+            if first.account is second.account:
+                kind = "same_user"
+            elif first.credentials & second.credentials:
+                kind = "same_session"
+            else:
+                continue
+            found.append({"kind": kind, "identities": [first.identity.name, second.identity.name]})
+        return found
+
     def restore(self, earlier: dict[str, Any]) -> None:
         """Take over what an earlier part of a resumed run recorded.
 
@@ -523,6 +552,7 @@ class AuthManager:
                 *self._earlier_gaps,
                 *(gap for state in self.states.values() for gap in state.all_gaps),
             ],
+            "warnings": self.warnings(),
             "identities": [
                 {
                     "name": name,

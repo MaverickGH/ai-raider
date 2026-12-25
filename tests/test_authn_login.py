@@ -18,8 +18,9 @@ from airaider.authn.cli import run_auth_check
 from airaider.authn.client import Session, _proxies, retry_after
 from airaider.authn.login import LoginError, jwt_expiry, run_hook
 from airaider.authn.manager import AuthManager, IdentityUnavailableError, session_files
-from airaider.authn.profile import load_profile
+from airaider.authn.profile import ProfileError, load_profile
 from airaider.authn.redaction import clear_secrets, redact
+from airaider.authn.run import warning_lines
 from airaider.authn.sandbox_client import main as sandbox_main
 from airaider.config import loader
 from airaider.interface.main import main
@@ -557,6 +558,48 @@ def test_identities_of_one_account_share_the_limit(
 
 
 # --- whose session is it? ---------------------------------------------------
+
+
+def test_identities_that_share_an_account_are_reported(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bob = FORM.replace("alice", "bob").replace("ALICE", "BOB")
+    extra = f"  admin:\n    role: administrator\n    auth: {{{FORM.replace('alice', 'Alice')}}}\n"
+    monkeypatch.setitem(PASSWORDS, "Alice", PASSWORDS["alice"])
+    same = manager(FORM, extra)
+    same.check_all()
+    assert same.record()["complete"] is True
+    assert same.record()["warnings"] == [{"kind": "same_user", "identities": ["user_a", "admin"]}]
+    assert "log in with the same user name" in warning_lines(same)[0]
+
+    different = manager(FORM, f"  user_b:\n    role: customer\n    auth: {{{bob}}}\n")
+    different.check_all()
+    assert different.record()["warnings"] == []
+
+    app.sessions["stored-session-1"] = "alice"
+    monkeypatch.setenv("STORED", "stored-session-1")
+    key = "method: api_key, header: X-Api-Key, value: 'env:STORED'"
+    shared = manager(key, f"  user_b:\n    role: customer\n    auth: {{{key}}}\n")
+    shared.check_all()
+    assert shared.record()["warnings"] == [
+        {"kind": "same_session", "identities": ["user_a", "user_b"]}
+    ]
+
+
+def test_check_can_name_the_expected_user(
+    app: AuthApp, manager: Callable[..., AuthManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check = "{url: /me, user: '{username}'}"
+    assert manager(FORM, check=check).check_all()[0].status == "ok"
+    app.sessions["stored-session-1"] = "alice"
+    monkeypatch.setenv("STORED", "stored-session-1")
+    key = "method: api_key, header: X-Api-Key, value: 'env:STORED'"
+    for user, status in (("alice", "ok"), ("ALICE", "ok"), ("bob", "failed"), ("ali", "failed")):
+        state = manager(key, check=f"{{url: /me, user: {user}}}").check_all()[0]
+        assert state.status == status, user
+    assert "does not show the expected user" in state.reason
+    with pytest.raises(ProfileError, match="has no user name"):
+        manager(key, check=check)
 
 
 # --- limits of commands and network -----------------------------------------

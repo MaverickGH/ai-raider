@@ -149,6 +149,15 @@ def gap_lines(run_record: dict[str, Any]) -> list[str]:
     return lines
 
 
+def warning_texts(run_record: dict[str, Any]) -> list[str]:
+    """Pairs of identities that may be the same account."""
+    return [
+        f"{', '.join(str(name) for name in item.get('identities') or [])}: "
+        f"{t('auth_same_user' if item.get('kind') == 'same_user' else 'auth_same_session')}"
+        for item in _problems(run_record, "warnings")
+    ]
+
+
 def authentication_caveats(run_record: dict[str, Any]) -> list[str]:
     """Reasons why the scan cannot be read as complete, one per affected identity."""
     caveats: list[str] = []
@@ -230,7 +239,10 @@ def authentication_notice(run_record: dict[str, Any]) -> str:
         lines = "\n".join(f"- {line}" for line in problem_lines(run_record))
         text = f"# {t('auth_incomplete')}\n\n{t('auth_incomplete_text')}\n\n{lines}"
         parts.append(text.rstrip())
-    for title, items in (("auth_gaps_title", gap_lines(run_record)),):
+    for title, items in (
+        ("auth_gaps_title", gap_lines(run_record)),
+        ("auth_same_title", warning_texts(run_record)),
+    ):
         if items:
             parts.append(f"{t(title)}:\n\n" + "\n".join(f"- {item}" for item in items))
     return "\n\n".join(parts)

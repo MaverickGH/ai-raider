@@ -53,6 +53,16 @@ def status_line(state: IdentityState) -> str:
     return sanitize_terminal_text(redact(line))
 
 
+def warning_lines(manager: AuthManager) -> list[str]:
+    """Identities that look like one account: comparing them would prove nothing."""
+    what = {"same_user": "log in with the same user name", "same_session": "share a session value"}
+    return [
+        f"  WARNING: identities {' and '.join(item['identities'])} {what[item['kind']]}. "
+        "Access-control tests between them compare an account with itself."
+        for item in manager.warnings()
+    ]
+
+
 def web_targets(targets_info: list[dict[str, Any]]) -> list[str]:
     """URLs of the scan targets that name a host."""
     urls: list[str] = []
@@ -119,6 +129,7 @@ def activate_auth(args: argparse.Namespace) -> None:
     states = manager.check_all()
     for state in states:
         sys.stderr.write(status_line(state) + "\n")
+    sys.stderr.writelines(f"{line}\n" for line in warning_lines(manager))
     broken = [
         state.identity.name
         for state in states

@@ -9,7 +9,7 @@ import sys
 from airaider.authn import scope
 from airaider.authn.profile import ProfileError
 from airaider.authn.redaction import redact
-from airaider.authn.run import build_manager, status_line
+from airaider.authn.run import build_manager, status_line, warning_lines
 from airaider.interface.change_trust import OVERRIDE_FLAG, check_auth_profile
 from airaider.interface.terminal_text import sanitize_terminal_text
 
@@ -72,9 +72,12 @@ def run_auth_check(argv: list[str]) -> int:
             }
             for state in states
         ]
-        sys.stdout.write(redact(json.dumps({"identities": rows}, ensure_ascii=False)) + "\n")
+        sys.stdout.write(
+            redact(json.dumps({"identities": rows, "warnings": manager.warnings()})) + "\n"
+        )
     else:
         sys.stdout.writelines(f"{status_line(state)}\n" for state in states)
+        sys.stdout.writelines(f"{line}\n" for line in warning_lines(manager))
     if any(state.status not in ("ok", "not_checked") for state in states):
         return EXIT_FAILED
     return EXIT_NOT_CHECKED if any(s.status == "not_checked" for s in states) else EXIT_OK
