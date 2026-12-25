@@ -56,8 +56,9 @@ All notable changes to this project are documented here. The format follows
   Edits they make are now saved as `workspace-changes.patch` in the run directory, and your files stay
   as they are. The copy holds uncommitted, untracked and ignored files too. `--live-checkout` restores
   the old behaviour, except in scans of a pull request. `--protect-checkout` still works and is the default.
-- `--resume` no longer places `--workspace-file` files of the earlier run without asking. Headless runs
-  must name them again.
+- `--resume` places `--workspace-file` files of the earlier run without asking only if that run worked in a
+  copy and was started with this version. For `--live-checkout` and older runs, headless resumes must name
+  them again.
 - **Exit codes:** a headless scan exits `0` only when it finished with a final report. A scan that
   stopped at `--max-budget`, was refused by the model, failed or ended early now exits `1` (`2` with
   findings that count). Before, a budget stop or a refusal exited `0`. The console and the report

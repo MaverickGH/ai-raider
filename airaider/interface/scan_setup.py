@@ -355,8 +355,10 @@ def _record_runs_dir(args: argparse.Namespace) -> None:
     """Note this run outside of the checkout, so that a later command can notice a forged one."""
     from airaider.core.runs_registry import record_run, registry_path
 
+    files = None if args.live_checkout else (getattr(args, "workspace_files", None) or [])
+    resumed = bool(getattr(args, "resume", None))
     try:
-        _tell(args, record_run(args.run_name))
+        _tell(args, record_run(args.run_name, copy_files=files, resumed=resumed))
     except OSError as exc:
         if args.live_checkout:
             raise ValueError(

@@ -7,6 +7,9 @@ name in ``~/.ai-raider/runs-dirs.json``, before the sandbox starts.
 
 The device number of an external disk changes when it is connected again. So a random
 identifier is kept in the runs directory too. The sandbox never sees that directory.
+
+For runs that worked in a copy of the checkout, the entry also lists the user's files that
+were placed in the sandbox. ``--resume`` places exactly these again without asking.
 """
 
 from __future__ import annotations
@@ -35,8 +38,14 @@ def registry_path() -> Path:
     return Path.home() / ".ai-raider" / "runs-dirs.json"
 
 
-def record_run(run_name: str) -> list[str]:
-    """Note the run that starts now; returns warnings. Raises ``OSError`` when it cannot."""
+def record_run(
+    run_name: str, *, copy_files: list[dict[str, str]] | None = None, resumed: bool = False
+) -> list[str]:
+    """Note the run that starts now; returns warnings. Raises ``OSError`` when it cannot.
+
+    *copy_files* are the workspace files of a run in a copy, ``None`` in a live checkout. A
+    run that was live once, or whose start is unknown, stays without them when resumed.
+    """
     base = _base()
     path = registry_path()
     with file_lock(path.with_suffix(".lock")):
@@ -44,11 +53,13 @@ def record_run(run_name: str) -> list[str]:
         entry = entries.get(str(base))
         present = _run_names(base) - {run_name}
         warnings: list[str] = []
+        copies: dict[str, Any] = {}
         if entry is None:
             # Runs of earlier versions. No agent of this scan is at work yet.
             names = present
         elif _matches(entry, base):
             names = set(entry["runs"])
+            copies = _copies(entry)
         else:
             names = set()
             if present:
@@ -56,6 +67,10 @@ def record_run(run_name: str) -> list[str]:
                     f"WARNING: {base} is not the directory your earlier scans used. The other runs "
                     f"in it cannot be resumed: {json.dumps(sorted(present)[:10])[1:-1]}"
                 )
+        earlier = copies.pop(run_name, None)
+        if copy_files is not None and (earlier is not None or not resumed):
+            files = {(item["source_path"], item["workspace_path"]) for item in copy_files}
+            copies[run_name] = sorted({*files, *(_pairs(earlier) if resumed else ())})
         identifier = _identifier(base)
         if not identifier:
             identifier = secrets.token_hex(16)
@@ -66,6 +81,7 @@ def record_run(run_name: str) -> list[str]:
             "inode": info.st_ino,
             "id": identifier,
             "runs": sorted({*names, run_name}),
+            "copies": copies,
         }
         write_secret_text(path, json.dumps(entries, indent=2))
     return warnings
@@ -103,9 +119,37 @@ def run_problem(run_dir: Path) -> str | None:
     )
 
 
+def placed_files(run_dir: Path) -> set[tuple[str, str]]:
+    """The (source, workspace path) pairs that the run in *run_dir* may place again unasked."""
+    base = _base()
+    try:
+        if not run_dir.parent.samefile(base):
+            return set()
+    except OSError:
+        return set()
+    entry = _load().get(str(base))
+    if entry is None or run_dir.name not in entry["runs"] or not _matches(entry, base):
+        return set()
+    return _pairs(_copies(entry).get(run_dir.name))
+
+
 def warn_about_run(run_dir: Path) -> None:
     if problem := run_problem(run_dir):
         sys.stderr.write(f"WARNING: {problem}\n")
+
+
+def _copies(entry: dict[str, Any]) -> dict[str, Any]:
+    # Earlier versions wrote entries without it.
+    copies = entry.get("copies")
+    return dict(copies) if isinstance(copies, dict) else {}
+
+
+def _pairs(files: Any) -> set[tuple[str, str]]:
+    return {
+        (item[0], item[1])
+        for item in (files if isinstance(files, list) else ())
+        if isinstance(item, list) and len(item) == 2 and all(isinstance(part, str) for part in item)
+    }
 
 
 def _base() -> Path:
@@ -153,4 +197,11 @@ def _load() -> dict[str, dict[str, Any]]:
     }
 
 
-__all__ = ["IDENTIFIER_NAME", "record_run", "registry_path", "run_problem", "warn_about_run"]
+__all__ = [
+    "IDENTIFIER_NAME",
+    "placed_files",
+    "record_run",
+    "registry_path",
+    "run_problem",
+    "warn_about_run",
+]

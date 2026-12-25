@@ -14,7 +14,7 @@ import pytest
 
 from airaider.core.paths import run_dir_for
 from airaider.core.run_files import pin_runs_dir, unpin_runs_dir, write_text
-from airaider.core.runs_registry import record_run, run_problem
+from airaider.core.runs_registry import record_run, registry_path, run_problem
 from airaider.interface import live_checkout, scan_setup, utils
 from airaider.interface.cli_args import parse_arguments
 from airaider.interface.findings_cli import run_findings
@@ -348,8 +348,109 @@ def test_honest_runs_directories_stay_usable(work: Path) -> None:
     assert record_run("third") == []
 
 
+def _resumed(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]] | None:
+    """The files a headless resume places, or ``None`` when it refuses."""
+    unpin_runs_dir()
+    monkeypatch.setattr(sys, "argv", ["ai-raider", "-n", "--resume", "run"])
+    try:
+        files: list[dict[str, str]] = parse_arguments().workspace_files
+    except SystemExit as stopped:
+        assert stopped.code == 1
+        return None
+    return files
+
+
+def _start(files: list[dict[str, str]], *, live: bool = False, resume: str | None = None) -> None:
+    pin_runs_dir()
+    scan_setup._record_runs_dir(
+        argparse.Namespace(run_name="run", resume=resume, live_checkout=live, workspace_files=files)
+    )
+
+
+@pytest.fixture
+def placed(work: Path, tmp_path: Path) -> list[dict[str, str]]:
+    """A run that placed one file of the user."""
+    source = tmp_path.resolve() / "words.txt"
+    source.write_text("admin", encoding="utf-8")
+    files = [{"source_path": str(source), "workspace_path": "/workspace/words.txt"}]
+    _forge(work / "ai-raider_runs")
+    (work / "ai-raider_runs/newest").rename(work / "ai-raider_runs/run")
+    _name_files(work, files)
+    return files
+
+
+def _name_files(work: Path, files: list[dict[str, str]]) -> None:
+    record = {**FORGED, "run_name": "run", "workspace_files": files}
+    (work / "ai-raider_runs/run/run.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_run_in_a_copy_gets_its_files_again(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, placed: list[dict[str, str]]
+) -> None:
+    _start(placed)
+    assert _resumed(monkeypatch) == placed
+    # Resumed with another file, then without naming any.
+    other = tmp_path.resolve() / "other.txt"
+    other.write_text("x", encoding="utf-8")
+    more = [*placed, {"source_path": str(other), "workspace_path": "/workspace/other.txt"}]
+    _start(more, resume="run")
+    _name_files(work, more)
+    assert _resumed(monkeypatch) == more
+
+
+@pytest.mark.parametrize(
+    "case", ["live", "resumed live", "no record", "earlier version", "other directory"]
+)
+def test_other_runs_must_name_their_files_again(
+    work: Path, monkeypatch: pytest.MonkeyPatch, placed: list[dict[str, str]], case: str
+) -> None:
+    runs = work / "ai-raider_runs"
+    if case != "no record":
+        _start(placed, live=case == "live")
+    if case == "resumed live":
+        _start(placed, live=True, resume="run")
+    elif case == "earlier version":
+        entries = json.loads(registry_path().read_text(encoding="utf-8"))
+        for entry in entries.values():
+            del entry["copies"]
+        registry_path().write_text(json.dumps(entries), encoding="utf-8")
+    elif case == "other directory":
+        unpin_runs_dir()
+        runs.rename(work / "moved")
+        shutil.copytree(work / "moved", runs, ignore=shutil.ignore_patterns(".id"))
+    assert _resumed(monkeypatch) is None
+    # A resume in a copy does not make such a run trusted.
+    if case != "other directory":
+        _start(placed, resume="run")
+        assert _resumed(monkeypatch) is None
+
+
+@pytest.mark.parametrize("change", ["another file", "another place", "link"])
+def test_a_changed_record_or_file_is_not_placed(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    placed: list[dict[str, str]],
+    change: str,
+) -> None:
+    _start(placed)
+    secret = tmp_path.resolve() / "secret"
+    secret.write_text("key", encoding="utf-8")
+    source = placed[0]["source_path"]
+    if change == "another file":
+        extra = {"source_path": str(secret), "workspace_path": "/workspace/s"}
+        _name_files(work, [*placed, extra])
+    elif change == "another place":
+        _name_files(work, [{"source_path": source, "workspace_path": "/workspace/s"}])
+    else:
+        # A file in the checkout, replaced by the agents of a later live scan.
+        Path(source).unlink()
+        Path(source).symlink_to(secret)
+    assert _resumed(monkeypatch) is None
+
+
 def test_live_mode_needs_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(_name: str) -> list[str]:
+    def fail(_name: str, **_options: Any) -> list[str]:
         raise PermissionError("read-only")
 
     monkeypatch.setattr("airaider.core.runs_registry.record_run", fail)
