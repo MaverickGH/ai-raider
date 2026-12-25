@@ -1,0 +1,375 @@
+{
+  "id": "owasp_asvs",
+  "name": "OWASP ASVS",
+  "version": "5.0.0",
+  "id_format": "v5.0.0-{id}",
+  "source": "https://owasp.org/www-project-application-security-verification-standard/",
+  "verified_against": "https://github.com/OWASP/ASVS/tree/v5.0.0/5.0/docs_en (requirement ids; titles are section names)",
+  "verified_on": "2026-12-25",
+  "license": "CC BY-SA 4.0, OWASP Foundation",
+  "basis": "ASVS 5.0 publishes no CWE list. The CWE table is maintained by this project: a weakness is linked only to a requirement whose text names the matching control. Only the requirements used are listed.",
+  "items": {
+    "V1.2.1": "Injection Prevention",
+    "V1.2.3": "Injection Prevention",
+    "V1.2.4": "Injection Prevention",
+    "V1.2.5": "Injection Prevention",
+    "V1.2.6": "Injection Prevention",
+    "V1.2.7": "Injection Prevention",
+    "V1.3.2": "Sanitization",
+    "V1.3.6": "Sanitization",
+    "V1.3.7": "Sanitization",
+    "V1.3.10": "Sanitization",
+    "V1.3.12": "Sanitization",
+    "V1.5.1": "Safe Deserialization",
+    "V1.5.2": "Safe Deserialization",
+    "V2.2.1": "Input Validation",
+    "V2.3.1": "Business Logic Security",
+    "V2.4.1": "Anti-automation",
+    "V3.3.1": "Cookie Setup",
+    "V3.3.2": "Cookie Setup",
+    "V3.3.4": "Cookie Setup",
+    "V3.4.2": "Browser Security Mechanism Headers",
+    "V3.4.6": "Browser Security Mechanism Headers",
+    "V3.5.1": "Browser Origin Separation",
+    "V3.7.2": "Other Browser Security Considerations",
+    "V4.2.1": "HTTP Message Structure Validation",
+    "V4.4.2": "WebSocket",
+    "V5.2.2": "File Upload and Content",
+    "V5.3.1": "File Storage",
+    "V5.3.2": "File Storage",
+    "V6.2.1": "Password Security",
+    "V6.2.3": "Password Security",
+    "V6.2.4": "Password Security",
+    "V6.3.1": "General Authentication Security",
+    "V6.3.2": "General Authentication Security",
+    "V6.3.8": "General Authentication Security",
+    "V6.4.3": "Authentication Factor Lifecycle and Recovery",
+    "V7.2.4": "Fundamental Session Management Security",
+    "V7.3.1": "Session Timeout",
+    "V7.4.1": "Session Termination",
+    "V8.2.1": "General Authorization Design",
+    "V8.2.2": "General Authorization Design",
+    "V9.1.1": "Token source and integrity",
+    "V11.3.2": "Encryption Algorithms",
+    "V11.3.4": "Encryption Algorithms",
+    "V11.4.1": "Hashing and Hash-based Functions",
+    "V11.4.2": "Hashing and Hash-based Functions",
+    "V11.5.1": "Random Values",
+    "V12.2.1": "HTTPS Communication with External Facing Services",
+    "V12.3.2": "General Service to Service Communication Security",
+    "V13.3.1": "Secret Management",
+    "V13.4.2": "Unintended Information Leakage",
+    "V13.4.3": "Unintended Information Leakage",
+    "V14.2.1": "General Data Protection",
+    "V14.3.2": "Client-side Data Protection",
+    "V14.3.3": "Client-side Data Protection",
+    "V15.2.1": "Security Architecture and Dependencies",
+    "V15.2.2": "Security Architecture and Dependencies",
+    "V15.3.3": "Defensive Coding",
+    "V15.3.6": "Defensive Coding",
+    "V15.3.7": "Defensive Coding",
+    "V15.4.2": "Safe Concurrency",
+    "V16.2.5": "General Logging",
+    "V16.4.1": "Log Protection",
+    "V16.5.1": "Error Handling"
+  },
+  "cwe": {
+    "CWE-20": [
+      "V2.2.1"
+    ],
+    "CWE-22": [
+      "V5.3.2"
+    ],
+    "CWE-23": [
+      "V5.3.2"
+    ],
+    "CWE-24": [
+      "V5.3.2"
+    ],
+    "CWE-35": [
+      "V5.3.2"
+    ],
+    "CWE-36": [
+      "V5.3.2"
+    ],
+    "CWE-73": [
+      "V5.3.2"
+    ],
+    "CWE-77": [
+      "V1.2.5"
+    ],
+    "CWE-78": [
+      "V1.2.5"
+    ],
+    "CWE-79": [
+      "V1.2.1",
+      "V1.2.3"
+    ],
+    "CWE-80": [
+      "V1.2.1",
+      "V1.2.3"
+    ],
+    "CWE-87": [
+      "V1.2.1",
+      "V1.2.3"
+    ],
+    "CWE-88": [
+      "V1.2.5"
+    ],
+    "CWE-89": [
+      "V1.2.4"
+    ],
+    "CWE-90": [
+      "V1.2.6"
+    ],
+    "CWE-94": [
+      "V1.3.2"
+    ],
+    "CWE-95": [
+      "V1.3.2"
+    ],
+    "CWE-98": [
+      "V5.3.2"
+    ],
+    "CWE-113": [
+      "V1.2.1"
+    ],
+    "CWE-117": [
+      "V16.4.1"
+    ],
+    "CWE-134": [
+      "V1.3.10"
+    ],
+    "CWE-204": [
+      "V6.3.8"
+    ],
+    "CWE-209": [
+      "V16.5.1"
+    ],
+    "CWE-215": [
+      "V13.4.2"
+    ],
+    "CWE-235": [
+      "V15.3.7"
+    ],
+    "CWE-256": [
+      "V11.4.2"
+    ],
+    "CWE-257": [
+      "V11.4.2"
+    ],
+    "CWE-259": [
+      "V13.3.1"
+    ],
+    "CWE-285": [
+      "V8.2.1",
+      "V8.2.2"
+    ],
+    "CWE-295": [
+      "V12.3.2"
+    ],
+    "CWE-307": [
+      "V6.3.1"
+    ],
+    "CWE-319": [
+      "V12.2.1"
+    ],
+    "CWE-321": [
+      "V13.3.1"
+    ],
+    "CWE-323": [
+      "V11.3.4"
+    ],
+    "CWE-326": [
+      "V11.3.2"
+    ],
+    "CWE-327": [
+      "V11.3.2"
+    ],
+    "CWE-328": [
+      "V11.4.1"
+    ],
+    "CWE-329": [
+      "V11.3.4"
+    ],
+    "CWE-330": [
+      "V11.5.1"
+    ],
+    "CWE-331": [
+      "V11.5.1"
+    ],
+    "CWE-338": [
+      "V11.5.1"
+    ],
+    "CWE-347": [
+      "V9.1.1"
+    ],
+    "CWE-352": [
+      "V3.5.1"
+    ],
+    "CWE-362": [
+      "V15.4.2"
+    ],
+    "CWE-367": [
+      "V15.4.2"
+    ],
+    "CWE-384": [
+      "V7.2.4"
+    ],
+    "CWE-400": [
+      "V15.2.2"
+    ],
+    "CWE-425": [
+      "V8.2.1"
+    ],
+    "CWE-434": [
+      "V5.2.2",
+      "V5.3.1"
+    ],
+    "CWE-444": [
+      "V4.2.1"
+    ],
+    "CWE-489": [
+      "V13.4.2"
+    ],
+    "CWE-502": [
+      "V1.5.2"
+    ],
+    "CWE-521": [
+      "V6.2.1",
+      "V6.2.4"
+    ],
+    "CWE-523": [
+      "V12.2.1"
+    ],
+    "CWE-525": [
+      "V14.3.2"
+    ],
+    "CWE-532": [
+      "V16.2.5"
+    ],
+    "CWE-548": [
+      "V13.4.3"
+    ],
+    "CWE-564": [
+      "V1.2.4"
+    ],
+    "CWE-566": [
+      "V8.2.2"
+    ],
+    "CWE-598": [
+      "V14.2.1"
+    ],
+    "CWE-601": [
+      "V3.7.2"
+    ],
+    "CWE-611": [
+      "V1.5.1"
+    ],
+    "CWE-613": [
+      "V7.3.1",
+      "V7.4.1"
+    ],
+    "CWE-614": [
+      "V3.3.1"
+    ],
+    "CWE-620": [
+      "V6.2.3"
+    ],
+    "CWE-639": [
+      "V8.2.2"
+    ],
+    "CWE-640": [
+      "V6.4.3"
+    ],
+    "CWE-643": [
+      "V1.2.7"
+    ],
+    "CWE-759": [
+      "V11.4.2"
+    ],
+    "CWE-760": [
+      "V11.4.2"
+    ],
+    "CWE-770": [
+      "V15.2.2"
+    ],
+    "CWE-776": [
+      "V1.5.1"
+    ],
+    "CWE-798": [
+      "V13.3.1"
+    ],
+    "CWE-799": [
+      "V2.4.1"
+    ],
+    "CWE-841": [
+      "V2.3.1"
+    ],
+    "CWE-862": [
+      "V8.2.1",
+      "V8.2.2"
+    ],
+    "CWE-863": [
+      "V8.2.1",
+      "V8.2.2"
+    ],
+    "CWE-915": [
+      "V15.3.3"
+    ],
+    "CWE-916": [
+      "V11.4.2"
+    ],
+    "CWE-917": [
+      "V1.3.2"
+    ],
+    "CWE-918": [
+      "V1.3.6"
+    ],
+    "CWE-922": [
+      "V14.3.3"
+    ],
+    "CWE-942": [
+      "V3.4.2"
+    ],
+    "CWE-943": [
+      "V1.2.4"
+    ],
+    "CWE-1004": [
+      "V3.3.4"
+    ],
+    "CWE-1021": [
+      "V3.4.6"
+    ],
+    "CWE-1035": [
+      "V15.2.1"
+    ],
+    "CWE-1104": [
+      "V15.2.1"
+    ],
+    "CWE-1275": [
+      "V3.3.2"
+    ],
+    "CWE-1321": [
+      "V15.3.6"
+    ],
+    "CWE-1333": [
+      "V1.3.12"
+    ],
+    "CWE-1336": [
+      "V1.3.7"
+    ],
+    "CWE-1385": [
+      "V4.4.2"
+    ],
+    "CWE-1392": [
+      "V6.3.2"
+    ],
+    "CWE-1393": [
+      "V6.3.2"
+    ],
+    "CWE-1395": [
+      "V15.2.1"
+    ]
+  }
+}

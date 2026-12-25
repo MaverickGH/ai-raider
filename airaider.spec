@@ -29,6 +29,10 @@ for xml_file in airaider_root.rglob('*.xml'):
     rel_path = xml_file.relative_to(project_root)
     datas.append((str(xml_file), str(rel_path.parent)))
 
+for json_file in airaider_root.rglob('report/standards/*.json'):
+    rel_path = json_file.relative_to(project_root)
+    datas.append((str(json_file), str(rel_path.parent)))
+
 # Prebuilt local-viewer SPA (served by `airaider view`).
 viewer_static = airaider_root / 'interface' / 'viewer' / 'static'
 for asset in viewer_static.rglob('*'):
