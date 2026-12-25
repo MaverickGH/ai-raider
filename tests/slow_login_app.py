@@ -1,6 +1,6 @@
 """Login pages whose scripts take their time, for a real browser. Localhost only.
 
-``/slow/redirect`` posts a form 300 ms after the click, ``/slow/spa`` sends JSON and stores
+``/slow/redirect`` posts a form ``late`` ms after the click, ``/slow/spa`` sends JSON and stores
 a token after the answer, ``/slow/poll`` never stops asking the server, and ``/slow/otp``
 shows the field for the code a while after the password was accepted.
 """
@@ -23,7 +23,7 @@ _FIELDS = '<input name="email"><input name="pw" type="password"><button name="go
 _POLL = "setInterval(() => fetch('/slow/tick?' + Math.random()), 150);"
 _FORM = """<!doctype html><form id="f" method="post" action="/slow/{kind}">{fields}</form>
 <script>
-f.addEventListener('submit', event => {{ event.preventDefault(); setTimeout(() => f.submit(), 300); }});
+f.addEventListener('submit', event => {{ event.preventDefault(); setTimeout(() => f.submit(), {late}); }});
 {extra}
 </script>"""  # noqa: E501
 _SPA = """<!doctype html><div id="app">{fields}</div><p id="note"></p>
@@ -37,18 +37,20 @@ const send = async (path, data) => {{
     if (next.token) {{ localStorage.token = next.token; app.innerHTML = 'Welcome'; return; }}
     app.innerHTML = '<input name="code">';
     field('code').onkeydown = event => {{
-      if (event.key === 'Enter') setTimeout(() => send('/slow/code', {{code: field('code').value}}), 300);
+      if (event.key === 'Enter') setTimeout(() => send('/slow/code', {{code: field('code').value}}), {late});
     }};
   }}, 200);
 }};
 field('go').onclick = () => setTimeout(
-  () => send('/slow/{kind}', {{email: field('email').value, pw: field('pw').value}}), 300);
+  () => send('/slow/{kind}', {{email: field('email').value, pw: field('pw').value}}), {late});
 </script>"""  # noqa: E501
 
 
 class SlowLoginApp(AuthApp):
-    def __init__(self) -> None:
+    def __init__(self, late: int = 300) -> None:
         super().__init__()
+        #: Milliseconds between a click and its request.
+        self.late = late
         self.delay = 2.0
         #: Which secrets arrived, in order.
         self.sent: list[str] = []
@@ -74,7 +76,7 @@ class SlowLoginApp(AuthApp):
 
         script = kind in ("spa", "otp")
         page = (_SPA if script else _FORM).format(
-            kind=kind, fields=_FIELDS, extra=_POLL if kind == "poll" else ""
+            kind=kind, late=self.late, fields=_FIELDS, extra=_POLL if kind == "poll" else ""
         )
         if kind == "tick":
             reply(200, "tick")
