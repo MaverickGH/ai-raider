@@ -412,16 +412,18 @@ def test_no_edits_leave_no_patch(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not list(run_dir_for(args.run_name).glob("*.patch"))
 
 
-def test_local_scans_keep_the_live_mount_unless_asked(
-    work: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_local_scans_get_a_copy_unless_asked(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     local_run(monkeypatch)
-    assert prepare(parse(monkeypatch, headless=False)) == work.resolve()
-    args = parse(monkeypatch, "--protect-checkout", headless=False)
-    first = prepare(args)
-    assert first != work.resolve()
+    assert prepare(parse(monkeypatch, "--live-checkout", headless=False)) == work.resolve()
+    for option in ((), ("--protect-checkout",)):
+        args = parse(monkeypatch, *option, headless=False)
+        first = prepare(args)
+        assert first != work.resolve()
 
-    # A resumed scan is protected again without repeating the option.
+    # A resumed scan is protected, also when the part before was not.
+    record = run_dir_for(args.run_name) / "run.json"
+    state = json.loads(record.read_text(encoding="utf-8")) | {"live_checkout": True}
+    record.write_text(json.dumps(state), encoding="utf-8")
     write(run_dir_for(args.run_name) / ".state" / "agents.json", "{}")
     monkeypatch.setattr(sys, "argv", ["ai-raider", "--resume", args.run_name])
     resumed = parse_arguments()
@@ -579,6 +581,7 @@ def test_a_copy_that_fails_stops_the_scan(work: Path, monkeypatch: pytest.Monkey
     args = parse(monkeypatch)
     write(work / "scratch/x", "1\n")
     monkeypatch.setattr("tempfile.tempdir", str(work / "scratch"))
+    monkeypatch.setattr("airaider.interface.copy_place._candidates", lambda _: [work / "scratch"])
     with pytest.raises(ValueError, match="TMPDIR"):
         prepare(args)
     assert [path.name for path in (work / "scratch").iterdir()] == ["x"]

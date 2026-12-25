@@ -1,9 +1,9 @@
 """Give the sandbox a disposable copy of the checkout.
 
 The sandbox mounts the scanned directory writable. An agent that was talked into it by text
-in the code could then change files that a later CI step runs. In a scan of a proposed
-change, or with ``--protect-checkout``, the agents therefore work in a copy that is deleted
-after the scan. What they changed in it is kept as a patch in the run directory.
+in the code could then change files that the user or a later CI step runs. The agents
+therefore work in a copy that is deleted after the scan, unless the user asks for
+``--live-checkout``. What they changed in it is kept as a patch in the run directory.
 
 The copy is made on the host before the sandbox starts and is read again after the sandbox
 is gone. Its content is untrusted by then: links in it are never followed.
@@ -21,19 +21,23 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from airaider.core.paths import run_dir_for, runs_base_dir
 from airaider.core.run_files import write_bytes
+from airaider.interface.copy_place import Place, make_place, remove_leftovers
 from airaider.utils.git_command import run_git
+from airaider.utils.tree_copy import copy_tree
 
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
 
 logger = logging.getLogger(__name__)
@@ -82,13 +86,20 @@ class CheckoutCopy:
     """One scanned directory and the copy that the sandbox gets instead."""
 
     original: Path
-    root: Path
+    place: Place
     label: str
     run_name: str
     # Path in the copy -> what changes when the file is written, and whether it is a file.
     before: dict[str, tuple[int, int, int, bool]] = field(default_factory=dict)
     # Git configurations that could not be rebuilt and were left out.
     left_out: list[str] = field(default_factory=list)
+    # Files the user may not read, and how many entries each --copy-exclude left out.
+    unreadable: list[str] = field(default_factory=list)
+    excluded: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def root(self) -> Path:
+        return self.place.root
 
     @property
     def tree(self) -> Path:
@@ -103,43 +114,86 @@ _active: list[CheckoutCopy] = []
 
 def protect_checkout(args: argparse.Namespace) -> list[str]:
     """Point local sources at disposable copies; raises ``ValueError`` when one fails."""
-    messages = []
+    messages = remove_leftovers(_delete)
     sources: list[dict[str, Any]] = []
-    for source in getattr(args, "local_sources", None) or []:
+    present = getattr(args, "local_sources", None) or []
+    reachable = [Path(str(source["source_path"])).expanduser().resolve() for source in present]
+    patterns = [
+        pattern
+        for item in getattr(args, "copy_exclude", None) or []
+        if (pattern := item.strip("/"))
+    ]
+    made: list[CheckoutCopy] = []
+    for source in present:
         # Clones and staged specs are temporary already; only the operator's own
         # directories ask for protected metadata.
         if not source.get("protect_metadata") or source.get("original_path"):
             sources.append(source)
             continue
         original = Path(str(source["source_path"])).expanduser().resolve()
-        copy = _make_copy(original, str(source.get("workspace_subdir") or ""), args.run_name)
+        label = str(source.get("workspace_subdir") or "")
+        try:
+            copy = _make_copy(original, label, args.run_name, reachable, patterns)
+        except BaseException:
+            # The interactive interface may go on and try again.
+            for earlier in made:
+                _discard(earlier)
+            raise
+        made.append(copy)
         sources.append({**source, "source_path": str(copy.tree), "original_path": str(original)})
-        messages.append(
-            f"The agents work in a disposable copy of {original}; your files stay unchanged. "
-            f"Edits they make are saved as {PATCH_NAME}.patch in the run directory."
-        )
-        if copy.left_out:
-            more = len(copy.left_out) - _MAX_LISTED
-            messages.append(
-                "WARNING: the copy lacks these git configurations, because they are damaged or "
-                f"links: {', '.join(json.dumps(name) for name in copy.left_out[:_MAX_LISTED])}"
-                + (f" and {more} more" if more > 0 else "")
-            )
+        messages += _describe(copy)
     args.local_sources = sources
     return messages
 
 
-def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
-    root = Path(tempfile.mkdtemp(prefix="ai-raider-checkout-")).resolve()
-    copy = CheckoutCopy(original, root, label, run_name)
+def _describe(copy: CheckoutCopy) -> list[str]:
+    messages = [
+        f"The agents work in a disposable copy of {copy.original}; your files stay unchanged. It "
+        "holds the directory as it is now, with uncommitted, untracked and ignored files such as "
+        ".env. If the agents edit files, the edits are saved as a patch in the run directory."
+    ]
+    if copy.excluded:
+        counts = ", ".join(f"{pattern} ({count})" for pattern, count in copy.excluded.items())
+        messages.append(f"Left out of the copy and not tested, by --copy-exclude: {counts}")
+    if copy.left_out:
+        messages.append(
+            "WARNING: the copy lacks these git configurations, because they are damaged or "
+            f"links: {_listed(copy.left_out)}"
+        )
+    if copy.unreadable:
+        messages.append(
+            "WARNING: these are not in the copy and not tested, because you may not read them: "
+            f"{_listed(copy.unreadable)}"
+        )
+    return messages
+
+
+def _listed(names: list[str]) -> str:
+    more = len(names) - _MAX_LISTED
+    shown = ", ".join(json.dumps(name, ensure_ascii=False) for name in names[:_MAX_LISTED])
+    return shown + (f" and {more} more" if more > 0 else "")
+
+
+def _make_copy(
+    original: Path, label: str, run_name: str, reachable: list[Path], patterns: list[str]
+) -> CheckoutCopy:
+    excluded: Counter[str] = Counter()
+    skip = _Skip(patterns, excluded)
+    try:
+        place = make_place(original, reachable, skip)
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"no copy of {original} could be made for the scan: {exc}. Leave out large directories "
+            "with --copy-exclude PATTERN, or let the agents work in the directory itself with "
+            "--live-checkout (not in a scan of a proposed change)"
+        ) from exc
+    excluded.clear()
+    copy = CheckoutCopy(original, place, label, run_name, excluded=excluded)
     _active.append(copy)
     try:
-        if root.is_relative_to(original):
-            raise ValueError(  # noqa: TRY301
-                f"the temporary directory {root.parent} lies inside {original}; set TMPDIR to a "
-                "directory outside of it"
-            )
-        shutil.copytree(original, copy.tree, symlinks=True, ignore=_skipped)
+        copy.unreadable += copy_tree(original, copy.tree, skip, clone=place.clones)
+        if copy.unreadable[:1] == ["."]:
+            raise ValueError("you may not read it")  # noqa: TRY301
         copy.left_out += _clean_repositories(copy.tree)
         copy.before = dict(_inventory(copy.tree))
     except OSError as exc:
@@ -154,20 +208,29 @@ def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
     return copy
 
 
-def _skipped(directory: str, names: list[str]) -> set[str]:
-    """Leave out the runs directory, and entries that are no file, directory or link."""
-    # By identity: it may be a link to a directory elsewhere in the checkout.
-    runs = {(info.st_dev, info.st_ino) for info in _runs_dir_entries()}
-    skipped = set()
-    for name in names:
-        with contextlib.suppress(OSError):
-            info = os.lstat(os.path.join(directory, name))  # noqa: PTH118
-            mode = info.st_mode
-            if (info.st_dev, info.st_ino) in runs:
-                skipped.add(name)
-            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
-                skipped.add(name)
-    return skipped
+class _Skip:
+    """Leave out the runs directory, what the user named, and sockets, pipes and devices."""
+
+    def __init__(self, patterns: Iterable[str], excluded: Counter[str]) -> None:
+        self.patterns, self.excluded = list(patterns), excluded
+        # By identity: it may be a link to a directory elsewhere in the checkout.
+        self.runs = {(info.st_dev, info.st_ino) for info in _runs_dir_entries()}
+
+    def __call__(self, entry: os.DirEntry[str], name: str) -> bool:
+        for pattern in self.patterns:
+            if fnmatchcase(name if "/" in pattern else entry.name, pattern):
+                self.excluded[pattern] += 1
+                return True
+        inode = entry.inode()
+        if any(inode == number for _, number in self.runs):
+            with contextlib.suppress(OSError):
+                info = os.lstat(entry.path)
+                return (info.st_dev, info.st_ino) in self.runs
+        return not (
+            entry.is_symlink()
+            or entry.is_dir(follow_symlinks=False)
+            or entry.is_file(follow_symlinks=False)
+        )
 
 
 def _runs_dir_entries() -> Iterator[os.stat_result]:
@@ -351,18 +414,25 @@ def finish_checkout_copies() -> list[str]:
 def _discard(copy: CheckoutCopy) -> None:
     if copy in _active:
         _active.remove(copy)
+    _delete(copy.root)
+    if not copy.root.exists():
+        copy.place.release()
 
+
+def _delete(root: Path) -> None:
     def retry(function: Any, path: str, _error: BaseException) -> None:
         # A directory without write permission keeps its entries from being removed.
         with contextlib.suppress(OSError):
             for place in (Path(path).parent, Path(path)):
-                if place.is_relative_to(copy.root) and not place.is_symlink():
+                if place.is_relative_to(root) and not place.is_symlink():
+                    if hasattr(os, "chflags"):
+                        os.chflags(place, 0)  # a file can be locked against changes
                     place.chmod(0o700)
             function(path)
 
-    shutil.rmtree(copy.root, onexc=retry)
-    if copy.root.exists():
-        logger.warning("the disposable copy %s could not be deleted completely", copy.root)
+    shutil.rmtree(root, onexc=retry)
+    if root.exists():
+        logger.warning("the disposable copy %s could not be deleted completely", root)
 
 
 def _inventory(tree: Path) -> Iterator[tuple[str, tuple[int, int, int, bool]]]:

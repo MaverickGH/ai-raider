@@ -75,12 +75,21 @@ def is_change_scan(args: argparse.Namespace, env: dict[str, str] | None = None) 
     )
 
 
+def refuse_live_checkout(args: argparse.Namespace) -> None:
+    if getattr(args, "live_checkout", False):
+        raise ChangeTrustError(
+            "--live-checkout is not possible in a scan of a proposed change: its author could make "
+            "the agents change files that later steps run. Leave the option out"
+        )
+
+
 def apply_change_trust(args: argparse.Namespace, env: dict[str, str] | None = None) -> list[str]:
     """Check and replace what the change could control; returns what to tell the user."""
     env = dict(os.environ if env is None else env)
     set_isolated_launch(None)
     if not is_change_scan(args, env):
         return []
+    refuse_live_checkout(args)
     args.change_trust_applied = True
     roots = _roots(args)
     messages: list[str] = getattr(args, "change_trust_notes", None) or []

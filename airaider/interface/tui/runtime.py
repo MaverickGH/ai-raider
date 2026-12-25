@@ -200,6 +200,7 @@ class GoTuiRuntime:
         except Exception as exc:
             report_error("scan_preparation_failed", exc)
             raise
+        self._show_notices(candidate)
         telemetry_start(candidate)
 
         vars(self.args).update(vars(candidate))
@@ -214,6 +215,11 @@ class GoTuiRuntime:
             raise
         for note in notes:
             self.controller.add_message(note)
+
+    def _show_notices(self, args: argparse.Namespace) -> None:
+        for notice in getattr(args, "notices", None) or []:
+            self.controller.add_message(notice)
+        args.notices = []
 
     async def prepare_and_start(self) -> None:
         """Prepare a directly-launched scan once the TUI is on screen.
@@ -234,6 +240,7 @@ class GoTuiRuntime:
             self._check_budget_prices(self.args)
             persist_current()
             prepare_run(self.args)
+            self._show_notices(self.args)
             telemetry_start(self.args)
         except Exception as exc:
             logger.exception("Go TUI scan preparation failed")

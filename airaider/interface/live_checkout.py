@@ -1,6 +1,6 @@
 """What the host may not take from a checkout while agents can write to it.
 
-Without ``--protect-checkout`` the agents work in the user's own directory. Files there can
+With ``--live-checkout`` the agents work in the user's own directory. Files there can
 decide what runs on this machine: settings of the launchers that start MCP servers, skills,
 configuration files. Change scans are stricter, see :mod:`airaider.interface.change_trust`.
 """
@@ -51,7 +51,13 @@ def guard_live_checkout(args: argparse.Namespace) -> list[str]:
         return []
     for root in roots:
         _watch_metadata(root)
-    messages = _warn_named_files(args, roots)
+    names = ", ".join(str(root) for root in roots)
+    messages = [
+        "WARNING: live checkout. The agents and all code they run can change or delete any file "
+        f"in {names}. Some of these files run on this machine later, such as build scripts, "
+        "dependencies, and git settings of submodules. Review all changes before you use them.",
+        *_warn_named_files(args, roots),
+    ]
     try:
         messages += [*_copy_skills(roots), *_isolate_launchers(roots)]
     except ChangeTrustError as exc:
@@ -77,8 +83,8 @@ def _warn_named_files(args: argparse.Namespace, roots: list[Path]) -> list[str]:
         return []
     return [
         f"WARNING: the agents can edit {', '.join(found)}. This scan uses the present content, "
-        "but the next one would use theirs. Keep such files outside the target, or use "
-        "--protect-checkout."
+        "but the next one would use theirs. Keep such files outside the target, or leave out "
+        "--live-checkout."
     ]
 
 

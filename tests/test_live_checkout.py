@@ -50,7 +50,8 @@ def test_launchers_do_not_read_settings_the_agents_wrote(
     work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     _servers(tmp_path / "mcp.json", monkeypatch, files={"command": command, "args": ["pkg"]})
-    [message] = guard_live_checkout(_args(work))
+    [warning, message] = guard_live_checkout(_args(work))
+    assert "can change or delete any file" in warning
     assert "files start in an empty directory" in message
     started = _started(command, "pkg", "./data")
     assert started.cwd is not None
@@ -69,7 +70,7 @@ def test_other_servers_and_places_start_as_before(
     assert _started("./server").cwd is None
     monkeypatch.setattr(launch, "_isolation", None)
     monkeypatch.chdir(tmp_path)
-    assert guard_live_checkout(_args(work)) == []
+    assert len(guard_live_checkout(_args(work))) == 1
     assert _started("npx").cwd is None
 
 
@@ -86,8 +87,8 @@ def test_skills_are_read_before_the_agents_can_change_them(
     monkeypatch.setenv(SKILLS_DIR_ENV, str(skills))
 
     messages = guard_live_checkout(_args(work))
-    assert "the agents can edit the skills directory" in messages[0]
-    assert "leak.md is not loaded" in messages[1]
+    assert "the agents can edit the skills directory" in messages[1]
+    assert "leak.md is not loaded" in messages[2]
     (skills / "team" / "method.md").write_text("planted", encoding="utf-8")
     loaded = load_skills(["method", "alias", "leak"])
     assert "reviewed" in loaded["method"]
@@ -99,10 +100,10 @@ def test_files_the_next_scan_would_trust_are_named(work: Path, tmp_path: Path) -
     inside, outside = work / "task.md", tmp_path / "config.json"
     inside.write_text("x", encoding="utf-8")
     outside.write_text("{}", encoding="utf-8")
-    [message] = guard_live_checkout(_args(work, instruction_file=str(inside), config=str(outside)))
+    _, message = guard_live_checkout(_args(work, instruction_file=str(inside), config=str(outside)))
     assert "instruction file" in message
     assert str(outside) not in message
-    assert "--protect-checkout" in message
+    assert "--live-checkout" in message
 
 
 def test_a_copy_needs_none_of_this(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:

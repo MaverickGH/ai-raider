@@ -313,9 +313,27 @@ Examples:
         "--protect-checkout",
         dest="protect_checkout",
         action="store_true",
-        help="Let the agents work in a disposable copy of local directories, so your files stay "
-        "unchanged. Their edits are saved as a patch in the run directory. Always on when the "
+        help="Let the agents work in a disposable copy of local directories. This is the default; "
+        "the option only overrides AIRAIDER_LIVE_CHECKOUT.",
+    )
+
+    parser.add_argument(
+        "--live-checkout",
+        dest="live_checkout",
+        action="store_true",
+        help="Mount local directories themselves, writable, instead of a disposable copy. The "
+        "agents and the code they run can then change or delete your files. Refused when the "
         "scan tests a pull request.",
+    )
+
+    parser.add_argument(
+        "--copy-exclude",
+        dest="copy_exclude",
+        action="append",
+        metavar="PATTERN",
+        help="Leave matching files and directories out of the disposable copy, so they are not "
+        "tested (repeatable). Matches a name such as 'node_modules' or '*.iso', or with a slash "
+        "a path below the target such as 'data/raw'.",
     )
 
     parser.add_argument(
@@ -465,6 +483,9 @@ Examples:
         parse_model_prices(load_settings().llm.model_prices or "")
     except ValueError as error:
         parser.error(f"model price: {error}")
+
+    if args.live_checkout and args.protect_checkout:
+        parser.error("Cannot combine --live-checkout with --protect-checkout.")
 
     if args.budget_policy == "pause" and args.max_budget_usd is None:
         parser.error("--budget-policy pause needs a limit to pause at; add --max-budget.")
@@ -652,7 +673,10 @@ def _load_resume_state(args: argparse.Namespace, parser: argparse.ArgumentParser
         attach_workspace_mount(args)
     if state.get("diff_scope"):
         args.diff_scope = state.get("diff_scope")
-    args.protect_checkout = args.protect_checkout or bool(state.get("protect_checkout"))
+    # --live-checkout is not restored: the user has to ask for it each time.
+    if not args.copy_exclude:
+        stored = state.get("copy_exclude")
+        args.copy_exclude = [str(item) for item in stored] if isinstance(stored, list) else None
     persisted_scan_mode = state.get("scan_mode")
     if persisted_scan_mode and args.scan_mode == "deep":
         args.scan_mode = persisted_scan_mode
