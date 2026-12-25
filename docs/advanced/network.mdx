@@ -1,0 +1,63 @@
+---
+title: "What leaves your machine"
+description: "Every connection AI-Raider makes, what it sends, and how to turn it off"
+---
+
+AI-Raider has no server of its own. It sends no telemetry, and the viewer and the reports load
+nothing from the internet. The connections below are the ones that remain.
+
+## Needed for a scan
+
+| Connection | What is sent | How to avoid it |
+|------------|--------------|-----------------|
+| Your LLM provider | Prompts with everything the agents read: code, requests, responses, findings. OpenRouter also gets the app name `AiRaider` | Use a [local model](/llm-providers/local) |
+| The targets you name | The test traffic. An HTTP target is first asked whether it is a Git repository, and a repository target is cloned | Name only targets you are allowed to test |
+| Docker registry | An image pull, if the sandbox image is not on the machine. `containers/build-sandbox.sh` builds it from `ghcr.io/usestrix/strix-sandbox` | Build or load the image once, or set `AIRAIDER_IMAGE` to a copy in your registry |
+
+## On by default
+
+| Connection | What is sent | How to turn it off |
+|------------|--------------|--------------------|
+| Update check: `api.github.com`, at most once a day, never in CI | A request for the latest release | `AIRAIDER_NO_UPDATE_CHECK=1` |
+| Model prices: `raw.githubusercontent.com`, at every start | A download of LiteLLM's public price list | `LITELLM_LOCAL_MODEL_COST_MAP=True` |
+
+The price list is downloaded because the copy inside LiteLLM ages. It has no price for models
+released after it, and old prices for some others, so `--max-budget` would stop too late or not at
+all. If you turn the download off, check that your model has a price before you rely on a budget.
+
+## Only when you configure it
+
+| Feature | Connection | Turned on by |
+|---------|------------|--------------|
+| Web search | `api.exa.ai` or `api.perplexity.ai`: the agent's search queries | `EXA_API_KEY`, `PERPLEXITY_API_KEY` |
+| Postman targets | `api.getpostman.com` | `POSTMAN_API_KEY` |
+| ChatGPT subscription | `auth.openai.com`, `chatgpt.com`, `api.openai.com` | `ai-raider auth login` |
+| MCP servers | The servers in your MCP config | [MCP config](/integrations/mcp) |
+| Self-update | `github.com` | `ai-raider --update` |
+| Viewer email features | Your relay: email address, encrypted report, feedback | `AIRAIDER_APP_URL` |
+| Telemetry | Your PostHog or Scarf | `AIRAIDER_TELEMETRY=1` and a [destination](https://github.com/MaverickGH/ai-raider/blob/main/airaider/telemetry/README.md) |
+| DefectDojo, chat and Jira scripts | The addresses you set | Running `scripts/export-defectdojo.py` or `scripts/notify.py` |
+
+## Tools inside the sandbox
+
+The agents choose and run scanners in the sandbox, and some of them use the internet:
+
+- Semgrep downloads its rules. Nuclei and Trivy can download newer templates and vulnerability data.
+- Subdomain and URL discovery tools ask public services about the target's domain.
+- Out-of-band checks (`interactsh-client`, Nuclei) use public callback servers. These see the
+  address of a target that calls back.
+- Agents can install packages and open public pages.
+
+Usage reporting of Semgrep and Trivy is turned off in the sandbox. To block the rest, limit the
+outbound traffic of the Docker network to your targets and your LLM provider.
+
+## Fully offline
+
+```bash
+export AIRAIDER_NO_UPDATE_CHECK=1
+export LITELLM_LOCAL_MODEL_COST_MAP=True
+export AIRAIDER_LLM="ollama/qwen2.5:32b"
+export LLM_API_BASE="http://localhost:11434"
+```
+
+Build or load the sandbox image first. The scanners then work with the rules and data already in it.

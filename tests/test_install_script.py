@@ -61,6 +61,10 @@ while [ "$#" -gt 0 ]; do
   printf '%s\\n' "$1" >> "$AIRAIDER_TEST_CURL_LOG"
   shift
 done
+if [ ! -f "$AIRAIDER_TEST_ARCHIVE" ]; then
+  echo "curl: (22) The requested URL returned error: 404" >&2
+  exit 22
+fi
 cp "$AIRAIDER_TEST_ARCHIVE" "$output"
 """,
     )
@@ -142,6 +146,44 @@ def test_installer_downloads_and_runs_linux_arm64_release(tmp_path: Path) -> Non
         check=True,
     )
     assert installed_result.stdout.strip() == f"airaider {RELEASE_VERSION}"
+
+
+def test_installer_points_to_source_when_the_archive_is_missing(tmp_path: Path) -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    mock_bin = _create_mock_commands(tmp_path, machine="aarch64")
+    environment, home_path, _ = _create_installer_environment(
+        tmp_path, tmp_path / "missing.tar.gz", mock_bin
+    )
+    installed = home_path / ".airaider/bin/airaider"
+    installed.parent.mkdir(parents=True)
+    _write_executable(installed, "#!/bin/sh\n")
+
+    result = _run_installer(repository_root, environment)
+
+    assert result.returncode == 1
+    assert f"airaider-{RELEASE_VERSION}-{RELEASE_TARGET}.tar.gz" in result.stdout
+    assert "git clone https://github.com/MaverickGH/ai-raider" in result.stdout
+    assert "uv pip install -e ." in result.stdout
+    # A failed download leaves the installation that was there.
+    assert installed.exists()
+    assert not (home_path / ".airaider/bin/ai-raider").exists()
+
+
+def test_installer_points_to_source_when_there_is_no_release(tmp_path: Path) -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    mock_bin = _create_mock_commands(tmp_path, machine="aarch64")
+    _write_executable(mock_bin / "curl", "#!/bin/sh\nexit 6\n")
+    environment, home_path, _ = _create_installer_environment(
+        tmp_path, tmp_path / "missing.tar.gz", mock_bin
+    )
+    del environment["VERSION"]
+
+    result = _run_installer(repository_root, environment)
+
+    assert result.returncode == 1
+    assert "Failed to fetch version information" in result.stdout
+    assert "uv pip install -e ." in result.stdout
+    assert not (home_path / ".airaider").exists()
 
 
 def test_installer_rejects_unsupported_architecture(tmp_path: Path) -> None:

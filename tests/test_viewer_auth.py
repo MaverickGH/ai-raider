@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import stat
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 import pytest
 
+from airaider.config import load_settings
+from airaider.config.settings import ViewerSettings
 from airaider.interface.viewer import auth
 
 
@@ -97,6 +99,61 @@ def test_read_auth_rejects_incomplete_record() -> None:
     auth.AUTH_PATH.write_text('{"email": "a@b.com"}', encoding="utf-8")
     assert auth.read_auth() is None
     assert auth.is_verified() is False
+
+
+def test_history_is_gated_only_by_a_relay(monkeypatch: pytest.MonkeyPatch) -> None:
+    for app_url in (None, "", "  "):
+        monkeypatch.setattr(load_settings().viewer, "app_url", app_url)
+        assert auth.relay_configured() is False
+        assert auth.history_unlocked() is True
+
+    monkeypatch.setattr(load_settings().viewer, "app_url", "https://relay.example.com/")
+    assert auth.relay_configured() is True
+    assert auth.history_unlocked() is False
+    auth.write_auth(email="a@b.com", token="t", verified_at=_iso(timedelta(hours=1)))  # nosec B106
+    assert auth.history_unlocked() is True
+
+
+def test_relay_has_no_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AIRAIDER_APP_URL", raising=False)
+    assert ViewerSettings().app_url is None
+    monkeypatch.setenv("AIRAIDER_APP_URL", "https://relay.example.com")
+    assert ViewerSettings().app_url == "https://relay.example.com"
+
+
+def test_relay_calls_use_only_the_configured_relay(monkeypatch: pytest.MonkeyPatch) -> None:
+    urls: list[str] = []
+
+    class _Response:
+        status_code = 200
+        content = b'{"ok": true}'
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    def fake_post(url: str, **_kwargs: Any) -> _Response:
+        urls.append(url)
+        return _Response()
+
+    monkeypatch.setattr(auth.requests, "post", fake_post)
+
+    monkeypatch.setattr(load_settings().viewer, "app_url", None)
+    for call in (
+        lambda: auth.otp_start("a@b.com"),
+        lambda: auth.otp_verify("a@b.com", "123456"),
+        lambda: auth.feedback_submit("a@b.com", "hi"),
+        lambda: auth.report_send("tok", b"x", "f.pdf", "r", "t"),
+    ):
+        with pytest.raises(auth.RelayError):
+            call()
+    assert urls == []
+
+    monkeypatch.setattr(load_settings().viewer, "app_url", "https://relay.example.com/")
+    auth.otp_start("a@b.com")
+    assert urls == ["https://relay.example.com/api/oss/otp/start"]
 
 
 def _stub_post(monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any]) -> None:

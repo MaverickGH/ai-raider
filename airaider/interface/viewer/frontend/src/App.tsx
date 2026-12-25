@@ -61,6 +61,9 @@ export default function App() {
   // Whether this viewer can steer a live scan (true only inside the in-TUI
   // launcher that shares the running scan's coordinator + event loop).
   const [canSteer, setCanSteer] = useState(false);
+  // Whether the operator configured a relay. Without one every email feature
+  // (verification, report sending, feedback) stays hidden.
+  const [relay, setRelay] = useState(false);
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -83,9 +86,12 @@ export default function App() {
     void refreshRuns();
     // Capabilities never change over a session, so fetch once on mount.
     fetchCapabilities()
-      .then((caps) => setCanSteer(caps.can_steer))
+      .then((caps) => {
+        setCanSteer(caps.can_steer);
+        setRelay(caps.relay);
+      })
       .catch(() => {
-        /* absence of steering is the safe default */
+        /* no steering and no relay are the safe defaults */
       });
   }, [refreshAuth, refreshRuns]);
 
@@ -271,6 +277,7 @@ export default function App() {
         mcpInUse={mcpInUse}
         runCount={runs?.count ?? 0}
         finished={run?.finished ?? false}
+        relay={relay}
         verified={verified}
         email={auth?.email ?? null}
         onOpenEmail={openEmail}
@@ -294,7 +301,7 @@ export default function App() {
             </a>
             {run && <LiveIndicator finished={run.finished} />}
             <div className="ml-auto flex items-center gap-3">
-              {verified && runs && !runs.locked && runs.runs.length > 0 && (
+              {runs && !runs.locked && runs.runs.length > 0 && (
                 <RunSwitcher
                   runs={runs}
                   activeRun={activeRun}
@@ -320,7 +327,7 @@ export default function App() {
             key={`${activeRun ?? "launched"}:${view}:${selectedId ?? ""}`}
             className="animate-page-in space-y-6"
           >
-          {view === "email" ? (
+          {relay && view === "email" ? (
             <EmailReportView
               activeRun={activeRun}
               auth={auth}
@@ -332,7 +339,7 @@ export default function App() {
               }}
               onExit={(dest) => setView(dest === "history" ? "history" : "overview")}
             />
-          ) : view === "feedback" ? (
+          ) : relay && view === "feedback" ? (
             <FeedbackView
               defaultEmail={auth?.email ?? null}
               onExit={(dest) => setView(dest)}
@@ -345,6 +352,7 @@ export default function App() {
               </div>
               <PastRunsView
                 runs={runs}
+                relay={relay}
                 activeRun={activeRun}
                 onSelectRun={selectRun}
                 onVerified={() => void onPastRunsVerified()}
@@ -382,6 +390,7 @@ export default function App() {
                   reportMarkdown={run.reportMarkdown}
                   raw={run.raw}
                   finished={run.finished}
+                  relay={relay}
                   onOpenEmail={openEmailFromOverview}
                 />
               ) : view === "agents" && agentCount > 0 ? (
@@ -633,6 +642,7 @@ function OverviewTab({
   reportMarkdown,
   raw,
   finished,
+  relay,
   onOpenEmail,
 }: {
   summary: ParsedRunSummary;
@@ -641,6 +651,7 @@ function OverviewTab({
   reportMarkdown: string | null;
   raw: Record<string, unknown>;
   finished: boolean;
+  relay: boolean;
   onOpenEmail: () => void;
 }) {
   const sections = (
@@ -667,8 +678,9 @@ function OverviewTab({
       )}
 
       {/* Primary CTA: the one primary on Overview. Hidden until the run is
-          finished, since a live scan would only email a partial report. */}
-      {finished && (
+          finished, since a live scan would only email a partial report, and
+          without a relay to send it. */}
+      {relay && finished && (
         <div className="animate-card-in">
           <EmailReportCta onOpenEmail={onOpenEmail} />
         </div>
