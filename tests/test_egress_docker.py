@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -99,8 +100,8 @@ print(json.dumps([works(kinds[a], b, c) for a, b, c in zip(*[iter(args)] * 3)]))
 """
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _gateway_of_this_checkout() -> Iterator[None]:
+@contextmanager
+def gateway_of_this_checkout() -> Iterator[None]:
     base = os.environ.get(GATEWAY_BASE_ENV)
     if not base:
         yield
@@ -121,6 +122,12 @@ def _gateway_of_this_checkout() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("AIRAIDER_EGRESS_GATEWAY_IMAGE", base)
         patch.setattr(ContainerCollection, "create", mounted)
+        yield
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _gateway() -> Iterator[None]:
+    with gateway_of_this_checkout():
         yield
 
 
@@ -655,10 +662,13 @@ def test_a_killed_run_is_cleaned_up_by_the_next_one(client: Any, world: Any) -> 
 
     script = textwrap.dedent(f"""
         import sys, time, types
-        from tests.test_egress_docker import make_policy, make_stack, start_sandbox
+        from tests.test_egress_docker import (
+            gateway_of_this_checkout, make_policy, make_stack, start_sandbox
+        )
         import docker
         stack = make_stack(make_policy(types.SimpleNamespace(allowed_ip="{world.allowed_ip}")))
-        stack.start()
+        with gateway_of_this_checkout():
+            stack.start()
         start_sandbox(docker.from_env(), stack)
         print(stack.stack_id, flush=True)
         time.sleep(600)
