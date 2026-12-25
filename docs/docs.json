@@ -68,6 +68,7 @@
             "pages": [
               "advanced/configuration",
               "advanced/skills",
+              "advanced/benchmarks",
               "contributing"
             ]
           }

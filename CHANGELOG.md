@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
   the viewer PDF; Cyrillic-safe PDF (registers a system Unicode font).
 - Self-host onboarding: `setup.sh`, `env.example`, `SELF-HOST.md`.
 - CI: `pytest` on pull requests and pushes to `main`.
+- Benchmark harness (`python -m benchmarks.harness`) for known vulnerable apps and XBEN, with
+  spending limits, resume, scoring against ground truth and a free self-test. A result is
+  release quality only after a person has confirmed the ground truth. No results yet.
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config
