@@ -96,6 +96,8 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- Cleaning up after killed runs no longer removes the gateway of a run in another PID namespace with the
+  same host name, such as a second WSL distribution.
 - A scan's own Docker networks no longer overlap `scope.networks`. Docker may pick the client's range,
   and every target there then looked dead without a word. If no private range is free, or a scope name
   resolves into one of these networks, the scan does not start.

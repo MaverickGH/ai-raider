@@ -191,7 +191,7 @@ A target that has an address inside one of these two networks would be unreachab
 
 If any part cannot be set up, or the runtime backend is not Docker, the scan does not start.
 
-Everything is removed when the scan ends. If AI-Raider is killed, the next run with `--engagement` removes what was left (on Windows, remove it by hand). To see leftovers:
+Everything is removed when the scan ends. If AI-Raider is killed, the next run with `--engagement` removes what was left (on Windows, remove it by hand). If it cannot tell whether that run is still going, for example because it was started in another WSL distribution, it waits until the gateway has stopped and an hour has passed. To see leftovers:
 
 ```bash
 docker ps -a --filter label=airaider.egress.stack

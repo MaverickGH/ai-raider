@@ -75,6 +75,7 @@ SANDBOX_NETWORK_ENV = "AIRAIDER_DOCKER_SANDBOX_NETWORK"
 STACK_LABEL = "airaider.egress.stack"
 OWNER_HOST_LABEL = "airaider.egress.owner-host"
 OWNER_PID_LABEL = "airaider.egress.owner-pid"
+OWNER_SPACE_LABEL = "airaider.egress.owner-space"
 
 # Before Engine 26 (API 1.45), Docker's embedded resolver forwarded queries from internal
 # networks to the outside (CVE-2024-29018), which is a way out.
@@ -83,6 +84,16 @@ MIN_API_VERSION = (1, 45)
 _READY_TIMEOUT_S = 90
 # How long the Docker daemon may stay silent before enforcement counts as lost.
 _UNCONFIRMED_LIMIT_S = 60
+# Where to look for a range when the one Docker chose overlaps the scope. The last one is
+# reserved for benchmarks, so it is no client's network.
+_POOLS = tuple(
+    ipaddress.IPv4Network(cidr)
+    for cidr in ("172.16.0.0/12", "192.168.0.0/16", "10.0.0.0/8", "198.18.0.0/15")
+)
+_SUBNET_PREFIX = 28
+_TRIES_PER_POOL = 4
+# After this time a stack without a running container cannot be one that is just starting.
+_STARTING_S = 3600
 _DOCKER_ERRORS = (docker_errors.DockerException, RequestException)
 
 
@@ -156,6 +167,7 @@ class EgressStack:
             STACK_LABEL: self.stack_id,
             OWNER_HOST_LABEL: socket.gethostname(),
             OWNER_PID_LABEL: str(os.getpid()),
+            OWNER_SPACE_LABEL: _pid_space(),
         }
 
     @property
@@ -486,10 +498,47 @@ def _remove_stack(client: DockerClient, stack_id: str) -> bool:
     return clean
 
 
-def _owner_is_alive(labels: dict[str, str]) -> bool:
+def _pid_space() -> str:
+    """Names what this process's ID is unique in: one boot, and one PID namespace of it.
+
+    Two WSL distributions or containers can share a host name and a Docker daemon while each
+    cannot see the other's processes. Empty where there are no such namespaces.
+    """
+    try:
+        with Path("/proc/sys/kernel/random/boot_id").open(encoding="ascii") as handle:
+            boot = handle.read().strip()
+        return f"{boot}/{Path('/proc/self/ns/pid').stat().st_ino}"
+    except OSError:
+        return ""
+
+
+def _is_abandoned(items: list[Any]) -> bool:
+    """Whether a stack is of no use to anyone, for when its owner cannot be looked up.
+
+    A run cannot go on without its gateway, and a stopped one does not start again.
+    """
+    now = datetime.now(UTC)
+    for item in items:
+        if (item.attrs.get("State") or {}).get("Running"):
+            return False
+        try:
+            # Docker writes nanoseconds, which Python does not read.
+            created = datetime.fromisoformat(f"{item.attrs['Created'][:19]}+00:00")
+        except (KeyError, TypeError, ValueError):
+            return False
+        # Networks give local time with an offset. A day more than covers any of them.
+        margin = 0 if str(item.attrs["Created"]).endswith("Z") else 86400
+        if (now - created).total_seconds() < _STARTING_S + margin:
+            return False
+    return True
+
+
+def _owner_is_alive(labels: dict[str, str], items: list[Any]) -> bool:
     """Whether the run that owns a stack may still be going. Unsure means yes."""
     if labels.get(OWNER_HOST_LABEL) != socket.gethostname():
         return True
+    if labels.get(OWNER_SPACE_LABEL, "") != _pid_space():
+        return not _is_abandoned(items)
     platform_name: str = sys.platform
     if platform_name == "win32":
         return True  # os.kill(pid, 0) is not a harmless probe there
@@ -505,6 +554,7 @@ def _owner_is_alive(labels: dict[str, str]) -> bool:
 def reap_orphans(client: DockerClient) -> list[str]:
     """Remove stacks whose run was killed before it could clean up."""
     owners: dict[str, dict[str, str]] = {}
+    parts: dict[str, list[Any]] = {}
     found = [
         *client.containers.list(all=True, filters={"label": STACK_LABEL}, ignore_removed=True),
         *client.networks.list(filters={"label": STACK_LABEL}),
@@ -513,7 +563,10 @@ def reap_orphans(client: DockerClient) -> list[str]:
         config = item.attrs.get("Config") or item.attrs
         labels = config.get("Labels") or {}
         owners.setdefault(str(labels.get(STACK_LABEL)), labels)
-    orphans = [stack for stack, labels in owners.items() if not _owner_is_alive(labels)]
+        parts.setdefault(str(labels.get(STACK_LABEL)), []).append(item)
+    orphans = [
+        stack for stack, labels in owners.items() if not _owner_is_alive(labels, parts[stack])
+    ]
     for stack in orphans:
         logger.warning("Removing egress stack %s left behind by a killed run", stack)
         _remove_stack(client, stack)

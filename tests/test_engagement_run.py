@@ -681,6 +681,47 @@ def test_only_stacks_of_dead_local_processes_are_reaped(monkeypatch: pytest.Monk
     assert removed == ["dead"]
 
 
+def _stack_item(stack: str, *, space: str, created: str, running: bool | None) -> Any:
+    labels = {
+        egress.STACK_LABEL: stack,
+        egress.OWNER_HOST_LABEL: socket.gethostname(),
+        egress.OWNER_PID_LABEL: "4242",
+        egress.OWNER_SPACE_LABEL: space,
+    }
+    if running is None:
+        return SimpleNamespace(attrs={"Labels": labels, "Created": created})
+    return SimpleNamespace(
+        attrs={"Config": {"Labels": labels}, "Created": created, "State": {"Running": running}}
+    )
+
+
+def test_a_run_whose_processes_cannot_be_seen_keeps_its_stack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two WSL distributions share a host name and a Docker daemon, but no process IDs."""
+
+    def kill(_pid: int, _signal: int) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(egress.os, "kill", kill)
+    monkeypatch.setattr(egress, "_pid_space", lambda: "boot/1")
+    old, new = "2020-01-01T00:00:00.123456789Z", datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    client = MagicMock()
+    client.containers.list.return_value = [
+        _stack_item("same", space="boot/1", created=new, running=True),
+        _stack_item("running", space="boot/2", created=old, running=True),
+        _stack_item("starting", space="boot/2", created=new, running=False),
+        _stack_item("stopped", space="boot/2", created=old, running=False),
+        _stack_item("undated", space="boot/2", created="", running=False),
+    ]
+    client.networks.list.return_value = [
+        _stack_item("running", space="boot/2", created=old, running=None),
+        _stack_item("network", space="", created="2020-01-01T00:00:00.1+02:00", running=None),
+    ]
+    monkeypatch.setattr(egress, "_remove_stack", lambda _client, _stack: True)
+    assert egress.reap_orphans(client) == ["same", "stopped", "network"]
+
+
 def _docker_with_pools(client: MagicMock, chosen: str) -> list[str]:
     """Docker's own choice of a range is ``chosen``. Returns the ranges of the networks left."""
     left: list[str] = []
