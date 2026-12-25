@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn.redaction import redact
 from airaider.report.severity import is_serious, peak_severity
 from airaider.tools.nullish import clean_optional
 from airaider.tools.proxy.tools import existing_request_ids
@@ -2406,7 +2407,8 @@ def _to_report_summary_entry(
     entry = {
         field: report[field] for field in _REPORT_SUMMARY_FIELDS if report.get(field) is not None
     }
-    description = str(report.get("description", "")).strip()
+    # Masked before it is cut, or a part of a secret would remain.
+    description = redact(str(report.get("description", "")).strip())
     if description:
         if len(description) > _REPORT_DESCRIPTION_PREVIEW_CHARS:
             entry["description_preview"] = (

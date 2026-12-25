@@ -16,6 +16,7 @@ from agents import RunContextWrapper, function_tool
 from agents.tool import default_tool_timeout_error_message
 from caido_sdk_client import BaseError
 
+from airaider.authn.redaction import redact
 from airaider.core.action_approvals import check_action
 from airaider.core.untrusted import own_words
 from airaider.engagement.run import refuse_text, refuse_url
@@ -391,7 +392,8 @@ async def view_request(
                 ensure_ascii=False,
                 default=str,
             )
-        content = raw_bytes.decode("utf-8", errors="replace")
+        # Masked before it is cut into pages and excerpts, or a part of a secret would remain.
+        content = redact(raw_bytes.decode("utf-8", errors="replace"))
 
         if search_pattern:
             return json.dumps(
@@ -569,7 +571,11 @@ async def repeat_request(
 
 
 def _format_replay_tool_result(replay: dict[str, Any]) -> str:
-    response = caido_api.parse_raw_response(replay.get("response_raw"))
+    raw = replay.get("response_raw")
+    if raw:
+        # Masked before the body is cut, or a part of a secret would remain.
+        raw = redact(raw.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
+    response = caido_api.parse_raw_response(raw)
     payload: dict[str, Any] = {
         "success": replay["status"] == "DONE",
         "status": replay["status"],

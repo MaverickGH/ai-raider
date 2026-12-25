@@ -24,6 +24,9 @@ from airaider.agents.prompt import render_system_prompt
 from airaider.audit import RUN_RECORD_KEY as AUDIT_RUN_RECORD_KEY
 from airaider.audit import AuditLog, AuditLogError, set_active_audit_log, set_redactor
 from airaider.audit.log import AUDIT_LOG_VERSION
+from airaider.authn import active_auth
+from airaider.authn.redaction import redact, redact_data
+from airaider.authn.run import attach_sandbox, detach_sandbox
 from airaider.config import load_settings
 from airaider.config.models import (
     AiRaiderProvider,
@@ -86,6 +89,7 @@ if TYPE_CHECKING:
     from agents.memory import SQLiteSession
     from agents.result import RunResultBase
 
+    from airaider.authn.sandbox import SandboxAuth
     from airaider.config.settings import ActionApprovalMode
     from airaider.core.action_approvals import ApprovalEventSink
     from airaider.engagement import EngagementPolicy
@@ -198,12 +202,8 @@ def _record_action_approvals(approvals: ActionApprovalGuard) -> None:
 
 
 def _install_redaction() -> None:
-    """Give the audit log the secrets of this scan, before its first entry.
-
-    The one place to connect a component that knows them:
-    ``set_redactor(redact, redact_data)``. Removed again when the scan ends.
-    """
-    set_redactor()
+    """Give the audit log the secrets of this scan, before its first entry."""
+    set_redactor(redact, redact_data)
 
 
 def _open_audit_log(
@@ -578,6 +578,8 @@ async def run_airaider_scan(
 
     sessions_to_close: list[SQLiteSession] = []
     mcp_sessions: list[SupervisedMcpSession] = []
+    auth_sandbox: SandboxAuth | None = None
+    loop_ended = False
 
     try:
         targets = scan_config.get("targets") or []
@@ -631,6 +633,8 @@ async def run_airaider_scan(
             scope_context["engagement_policy"] = policy.prompt_lines()
         if approvals.active:
             scope_context["action_approvals"] = approvals.mode
+        if (auth_manager := active_auth()) is not None:
+            auth_sandbox = attach_sandbox(auth_manager, sandbox_session, scope_context)
 
         # Attach the run's MCP connections and hold their live sessions in a
         # per-run registry. The connections are source-agnostic: a caller
@@ -894,6 +898,7 @@ async def run_airaider_scan(
             )
         finally:
             loop.close()  # Only has an effect when the window closed before the start.
+        loop_ended = True
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)
             scan_completed = False
@@ -1004,6 +1009,9 @@ async def run_airaider_scan(
             with contextlib.suppress(Exception):
                 await coordinator.cancel_descendants(root_id)
         set_untrusted_marker(None)
+        if auth_sandbox is not None:
+            with contextlib.suppress(Exception):
+                await detach_sandbox(auth_sandbox, final_check=loop_ended)
         for s in sessions_to_close:
             with contextlib.suppress(Exception):
                 s.close()

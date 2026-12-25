@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import runtime_state_dir
+from airaider.report.authentication import identity_failed, in_gap, session_gaps
 from airaider.report.fingerprint import identify_all
 from airaider.report.lifecycle import (
     RunFiles,
@@ -52,6 +54,7 @@ REASONS = (
     "run_incomplete",
     "target_unreachable",
     "login_failed",
+    "session_gap",
     "no_proof",
     "out_of_scope",
     "agent_inconclusive",
@@ -66,13 +69,18 @@ def _clean(value: Any, limit: int) -> str:
 
 
 def judge(  # noqa: PLR0911 - one guard per reason
-    recorded: dict[str, Any] | None, *, completed: bool, out_of_scope: bool = False
+    recorded: dict[str, Any] | None,
+    *,
+    completed: bool,
+    out_of_scope: bool = False,
+    login_incomplete: bool = False,
+    gaps: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
     """Return the publishable ``(verdict, reason code)`` for one finding."""
     if out_of_scope:
         return VERDICT_INCONCLUSIVE, "out_of_scope"
     if not recorded or recorded.get("verdict") not in VERDICTS:
-        return VERDICT_INCONCLUSIVE, "not_retested"
+        return VERDICT_INCONCLUSIVE, "login_failed" if login_incomplete else "not_retested"
     claimed = recorded["verdict"]
     if recorded.get("target_reached") is not True:
         return VERDICT_INCONCLUSIVE, "target_unreachable"
@@ -83,8 +91,11 @@ def judge(  # noqa: PLR0911 - one guard per reason
         return VERDICT_INCONCLUSIVE, "no_proof"
     if claimed == VERDICT_VULNERABLE:
         return VERDICT_VULNERABLE, ""
-    if recorded.get("authentication") not in ("not_required", "succeeded"):
+    # Without its session a request is refused, which looks just like a fix.
+    if login_incomplete or recorded.get("authentication") not in ("not_required", "succeeded"):
         return VERDICT_INCONCLUSIVE, "login_failed"
+    if in_gap(recorded, gaps or []) is not None:
+        return VERDICT_INCONCLUSIVE, "session_gap"
     if not recorded.get("control_evidence"):
         return VERDICT_INCONCLUSIVE, "no_proof"
     if not completed:
@@ -101,6 +112,10 @@ class RetestSession:
     out_of_scope: set[str] = field(default_factory=set)
     recorded: dict[str, dict[str, Any]] = field(default_factory=dict)
     run_name: str = ""
+    #: A test identity of this run did not work for all or a part of it.
+    login_incomplete: bool = False
+    #: Periods without a confirmed session; a fix cannot be proven in one.
+    gaps: list[dict[str, Any]] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -144,6 +159,7 @@ class RetestSession:
         target_reached: bool = False,
         authentication: str = "not_required",
         agent_name: str | None = None,
+        at: float | None = None,
     ) -> dict[str, Any]:
         """Store an agent's verdict and tell it how the verdict will be published."""
         errors: list[str] = []
@@ -172,6 +188,7 @@ class RetestSession:
             "target_reached": target_reached is True,
             "authentication": authentication,
             "date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "at": at or time.time(),
         }
         if agent_name:
             entry["recorded_by"] = agent_name
@@ -202,7 +219,11 @@ class RetestSession:
             finding_id = finding["id"]
             entry = recorded.get(finding_id)
             verdict, reason = judge(
-                entry, completed=completed, out_of_scope=finding_id in self.out_of_scope
+                entry,
+                completed=completed,
+                out_of_scope=finding_id in self.out_of_scope,
+                login_incomplete=self.login_incomplete,
+                gaps=self.gaps,
             )
             result: dict[str, Any] = {
                 "finding_id": finding_id,
@@ -307,6 +328,8 @@ def load_retest_document(run_dir: Path, run_record: dict[str, Any]) -> dict[str,
     session = load_session(run_dir)
     if session is None:
         return None
+    session.login_incomplete = identity_failed(run_record)
+    session.gaps = session_gaps(run_record)
     return session.document(completed=proves_absence(run_record))
 
 

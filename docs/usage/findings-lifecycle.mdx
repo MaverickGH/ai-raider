@@ -117,6 +117,10 @@ come from your home directory, from environment variables or from options. In a
   If it does not exist there, the scan stops with exit code `1` and names the same override option;
   the option never replaces a policy that the base revision has. `retest` refuses a run that the
   change itself committed or edited.
+- **Test accounts.** An `--auth-profile` can run commands too. The scan stops when the profile
+  or a secret file it names lies inside the change, and when it has any `otp_command` or
+  `magic_link_command`, wherever that lies: a command outside the change can still run files in it.
+  The same option overrides both.
 - **Instructions and skills.** `--instruction-file` and `--skills-dir` inside the change are read
   from the base revision, like triage decisions. If they do not exist there, the scan stops.
 - **Hosts to test.** A `--target-list` inside the change is read from the base revision. An API

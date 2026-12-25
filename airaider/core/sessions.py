@@ -13,6 +13,7 @@ from weakref import WeakKeyDictionary
 from agents.items import ItemHelpers
 from agents.memory import SQLiteSession
 
+from airaider.authn.redaction import redact_data
 from airaider.core.run_files import checked, open_append
 
 
@@ -27,6 +28,10 @@ logger = logging.getLogger(__name__)
 
 
 class _PooledConnectionSession(SQLiteSession):
+    async def add_items(self, items: list[TResponseInputItem]) -> None:
+        # The history is an artifact on disk and is sent to the model again every turn.
+        await super().add_items(redact_data(items))
+
     @contextmanager
     def _locked_connection(self) -> Iterator[sqlite3.Connection]:
         with self._lock:

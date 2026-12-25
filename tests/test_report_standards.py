@@ -147,6 +147,24 @@ def test_an_unfinished_run_has_no_tested_category(status: str | None) -> None:
     assert AuditContext({"status": status}, [], coverage).matrix.count(TESTED) == 0
 
 
+def test_a_lost_login_leaves_no_access_control_category_tested() -> None:
+    areas = [area for name in ("ATHN", "ATHZ", "SESS") for area in _all_tests_of(name)]
+    # The ledger claims to be complete, as one written before the login was lost would.
+    ledger = _coverage(*((area, "no_issue_found") for area in areas))
+    skipped = _coverage(("session", "not_applicable"), ("jwt", "not_applicable"))
+    lost = {"status": "completed", "authentication": {"complete": False}}
+    fine = {"status": "completed", "authentication": {"complete": True}}
+
+    def statuses(record: dict[str, Any], coverage: dict[str, Any]) -> list[str]:
+        rows = {row.id: row.status for row in AuditContext(record, [], coverage).matrix.rows}
+        return [rows[f"WSTG-{name}"] for name in ("ATHN", "ATHZ", "SESS")]
+
+    assert statuses(fine, ledger) == [TESTED] * 3
+    assert statuses(lost, ledger) == [PARTLY] * 3
+    assert NOT_APPLICABLE in statuses(fine, skipped)
+    assert statuses(lost, skipped) == [NOT_TESTED] * 3
+
+
 def test_one_record_does_not_cover_a_category() -> None:
     coverage = _coverage(("SQL injection", "no_issue_found"))
     assert _row(coverage, "INPV").status == PARTLY

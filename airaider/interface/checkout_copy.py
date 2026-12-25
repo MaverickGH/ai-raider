@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
+from airaider.authn.redaction import redact, redact_bytes
 from airaider.core.paths import run_dir_for, runs_base_dir
 from airaider.core.run_files import write_bytes
 from airaider.utils.git_command import run_git
@@ -370,7 +371,7 @@ def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
             if name in ignored:
                 continue
             try:
-                pair = _versions(copy, name, after)
+                pair = _masked(name, _versions(copy, name, after))
             except (OSError, ValueError):
                 pair = None
             if pair is not None and pair[0] == pair[1]:
@@ -396,11 +397,32 @@ def _save_changes(copy: CheckoutCopy, run_dir: Path) -> Path | None:
     if ignored:
         note.append(f"Left out: {len(ignored)} new file(s) that .gitignore excludes.")
     if omitted:
-        note.append(f"Left out: {len(omitted)} link(s), large or unreadable file(s):")
-        note += [f"  {json.dumps(name)}" for name in omitted[:_MAX_LISTED]]
+        note.append(
+            f"Left out: {len(omitted)} link(s), large or unreadable file(s), "
+            "or file(s) with a secret that cannot be masked:"
+        )
+        note += [f"  {json.dumps(redact(name))}" for name in omitted[:_MAX_LISTED]]
     path = _free_name(run_dir, copy.label)
     write_bytes(path, "\n".join([*note, "", ""]).encode() + diff)
     return path
+
+
+def _masked(
+    name: str, pair: tuple[tuple[bytes, bool] | None, tuple[bytes, bool] | None] | None
+) -> tuple[tuple[bytes, bool] | None, tuple[bytes, bool] | None] | None:
+    """Both versions without the secrets of an auth profile, which an agent may have saved.
+
+    Masked before the comparison, so that the patch stays well-formed.
+    """
+    if pair is None or redact(name) != name:
+        return None
+    versions: list[tuple[bytes, bool] | None] = []
+    for version in pair:
+        content = redact_bytes(version[0]) if version else None
+        if version and content is None:
+            return None
+        versions.append((content, version[1]) if version and content is not None else None)
+    return versions[0], versions[1]
 
 
 def _versions(

@@ -29,8 +29,10 @@ from urllib.parse import urlsplit
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn.redaction import redact_file_text
 from airaider.core.agents import AgentCoordinator
 from airaider.core.run_files import read_text, write_text
+from airaider.report.masking import mask_text
 from airaider.utils.git_command import run_git
 
 
@@ -245,7 +247,7 @@ def _persist_locked() -> None:
         return
     try:
         payload = json.dumps(_MODELS, ensure_ascii=False, default=str)
-        write_text(path, payload)
+        write_text(path, redact_file_text(path.name, payload))
     except OSError:
         logger.exception("threat model mirror to %s failed", path)
 
@@ -318,7 +320,7 @@ def _save_impl(
     if resolved is None:
         return {"success": False, "error": error}
 
-    body = (content or "").strip()
+    body = mask_text((content or "").strip())
     if len(body) < _MIN_MODEL_CHARS:
         return {
             "success": False,
@@ -409,7 +411,7 @@ def _amend_impl(
     if resolved is None:
         return {"success": False, "error": error}
 
-    body = (addendum or "").strip()
+    body = mask_text((addendum or "").strip())
     if len(body) < _MIN_AMENDMENT_CHARS:
         return {
             "success": False,

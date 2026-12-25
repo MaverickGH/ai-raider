@@ -1,4 +1,4 @@
-"""One table for the headless exit code: triage, --fail-on, pause, retest, withdrawal."""
+"""One table for the headless exit code: triage, --fail-on, pause, retest, lost logins."""
 
 from __future__ import annotations
 
@@ -55,6 +55,10 @@ class Case(NamedTuple):
     #: Findings under retest, as "severity[:triage state]" to the agent's verdict.
     retest: tuple[tuple[str, str], ...] = ()
     enforcement_lost: bool = False
+    #: A test identity of the --auth-profile did not work for all or a part of the scan.
+    login_lost: bool = False
+    #: Results recorded in a time without a session: "open", or "repeated" since then.
+    gap: str = ""
 
 
 FIXED, VULNERABLE, OPEN = "fixed", "still_vulnerable", "inconclusive"
@@ -151,7 +155,75 @@ CASES = [
         )
         for status in ("paused", *UNFINISHED)
     ],
+    # A test identity that did not work: never a clean result.
+    Case("login lost, clean", 1, login_lost=True),
+    Case("login lost, finding", 2, ("low",), login_lost=True),
+    Case("login lost, below the threshold", 1, ("low",), "high", login_lost=True),
+    Case("login lost, triaged out", 1, ("critical:false_positive",), login_lost=True),
+    Case("login lost, withdrawn", 1, ("critical:withdrawn",), login_lost=True),
+    Case("login lost, paused", 1, ("low",), "high", "paused", login_lost=True),
+    Case("login lost, retest claimed fixed", 3, retest=(("high", FIXED),), login_lost=True),
+    Case("login lost, retest reproduced", 2, retest=(("high", VULNERABLE),), login_lost=True),
+    Case(
+        "login lost, retest reproduced below the threshold",
+        1,
+        (),
+        "critical",
+        retest=(("high", VULNERABLE),),
+        login_lost=True,
+    ),
+    Case("login lost, budget stop or refusal", 1, status="stopped", login_lost=True),
+    # Results from a time without a working session, alone and with every other ending.
+    Case("open gap, clean", 1, gap="open"),
+    Case("open gap, finding", 2, ("low",), gap="open"),
+    Case("open gap, below the threshold", 1, ("low",), "high", gap="open"),
+    Case("repeated gap, clean", 0, gap="repeated"),
+    Case("repeated gap, finding", 2, ("low",), gap="repeated"),
+    *[
+        Case(
+            f"{gap} gap, {status}{', finding' * bool(findings)}",
+            code,
+            findings,
+            None,
+            status,
+            gap=gap,
+        )
+        for gap in ("open", "repeated")
+        for status in ("stopped", "paused", "failed", "interrupted")
+        for code, findings in ((1, ()), (2, ("low",)))
+    ],
+    Case("open gap, retest claimed fixed", 3, retest=(("high", FIXED),), gap="open"),
+    Case("repeated gap, retest fixed later", 0, retest=(("high", FIXED),), gap="repeated"),
+    Case("open gap, retest reproduced", 2, retest=(("high", VULNERABLE),), gap="open"),
+    Case(
+        "open gap, retest reproduced below the threshold",
+        1,
+        (),
+        "critical",
+        retest=(("high", VULNERABLE),),
+        gap="open",
+    ),
+    Case(
+        "repeated gap, stopped retest claimed fixed",
+        3,
+        status="stopped",
+        retest=(("high", FIXED),),
+        gap="repeated",
+    ),
 ]
+
+
+#: The verdicts of a retest are recorded now: inside the first period, after the second.
+GAPS: dict[str, dict[str, Any]] = {
+    "open": {
+        "identity": "user_a", "kind": "expired", "from": "2020-01-01T00:00:00+00:00", "to": None,
+        "unrepeated": 1,
+    },
+    "repeated": {
+        "identity": "user_a", "kind": "expired", "from": "2020-01-01T00:00:00+00:00",
+        "to": "2020-01-01T00:10:00+00:00", "unrepeated": 0,
+    },
+}  # fmt: skip
 
 
 def _build(specs: list[str], prefix: str) -> tuple[list[dict[str, Any]], list[TriageEntry], str]:
@@ -211,6 +283,13 @@ def test_exit_code(case: Case, tmp_path: Path) -> None:
         assert state.delete_vulnerability_report(withdrawn, delete_reason="disproved")
     if case.enforcement_lost:
         state.mark_untrustworthy("network_enforcement_lost", "the gateway is gone")
+    if case.login_lost:
+        state.run_record["authentication"] = {"complete": False}
+    if case.gap:
+        state.run_record["authentication"] = {
+            "complete": case.gap == "repeated",
+            "gaps": [GAPS[case.gap]],
+        }
     state.save_run_data(status=case.status)
 
     assert main._scan_exit_code(state, case.fail_on) == case.code

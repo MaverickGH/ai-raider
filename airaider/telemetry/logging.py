@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from airaider.authn.redaction import redact
 from airaider.core.run_files import make_dir, open_append
 
 
@@ -44,6 +45,13 @@ class _AiRaiderContextFilter(logging.Filter):
         record.scan_id = _SCAN_ID.get() or "-"
         record.agent_id = _AGENT_ID.get() or "-"
         return True
+
+
+class _RedactingFormatter(logging.Formatter):
+    """Masks known secrets in the finished line, so tracebacks are covered too."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
 
 
 _FORMAT = "%(asctime)s.%(msecs)03d %(levelname)-7s %(scan_id)s %(agent_id)s %(name)s: %(message)s"
@@ -175,7 +183,7 @@ def setup_scan_logging(run_dir: Path, *, debug: bool | None = None) -> Callable[
     make_dir(run_dir)
     log_path = run_dir / "ai-raider.log"
 
-    formatter = logging.Formatter(_FORMAT, datefmt=_DATEFMT)
+    formatter = _RedactingFormatter(_FORMAT, datefmt=_DATEFMT)
     context_filter = _AiRaiderContextFilter()
 
     file_handler = _RunLogHandler(log_path, mode="a", encoding="utf-8")

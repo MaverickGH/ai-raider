@@ -26,6 +26,7 @@
               "usage/cli",
               "usage/scan-modes",
               "usage/instructions",
+              "usage/authenticated-testing",
               "usage/engagement",
               "usage/action-approvals",
               "usage/audit-log",

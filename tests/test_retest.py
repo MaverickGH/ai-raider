@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pypdf import PdfReader
 
+from airaider.authn import active_auth, set_active_auth
+from airaider.authn.redaction import clear_secrets
 from airaider.engagement.policy import parse_policy
 from airaider.interface import cli, retest_cli
 from airaider.interface.findings_cli import run_compare, run_findings
@@ -19,9 +21,15 @@ from airaider.interface.viewer.report_pdf import generate_report_pdf
 from airaider.report.html import write_html_report_from_dir
 from airaider.report.i18n import set_report_lang
 from airaider.report.lifecycle import RunFilesError, set_active_triage
-from airaider.report.retest import judge, load_session, set_active_retest
+from airaider.report.retest import (
+    judge,
+    load_retest_document,
+    load_session,
+    set_active_retest,
+)
 from airaider.report.state import get_global_report_state, set_global_report_state
 from airaider.tools.retest.tool import record_verdict
+from tests.auth_app import PASSWORDS, AuthApp
 from tests.lifecycle_helpers import TARGET, make_run, route
 
 
@@ -500,3 +508,114 @@ def test_an_unusable_recorded_policy_stops_the_retest(
     assert _run(monkeypatch, "retest", "orig") == 1
     assert engine["calls"] == []
     assert "--engagement" in capsys.readouterr().err
+
+
+# --- with an auth profile -----------------------------------------------------------
+
+
+@pytest.fixture
+def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[AuthApp]:
+    monkeypatch.setenv("PW", PASSWORDS["alice"])
+    with AuthApp() as application:
+        yield application
+    set_active_auth(None)
+    clear_secrets()
+
+
+def _authenticated_run(tmp_path: Path, app: AuthApp) -> str:
+    """A finished run that used a profile; returns the path of the profile."""
+    target = {
+        "type": "web_application",
+        "details": {"target_url": app.url},
+        "original": app.url,
+    }
+    finding = route(target=app.url, evidence="Cookie: [REDACTED:user_a session]")
+    record = {"targets_info": [target], "authentication": {"complete": True}}
+    make_run(tmp_path, "orig", [finding], record=record)
+    profile = tmp_path / "auth.yaml"
+    profile.write_text(
+        "version: 1\ncheck: {url: /me, text: Signed in}\nidentities:\n"
+        "  user_a: {role: customer, auth: {method: form, login_url: /login, username: alice, "
+        "password: 'env:PW'}}\n",
+        encoding="utf-8",
+    )
+    return str(profile)
+
+
+def test_retest_with_a_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: dict[str, Any], app: AuthApp
+) -> None:
+    profile = _authenticated_run(tmp_path, app)
+    engine["agents"] = _agents(lambda: _verdict(authentication="succeeded"), _finish)
+    assert _run(monkeypatch, "retest", "orig", "--auth-profile", profile) == 0
+    assert _results(tmp_path)["vuln-0001"]["verdict"] == "fixed"
+    task = engine["calls"][0]["scan_config"]["user_instructions"]
+    assert "get_session" in task
+
+
+def test_retest_that_cannot_log_in_is_inconclusive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: dict[str, Any],
+    app: AuthApp,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    profile = _authenticated_run(tmp_path, app)
+    monkeypatch.setenv("PW", "wrong-password")
+    assert _run(monkeypatch, "retest", "orig", "--auth-profile", profile) == 3
+    assert engine["calls"] == []
+    assert "nothing was retested" in capsys.readouterr().err
+    result = _results(tmp_path)["vuln-0001"]
+    assert (result["verdict"], result["reason"]) == ("inconclusive", "login_failed")
+    record = json.loads((_retest_dir(tmp_path) / "run.json").read_text(encoding="utf-8"))
+    assert record["status"] == "stopped"
+    assert record["authentication"]["complete"] is False
+    assert (_retest_dir(tmp_path) / "findings.sarif").exists()
+    page = (_retest_dir(tmp_path) / "report.html").read_text(encoding="utf-8")
+    assert "Authenticated coverage is incomplete" in page
+
+
+@pytest.mark.parametrize(("verdict", "code"), [("fixed", 3), ("still_vulnerable", 2)])
+def test_login_lost_during_a_retest_proves_no_fix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: dict[str, Any],
+    app: AuthApp,
+    verdict: str,
+    code: int,
+) -> None:
+    profile = _authenticated_run(tmp_path, app)
+
+    def lose_the_login() -> None:
+        manager = active_auth()
+        assert manager is not None
+        app.expire_sessions()
+        app.failures["alice"] = 99
+        manager.state("user_a").issued = 1
+        manager.refresh_issued()
+
+    engine["agents"] = _agents(
+        lambda: _verdict(verdict=verdict, authentication="succeeded"), lose_the_login, _finish
+    )
+    assert _run(monkeypatch, "retest", "orig", "--auth-profile", profile) == code
+    published = _results(tmp_path)["vuln-0001"]
+    assert published["verdict"] == ("inconclusive" if verdict == "fixed" else verdict)
+    # Judged the same way when the report is rendered again later.
+    run_dir = _retest_dir(tmp_path)
+    record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    document = load_retest_document(run_dir, record)
+    assert document is not None
+    assert document["results"][0]["verdict"] == published["verdict"]
+
+
+def test_retest_of_an_authenticated_run_needs_the_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: dict[str, Any],
+    app: AuthApp,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _authenticated_run(tmp_path, app)
+    assert _run(monkeypatch, "retest", "orig") == 1
+    assert "Pass --auth-profile again" in capsys.readouterr().err
+    assert engine["calls"] == []

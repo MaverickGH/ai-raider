@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from airaider.authn.cli import run_auth_check
 from airaider.core.inputs import build_root_task
 from airaider.core.paths import run_dir_for
 from airaider.engagement import get_active_policy
@@ -135,6 +136,127 @@ def test_host_configuration_in_the_change_is_refused(
     local_run(monkeypatch)
     parse(monkeypatch, option, "mcp.json")
     assert capsys.readouterr().err == ""
+
+
+PROFILE = """
+version: 1
+origin: http://127.0.0.1:9
+check: {{url: /me}}
+identities:
+  user_a: {{role: customer, auth: {{method: form, login_url: /login, username: a, {}}}}}
+"""
+
+
+def profile(path: Path, auth: str = "password: 'env:PW'") -> Path:
+    return write(path, PROFILE.format(auth))
+
+
+def test_auth_profile_in_the_change_is_refused(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile(work / "auth.yaml")
+    link = tmp_path / "link.yaml"
+    link.symlink_to(work / "auth.yaml")
+    for path in ("auth.yaml", str(link)):
+        with pytest.raises(SystemExit) as stopped:
+            parse(monkeypatch, "--auth-profile", path)
+        assert stopped.value.code == 1
+        error = capsys.readouterr().err
+        assert "the auth profile" in error
+        assert "lies inside the change under test" in error
+        assert OVERRIDE_FLAG in error
+        monkeypatch.setattr(sys, "argv", ["ai-raider"])
+        check = ["--auth-profile", path, "--target", "http://127.0.0.1:9"]
+        assert run_auth_check(check) == 1
+        assert "lies inside the change under test" in capsys.readouterr().err
+
+    parse(monkeypatch, "--auth-profile", "auth.yaml", OVERRIDE_FLAG)
+    assert "WARNING: the auth profile" in capsys.readouterr().err
+    parse(monkeypatch, "--auth-profile", str(profile(tmp_path / "own/auth.yaml")))
+    assert capsys.readouterr().err == ""
+
+    local_run(monkeypatch)
+    parse(monkeypatch, "--auth-profile", "auth.yaml")
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("auth", "what"),
+    [
+        ("password: 'file:{work}/pw'", "secret file of identity user_a"),
+        ("password: 'file:../work/pw'", "secret file of identity user_a"),
+        ("password: 'env:PW', totp: {{secret: 'file:{work}/pw'}}", "secret file"),
+    ],
+)
+def test_what_an_auth_profile_uses_must_not_come_from_the_change(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    auth: str,
+    what: str,
+) -> None:
+    path = profile(tmp_path / "own/auth.yaml", auth.format(work=work))
+    with pytest.raises(SystemExit) as stopped:
+        parse(monkeypatch, "--auth-profile", str(path))
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert what in error
+    assert "lies inside the change under test" in error
+    parse(monkeypatch, "--auth-profile", str(path), OVERRIDE_FLAG)
+    assert "WARNING" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "['{work}/build.sh']",
+        "[sh, -c, '$GITHUB_WORKSPACE/code.sh']",
+        "[sh, -c, 'cd \"$GITHUB_WORKSPACE\" && ./code.sh']",
+        "[make, -C{work}, code]",
+        "[node, 'file://{work}/code.mjs']",
+        # The script lies outside; what it calls cannot be seen.
+        "[python3, code.py]",
+    ],
+)
+@pytest.mark.parametrize("hook", ["otp_command", "magic_link_command"])
+def test_auth_profile_commands_are_refused_in_a_pull_request(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    hook: str,
+) -> None:
+    write(tmp_path / "own/code.py", "print(1)\n")
+    auth = f"{hook}: {{command: {command.format(work=work)}}}"
+    path = str(profile(tmp_path / "own/auth.yaml", auth))
+    with pytest.raises(SystemExit) as stopped:
+        parse(monkeypatch, "--auth-profile", path)
+    assert stopped.value.code == 1
+    error = capsys.readouterr().err
+    assert "identity user_a runs a command on this machine" in error
+    assert OVERRIDE_FLAG in error
+    parse(monkeypatch, "--auth-profile", path, OVERRIDE_FLAG)
+    assert "WARNING: identity user_a runs a command" in capsys.readouterr().err
+
+    local_run(monkeypatch)
+    parse(monkeypatch, "--auth-profile", path)
+    assert capsys.readouterr().err == ""
+
+
+def test_auth_profile_with_its_own_files_is_accepted_in_a_pull_request(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert Path.cwd() == work
+    path = profile(tmp_path / "own/auth.yaml", "password: 'file:pw'")
+    parse(monkeypatch, "--auth-profile", str(path))
+    assert capsys.readouterr().err == ""
+    path.write_text("identities: [", encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        parse(monkeypatch, "--auth-profile", str(path))
+    assert stopped.value.code == 1
+    assert "could not be checked" in capsys.readouterr().err
 
 
 def test_mcp_configuration_from_the_environment_is_refused(

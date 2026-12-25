@@ -41,6 +41,13 @@ from airaider.engagement.restrictions import (
     HeldBack,
     restriction,
 )
+from airaider.report.authentication import (
+    authentication_caveats,
+    authentication_gaps,
+    gap_caveats,
+    session_gaps,
+    without_gap_results,
+)
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
@@ -367,9 +374,14 @@ def _completeness(
             f"The run terminated via '{exit_reason}' rather than the root agent finishing, "
             "so remaining scope was not reached."
         )
+    caveats.extend(authentication_caveats(run_record))
+
+    complete = not caveats and not any(gap.get("unrepeated") for gap in session_gaps(run_record))
+    # A gap on which no result rests is worth reading, but nothing is missing because of it.
+    caveats.extend(gap_caveats(run_record))
 
     return {
-        "complete": not caveats,
+        "complete": complete,
         "scan_status": status,
         "exit_reason": exit_reason,
         "caveats": caveats,
@@ -414,6 +426,7 @@ def build_coverage_document(
 ) -> dict[str, Any]:
     """Assemble the ``coverage.json`` document."""
     held_back = HeldBack(run_record.get(HELD_BACK_KEY))
+    entries = without_gap_results(run_record, entries)
     agents = agents_from_graph(agent_graph)
     skills_exercised = sorted(
         {_skill_leaf(skill) for agent in agents for skill in agent["skills"] if skill}
@@ -435,6 +448,12 @@ def build_coverage_document(
                 if isinstance(previous, dict)
             ],
             "source": "agent_reported",
+            **({"identities": entry["identities"]} if entry.get("identities") else {}),
+            **(
+                {"recorded_outcome": entry["recorded_outcome"]}
+                if entry.get("recorded_outcome")
+                else {}
+            ),
         }
         for entry in entries
     ]
@@ -448,6 +467,7 @@ def build_coverage_document(
         *_restricted_gaps(ledger),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
+        *authentication_gaps(run_record, entries),
     ]
 
     return {
@@ -473,6 +493,11 @@ def build_coverage_document(
             "skills_exercised": skills_exercised,
             "findings_filed": len(vulnerability_reports),
             "source": "runtime",
+            **(
+                {"authentication": run_record["authentication"]}
+                if run_record.get("authentication")
+                else {}
+            ),
         },
         "completeness": _completeness(run_record, agents, exit_reason),
         "entries": ledger,

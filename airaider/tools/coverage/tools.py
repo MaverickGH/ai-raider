@@ -19,13 +19,18 @@ import asyncio
 import json
 import logging
 import threading
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn import active_auth, sandbox_auth
+from airaider.authn.redaction import redact, redact_file_text
 from airaider.core.run_files import read_text, write_text
+from airaider.report.authentication import in_gap
+from airaider.report.masking import mask_shared, mask_text
 
 
 if TYPE_CHECKING:
@@ -120,7 +125,7 @@ def _persist_locked() -> None:
         return
     try:
         payload = json.dumps(_coverage_storage, ensure_ascii=False, default=str)
-        write_text(path, payload)
+        write_text(path, redact_file_text(path.name, payload))
     except Exception:
         logger.exception("coverage persist to %s failed", path)
 
@@ -181,6 +186,45 @@ def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, A
     return None
 
 
+def _identity_errors(identities: list[str]) -> list[str]:
+    """Reject names that are not in the profile, so coverage cannot claim a made-up role."""
+    manager = active_auth()
+    if manager is None or not identities:
+        return []
+    known = {row["name"] for row in manager.matrix()}
+    unknown = sorted(set(identities) - known)
+    if not unknown:
+        return []
+    return [f"Unknown identities: {unknown}. Must be from: {sorted(known)}"]
+
+
+async def session_problem(ctx: RunContextWrapper, identities: list[str]) -> str:
+    """Why a result cannot be recorded yet: a session it may rest on was not working.
+
+    Checking right before every record keeps the gaps short, and the agent that tested
+    during one can still repeat the work.
+    """
+    sandbox = sandbox_auth()
+    if sandbox is None:
+        return ""
+    agent_id, _ = _caller_identity(ctx)
+    return await sandbox.confirm_before_recording(agent_id or "", identities)
+
+
+def _clean_identities(identities: list[str] | None) -> list[str]:
+    return list(dict.fromkeys(name.strip() for name in identities or [] if name.strip()))
+
+
+async def _open_session_problem(
+    ctx: RunContextWrapper, outcome: str, identities: list[str] | None
+) -> str | None:
+    """The answer that sends the agent back to repeat its work, or ``None`` to record."""
+    if outcome.strip().lower().replace("-", "_").replace(" ", "_") == "needs_follow_up":
+        return None
+    problem = await session_problem(ctx, _clean_identities(identities))
+    return json.dumps({"success": False, "error": problem}, ensure_ascii=False) if problem else None
+
+
 def _record_impl(
     *,
     surface: str,
@@ -189,10 +233,15 @@ def _record_impl(
     evidence: str,
     agent_id: str | None,
     agent_name: str | None,
+    identities: list[str] | None = None,
+    at: float | None = None,
 ) -> dict[str, Any]:
+    surface, risk_area, evidence = mask_shared([surface, risk_area, evidence])
     normalized, errors = _validate(
         surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
     )
+    used = _clean_identities(identities)
+    errors += _identity_errors(used)
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
 
@@ -201,9 +250,13 @@ def _record_impl(
         "risk_area": risk_area.strip(),
         "outcome": normalized,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        # Up to when the work was done; decides whether it falls into a session gap.
+        "at": at or time.time(),
     }
     if evidence.strip():
         entry["evidence"] = evidence.strip()
+    if used:
+        entry["identities"] = used
     if agent_id:
         entry["agent_id"] = agent_id
     if agent_name:
@@ -256,8 +309,12 @@ def _update_impl(
     evidence: str,
     agent_id: str | None,
     agent_name: str | None,
+    identities: list[str] | None = None,
+    at: float | None = None,
 ) -> dict[str, Any]:
+    evidence = mask_text(evidence)
     key = (entry_id or "").strip()
+    used = _clean_identities(identities)
     with _coverage_lock:
         existing = _coverage_storage.get(key)
         if existing is None:
@@ -273,6 +330,7 @@ def _update_impl(
         normalized, errors = _validate(
             surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
         )
+        errors += _identity_errors(used)
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
 
@@ -289,9 +347,12 @@ def _update_impl(
         existing["history"] = [*history, superseded] if isinstance(history, list) else [superseded]
 
         existing["outcome"] = normalized
+        existing["at"] = at or time.time()
         existing["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         if evidence.strip():
             existing["evidence"] = evidence.strip()
+        if used:
+            existing["identities"] = _clean_identities([*existing.get("identities", []), *used])
         if agent_id:
             existing["agent_id"] = agent_id
         if agent_name:
@@ -328,6 +389,8 @@ def _list_impl(
                 "error": f"Invalid outcome: {outcome!r}. Must be one of: {list(VALID_OUTCOMES)}",
             }
 
+    manager = active_auth()
+    gaps = manager.record()["gaps"] if manager is not None else []
     entries: list[dict[str, Any]] = []
     for entry in get_coverage_entries():
         if normalized_outcome and entry.get("outcome") != normalized_outcome:
@@ -341,7 +404,12 @@ def _list_impl(
             "outcome": entry.get("outcome", ""),
             "created_at": entry.get("created_at", ""),
         }
-        evidence = str(entry.get("evidence", ""))
+        if entry.get("identities"):
+            listing["identities"] = entry["identities"]
+        if in_gap(entry, gaps) and entry.get("outcome") != "needs_follow_up":
+            listing["needs_repeat"] = "a session it used was not confirmed at that time"
+        # Masked before it is cut, or a part of a secret would remain.
+        evidence = redact(str(entry.get("evidence", "")))
         if evidence:
             listing["evidence"] = (
                 f"{evidence[:_EVIDENCE_PREVIEW_CHARS].rstrip()}..."
@@ -367,13 +435,14 @@ def _list_impl(
     }
 
 
-@function_tool(timeout=30)
+@function_tool(timeout=180)
 async def record_coverage(
     ctx: RunContextWrapper,
     surface: str,
     risk_area: str,
     outcome: str,
     evidence: str = "",
+    identities: list[str] | None = None,
 ) -> str:
     """Record that you reviewed a surface, and how that review closed.
 
@@ -428,26 +497,37 @@ async def record_coverage(
             ``not_applicable``, and ``needs_follow_up``; recommended
             otherwise. Keep it to a sentence or two — name the control,
             the test performed, or the missing piece.
+        identities: Test identities you sent requests as, including
+            ``anonymous`` (e.g. ``["admin", "user_a", "anonymous"]``).
+            Pass it whenever the run has test identities, above all for
+            access control: a check made as one role says nothing about
+            the others.
     """
     agent_id, agent_name = _caller_identity(ctx)
+    at = time.time()
+    if (problem := await _open_session_problem(ctx, outcome, identities)) is not None:
+        return problem
     result = await asyncio.to_thread(
         _record_impl,
+        at=at,
         surface=surface,
         risk_area=risk_area,
         outcome=outcome,
         evidence=evidence,
         agent_id=agent_id,
         agent_name=agent_name,
+        identities=identities,
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
-@function_tool(timeout=30)
+@function_tool(timeout=180)
 async def update_coverage(
     ctx: RunContextWrapper,
     entry_id: str,
     outcome: str,
     evidence: str = "",
+    identities: list[str] | None = None,
 ) -> str:
     """Change how an already-recorded surface closed.
 
@@ -483,15 +563,22 @@ async def update_coverage(
             ``not_applicable``, and ``needs_follow_up``. Say what
             changed, not just what you concluded — the reader needs to
             know why this closed differently the second time.
+        identities: Test identities you used for this new conclusion.
+            They are added to the ones already recorded.
     """
     agent_id, agent_name = _caller_identity(ctx)
+    at = time.time()
+    if (problem := await _open_session_problem(ctx, outcome, identities)) is not None:
+        return problem
     result = await asyncio.to_thread(
         _update_impl,
+        at=at,
         entry_id=entry_id,
         outcome=outcome,
         evidence=evidence,
         agent_id=agent_id,
         agent_name=agent_name,
+        identities=identities,
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 

@@ -15,6 +15,8 @@ from uuid import uuid4
 
 from airaider.audit import RUN_RECORD_KEY as AUDIT_RUN_RECORD_KEY
 from airaider.audit import get_active_audit_log
+from airaider.authn import active_auth
+from airaider.authn.redaction import redact_data
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
@@ -23,6 +25,12 @@ from airaider.engagement import get_active_policy
 from airaider.engagement.restrictions import HELD_BACK_KEY
 from airaider.engagement.run import ENFORCEMENT_LOST_KEY, enforcement_was_lost
 from airaider.report.audit import AuditContext, load_context
+from airaider.report.authentication import (
+    authentication_notice,
+    identity_failed,
+    session_gaps,
+    settle_gaps,
+)
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
 from airaider.report.i18n import get_report_lang, t
@@ -465,7 +473,7 @@ class ReportState:
             report["agent_id"] = agent_id
         if agent_name:
             report["agent_name"] = agent_name
-        report = writable(report)
+        report = redact_data(writable(report))
 
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
@@ -520,7 +528,7 @@ class ReportState:
             return None
 
         changed: dict[str, Any] = {}
-        for key, raw_value in fields.items():
+        for key, raw_value in redact_data(fields).items():
             if key not in UPDATABLE_REPORT_FIELDS or raw_value is None:
                 continue
             value = raw_value
@@ -574,6 +582,7 @@ class ReportState:
             revised.pop(dependent, None)
         revised["update_history"] = history
         revised["updated_at"] = entry["timestamp"]
+        revised = redact_data(revised)
 
         # Persistence must accept the revision before local state changes. A
         # failed callback leaves the old evidence intact and the update retryable.
@@ -636,6 +645,7 @@ class ReportState:
             entry["agent_id"] = deleted_by_agent_id
         if deleted_by_agent_name:
             entry["agent_name"] = deleted_by_agent_name
+        entry = redact_data(entry)
 
         entry = writable(entry)
         position = self.vulnerability_reports.index(report)
@@ -986,6 +996,8 @@ class ReportState:
         session = active_retest(self.run_name)
         if session is None:
             return None
+        session.login_incomplete = identity_failed(self.run_record)
+        session.gaps = session_gaps(self.run_record)
         document = session.document(completed=proves_absence(self.run_record))
         write_retest(run_dir, document)
         return document
@@ -999,13 +1011,17 @@ class ReportState:
             self.run_record["tool_versions"] = [*versions, current]
 
     def _audit_context(
-        self, run_dir: Path, reports: list[dict[str, Any]], coverage: dict[str, Any] | None
+        self,
+        run_dir: Path,
+        run_record: dict[str, Any],
+        reports: list[dict[str, Any]],
+        coverage: dict[str, Any] | None,
     ) -> AuditContext:
         try:
-            context = load_context(run_dir, self.run_record, reports, coverage)
+            context = load_context(run_dir, run_record, reports, coverage)
         except Exception:
             logger.exception("audit context failed; the report counts as not reviewed")
-            return AuditContext(self.run_record, reports, coverage)
+            return AuditContext(run_record, reports, coverage)
         if context.signoff_state == SIGNED:
             # The run is being written again, so what the tester reviewed is not final.
             context.signoff_state = CHANGED
@@ -1037,24 +1053,35 @@ class ReportState:
         audit_log = get_active_audit_log()
         if audit_log is not None and audit_log.run_dir == run_dir and audit_log.held_back.count:
             self.run_record[HELD_BACK_KEY] = audit_log.held_back.record()
-        reports = self._annotated_reports()
-        retest = self._retest_document(run_dir)
+        if (auth := active_auth()) is not None:
+            from airaider.tools.coverage.tools import get_coverage_entries
 
-        coverage = self._coverage_document()
+            block = auth.record()
+            settle_gaps(block, get_coverage_entries())
+            self.run_record["authentication"] = block
+        # Masked before rendering, so no renderer has to know about secrets.
+        run_record = redact_data(self.run_record)
+        reports = redact_data(self._annotated_reports())
+        retest = redact_data(self._retest_document(run_dir))
+        final_text = redact_data(self.final_scan_result)
+
+        coverage = redact_data(self._coverage_document())
         if coverage is not None:
             try:
                 write_coverage(run_dir, coverage)
             except OSError:
                 logger.exception("coverage.json write failed (non-fatal)")
 
-        audit = self._audit_context(run_dir, reports, coverage)
+        audit = self._audit_context(run_dir, run_record, reports, coverage)
         ended_early = self.end_time is not None and not is_finished(self.run_record)
         if self.final_scan_result or retest is not None or ended_early:
             try:
-                write_markdown_report(run_dir, audit, self.final_scan_result or "", retest)
+                write_markdown_report(run_dir, audit, final_text or "", retest)
             except Exception:
                 logger.exception("audit sections failed; writing the plain report")
-                write_executive_report(run_dir, self.final_scan_result or "", retest)
+                notice = authentication_notice(run_record)
+                plain = "\n\n".join(part for part in (notice, final_text) if part)
+                write_executive_report(run_dir, plain, retest)
 
         # An index is written for an empty list too once a report was
         # deleted, or the CSV/JSON on disk would still list it.
@@ -1072,15 +1099,17 @@ class ReportState:
                 run_dir,
                 reports,
                 tool_version=_airaider_version(),
-                repository_context=self._sarif_repository_context(),
+                repository_context=redact_data(self._sarif_repository_context()),
                 coverage=coverage,
             )
         except Exception:
             logger.exception("SARIF emit failed (non-fatal; CSV/MD unaffected)")
 
         if audit_log is not None and audit_log.run_dir == run_dir:
-            self.run_record[AUDIT_RUN_RECORD_KEY] = audit_log.head()
-        write_run_record(run_dir, self.run_record)
+            self.run_record[AUDIT_RUN_RECORD_KEY] = run_record[AUDIT_RUN_RECORD_KEY] = (
+                audit_log.head()
+            )
+        write_run_record(run_dir, run_record)
 
         # Self-contained, shareable HTML mirror of the report. Isolated in its
         # own try: a render error must never break the MD/CSV/SARIF/run-record
@@ -1088,9 +1117,9 @@ class ReportState:
         try:
             write_html_report(
                 run_dir,
-                self.run_record,
+                run_record,
                 reports,
-                self.final_scan_result,
+                final_text,
                 retest,
                 audit,
             )

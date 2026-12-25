@@ -15,6 +15,7 @@ from pygments.lexers import PythonLexer, get_lexer_by_name, guess_lexer
 from pygments.lexers.special import TextLexer
 from pygments.util import ClassNotFound
 
+from airaider.authn.redaction import redact_file_text
 from airaider.core.paths import run_record_path
 from airaider.core.run_files import make_dir, read_text, write_text
 from airaider.report.i18n import t
@@ -327,7 +328,7 @@ def atomic_write_text(path: Path, payload: str) -> None:
 
     A link at *path*, or on the way to it in a run directory, is not followed.
     """
-    write_text(path, replace_surrogates(payload))
+    write_text(path, redact_file_text(path.name, replace_surrogates(payload)))
 
 
 def _severity_text(report: dict[str, Any]) -> str:

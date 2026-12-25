@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 def test_root_completion_candidates() -> None:
-    assert completion_candidates(["au"]) == ["audit", "auth"]
+    assert completion_candidates(["au"]) == ["audit", "auth", "auth-check"]
     assert "completions" in completion_candidates([""])
     assert "view" in completion_candidates([""])
     # The managed-cloud subcommand was removed; it must not be offered.

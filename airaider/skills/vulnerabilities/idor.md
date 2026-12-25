@@ -169,6 +169,31 @@ query IDOR {
 - IDOR + SSRF: exfiltrate internal IDs, then access their corresponding resources
 - IDOR + Race: bypass spot checks with simultaneous requests
 
+## Testing With Provided Identities
+
+When the run has test identities (`list_identities` and `get_session` are available), use them as the subjects of the matrix instead of registering accounts or guessing credentials.
+
+1. Call `list_identities`. Note each role and what it is stated to own. You need two identities of the same role (`user_a`, `user_b`) for horizontal access, a higher role for the reference view, and `anonymous`.
+2. Call `get_session` for each one. Sessions arrive as files; use them by path.
+3. As the owner, create or list at least one object per type and record its ID next to its owner. Stated ownership is a hint: confirm it with the owner's own view first.
+4. Send the identical request as owner, non-owner of the same role, higher role and anonymous:
+
+```bash
+python3 /workspace/.ai-raider-auth/authn.py compare \
+  -i user_a -i user_b -i admin -i anonymous https://app.example.com/api/orders/1001
+```
+
+5. Read the result per cell, not per status code. The same body digest for the owner and the non-owner is a candidate; `200` with an empty or masked body is not. Then repeat in the other direction (`user_b`'s object as `user_a`), because one-way failures are common.
+6. For writes, use objects made for the test. Send the write as the non-owner, then confirm the effect by reading the object as its **owner**. Never prove a write or delete on data you did not create.
+7. Before you conclude "denied", confirm that the session still works: a logged-out `401` looks like correct authorization. Call `get_session` again when in doubt.
+
+| Object (owner) | user_a | user_b | admin | anonymous |
+|---|---|---|---|---|
+| order 1001 (user_a) | 200 own | expect 403/404 | per policy | expect 401 |
+| order 2002 (user_b) | expect 403/404 | 200 own | per policy | expect 401 |
+
+Record coverage once per object type and action, with every identity you sent in `identities`. If an identity is unavailable, the rows that need it are `needs_follow_up`, never `no_issue_found`.
+
 ## Testing Methodology
 
 1. **Build matrix** - Subject × Object × Action matrix (who can do what to which resource)

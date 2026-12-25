@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from airaider.authn.profile import ProfileError, host_uses
 from airaider.config.loader import default_config_path
 from airaider.core.paths import RUNS_DIR_NAME, run_dir_for, runs_base_dir
 from airaider.interface.terminal_text import sanitize_terminal_text
@@ -92,6 +93,7 @@ def apply_change_trust(args: argparse.Namespace, env: dict[str, str] | None = No
     _refuse_escaping_inputs(args)
     messages += _check_host_config(args, roots)
     _check_engagement(args, roots)
+    messages += check_auth_profile(args, roots)
     messages += _isolate_mcp_servers(args, roots)
     if getattr(args, "resume", None):
         restrict_api_specs(args, env)
@@ -242,15 +244,66 @@ def _check_host_config(args: argparse.Namespace, roots: list[Path]) -> list[str]
         )
         if (path.exists() or path.is_symlink()) and inside(roots, path)
     ]
+    return _refuse_or_warn(args, found, "Keep it outside the checkout")
+
+
+def _refuse_or_warn(args: argparse.Namespace, found: list[str], advice: str) -> list[str]:
+    """Stop for what the change controls, or list it when the operator accepted all of it."""
     if found and not getattr(args, "trust_config_from_change", False):
-        raise _untrusted("; ".join(found))
+        raise _untrusted("; ".join(found), advice)
     return [f"WARNING: {problem}. Used because of {OVERRIDE_FLAG}." for problem in found]
 
 
-def _untrusted(problem: str) -> ChangeTrustError:
+def _untrusted(problem: str, advice: str = "Keep it outside the checkout") -> ChangeTrustError:
     return ChangeTrustError(
-        f"{problem}. Keep it outside the checkout. {OVERRIDE_FLAG} uses it anyway; only pass that "
+        f"{problem}. {advice}. {OVERRIDE_FLAG} uses it anyway; only pass that "
         "when you have reviewed every version of the change yourself."
+    )
+
+
+def check_auth_profile(
+    args: argparse.Namespace, roots: list[Path] | None = None, env: dict[str, str] | None = None
+) -> list[str]:
+    """Refuse an auth profile, its files and its commands when the change controls them.
+
+    Without ``roots``, for ``auth-check``, this first decides whether a change is tested.
+    """
+    named = getattr(args, "auth_profile", None)
+    if not named:
+        return []
+    if roots is None:
+        if not is_change_scan(args, env):
+            return []
+        roots = _roots(args)
+    profile = Path(named)
+    where = "lies inside the change under test. Its author can edit it, and"
+    found: list[str] = []
+    if inside(roots, profile):
+        found.append(f"the auth profile {profile} {where} it can start programs on this machine")
+    # A profile from the change is not even read, unless the operator accepts it.
+    if not found or getattr(args, "trust_config_from_change", False):
+        try:
+            uses = host_uses(profile)
+        except ProfileError as exc:
+            raise ChangeTrustError(f"the auth profile could not be checked: {exc}") from exc
+        found += [
+            f"the secret file of identity {name}, {path} {where} it chooses the account the "
+            "scan logs in with"
+            for name, path in uses.secret_files
+            if inside(roots, path)
+        ]
+        # What a command reads cannot be seen from outside: it can reach the change through
+        # a variable, its own arguments or another script, so its location proves nothing.
+        found += [
+            f"identity {name} runs a command on this machine (otp_command or "
+            "magic_link_command), which can execute files of the change under test"
+            for name in uses.commands
+        ]
+    return _refuse_or_warn(
+        args,
+        found,
+        "Keep the files outside the checkout, and use totp, a password or an imported session "
+        "instead of a command",
     )
 
 
@@ -683,6 +736,7 @@ __all__ = [
     "OVERRIDE_FLAG",
     "ChangeTrustError",
     "apply_change_trust",
+    "check_auth_profile",
     "inside",
     "is_change_scan",
     "pin_engagement",

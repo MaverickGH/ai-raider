@@ -25,6 +25,15 @@ All notable changes to this project are documented here. The format follows
   per-run boundary, and the agents are told that nothing inside can instruct them. Files such as
   `AGENTS.md` in a tested repository are no longer obeyed; the agent SDK's base prompt said to.
   See `docs/usage/untrusted-content.mdx`.
+- `--auth-profile <file.yaml>`: several test identities (form, JSON, browser, basic, bearer, API
+  key, cookies, storage state, OAuth2) with TOTP and OTP commands. Secrets are references, agents
+  get sessions instead of passwords, and known secrets are masked in every artifact. Identities
+  are checked before and during a scan; a lost one makes the coverage incomplete and the exit
+  code `1`. `ai-raider auth-check` tries a profile without a scan or an LLM. Coverage entries can
+  name the identities used, and the IDOR and BFLA skills compare access between them. A retest
+  takes the profile too, and never calls a finding fixed when a login failed. Results recorded
+  while a session did not work stay open until they are repeated. Pull request scans refuse a
+  profile or secret file from the change, and commands in a profile.
 - Audit-ready reports (en, ru; Markdown, HTML, PDF): a summary for management, engagement and
   methodology, a WSTG coverage matrix, mapping to OWASP Top 10, API Top 10, WSTG, ASVS and PCI DSS
   from fixed tables, and client and tester branding. `ai-raider report sign` and `verify` record a

@@ -28,6 +28,9 @@ STATUSES = (TESTED, PARTLY, NOT_TESTED, NOT_APPLICABLE)
 _CLOSED = frozenset({"reported", "no_issue_found", "ruled_out"})
 # WSTG tests that cannot be done without an action class a policy can forbid.
 _NEEDS_ACTION = {"WSTG-ATHN-03": "brute_force"}
+# Identity management, authentication, authorization and session management: without a
+# working login these were not tested, whatever the ledger says.
+_NEEDS_LOGIN = frozenset({"IDNT", "ATHN", "ATHZ", "SESS"})
 _KNOWN = _CLOSED | {"not_applicable", "needs_follow_up"}
 
 
@@ -83,8 +86,9 @@ def build_matrix(
     *,
     run_completed: bool = True,
     forbidden: Iterable[str] = (),
+    login_incomplete: bool = False,
 ) -> CoverageMatrix:
-    """``run_completed`` comes from the run record, which may be newer than the ledger.
+    """The keyword arguments come from the run record, which may be newer than the ledger.
 
     ``forbidden`` are the action classes that the engagement policy rules out.
     """
@@ -92,7 +96,10 @@ def build_matrix(
     titles: dict[str, str] = data["items"]
     completeness = (coverage or {}).get("completeness")
     complete = (
-        run_completed and isinstance(completeness, dict) and completeness.get("complete") is True
+        run_completed
+        and not login_incomplete
+        and isinstance(completeness, dict)
+        and completeness.get("complete") is True
     )
 
     outcomes: dict[str, list[str]] = {category: [] for category in data["categories"]}
@@ -138,6 +145,9 @@ def build_matrix(
             tests={test: titles[test] for test in sorted(recorded[category])},
         )
         row.status = _status(row, outcomes[category], closed[category], complete=complete)
+        if login_incomplete and category in _NEEDS_LOGIN and row.status == NOT_APPLICABLE:
+            # "Not applicable" may only mean that the agent never got past the login.
+            row.status = NOT_TESTED
         rows.append(row)
     out_of_scope = len(recorded_entries) - len(entries)
     return CoverageMatrix(rows, bool(entries), complete, unmatched, out_of_scope)

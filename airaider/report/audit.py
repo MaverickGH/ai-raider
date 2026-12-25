@@ -20,6 +20,13 @@ from typing import TYPE_CHECKING, Any
 from airaider.core.run_files import read_text
 from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack
 from airaider.engagement.run import enforcement_was_lost
+from airaider.report.authentication import (
+    gap_lines,
+    identity_failed,
+    is_incomplete,
+    problem_lines,
+    warning_texts,
+)
 from airaider.report.branding import Branding, load_branding
 from airaider.report.coverage_matrix import STATUSES, CoverageMatrix, build_matrix
 from airaider.report.engagement import EngagementView, read_engagement
@@ -91,6 +98,7 @@ class AuditContext:
             self.findings,
             run_completed=self.completed,
             forbidden=self.policy.forbidden if self.policy else (),
+            login_incomplete=identity_failed(self.record),
         )
 
     @property
@@ -239,6 +247,22 @@ def branding_fields(context: AuditContext) -> tuple[tuple[str, str], ...]:
     return _filled(rows)
 
 
+def authentication_blocks(context: AuditContext) -> list[Block]:
+    """Test identities that did not work or were not used. Nothing for a run without any."""
+    blocks: list[Block] = []
+    if is_incomplete(context.record):
+        blocks.append(Block("warning", f"{t('auth_incomplete')}. {t('auth_incomplete_text')}"))
+        if lines := problem_lines(context.record):
+            blocks.append(_list(lines))
+    if unused := problem_lines(context.record, unused=True):
+        blocks += [Block("text", f"{t('auth_unused_title')}:"), _list(unused)]
+    if gaps := gap_lines(context.record):
+        blocks += [Block("text", f"{t('auth_gaps_title')}:"), _list(gaps)]
+    if same := warning_texts(context.record):
+        blocks += [Block("warning", f"{t('auth_same_title')}:"), _list(same)]
+    return blocks
+
+
 def management_blocks(context: AuditContext) -> list[Block]:
     """Facts for a reader who will not open the technical part."""
     active = [finding for finding in context.findings if not _suppressed(finding)]
@@ -251,7 +275,7 @@ def management_blocks(context: AuditContext) -> list[Block]:
         (t("mgmt_triaged"), str(len(context.findings) - len(active))),
         (t("mgmt_coverage"), t("mgmt_coverage_fmt").format(n=len(matrix.rows), summary=coverage)),
     )
-    blocks = [Block("fields", rows=fields)]
+    blocks = [*authentication_blocks(context), Block("fields", rows=fields)]
     if line := unfinished_line(context.record):
         blocks.insert(0, Block("warning", line))
     ordered = sorted(active, key=severity_rank)[:_KEY_FINDINGS]
@@ -366,6 +390,8 @@ def _limitations(context: AuditContext) -> list[str]:
         items.append(t("lim_diff_scope"))
     if record.get("scan_mode") == "quick":
         items.append(t("lim_quick"))
+    if is_incomplete(record):
+        items.append(t("auth_incomplete_text"))
     if not context.matrix.has_data:
         items.append(t("lim_no_coverage"))
     elif not context.matrix.complete:

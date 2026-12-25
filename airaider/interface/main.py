@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
+from airaider.authn.redaction import redact
 from airaider.config import codex, load_settings, persist_current
 from airaider.core.paths import run_dir_for
 from airaider.interface.budget_check import (
@@ -39,6 +40,7 @@ from airaider.interface.scan_setup import (
     telemetry_start,
     unenforced_scope_warning,
 )
+from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.interface.update_check import (
     is_binary_install,
     notify_update,
@@ -50,6 +52,7 @@ from airaider.interface.utils import (
     build_final_stats_text,
 )
 from airaider.llm.warmup import start_import_warmup, wait_for_import_warmup
+from airaider.report.i18n import t
 from airaider.report.severity import UNKNOWN, severity_of
 from airaider.telemetry import posthog, report_error, scarf, set_scan_phase
 from airaider.telemetry.logging import configure_dependency_logging
@@ -75,6 +78,7 @@ logger = logging.getLogger(__name__)
 _ROOT_SUBCOMMAND_HELP = """
 Additional commands:
   ai-raider auth ...           Manage model-subscription sign-in
+  ai-raider auth-check ...     Try the test accounts of an --auth-profile file
   ai-raider view [RUN]         View a completed or running scan
   ai-raider findings ...       List findings and record triage decisions
   ai-raider compare OLD NEW    Compare the findings of two runs
@@ -272,6 +276,31 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
         raise ModelConnectionError(raw_model, exc) from exc
 
 
+def _authentication_text(record: dict[str, Any]) -> Text:
+    """Why a finished scan is still not a clean one: test identities that did not work."""
+    from airaider.report.authentication import (
+        gap_lines,
+        is_incomplete,
+        problem_lines,
+        warning_texts,
+    )
+
+    text = Text()
+    if is_incomplete(record):
+        text.append(t("auth_incomplete"), style="bold #eab308")
+        text.append(f"\n{t('auth_incomplete_text')}")
+    for title, lines in (
+        ("", problem_lines(record)),
+        (t("auth_gaps_title"), gap_lines(record)),
+        (t("auth_same_title"), warning_texts(record)),
+    ):
+        if lines and title:
+            text.append(f"{chr(10) if text.plain else ''}{title}:")
+        for line in lines:
+            text.append(f"\n- {sanitize_terminal_text(redact(line))}")
+    return text
+
+
 def display_completion_message(args: argparse.Namespace, results_path: Path) -> None:
     from airaider.report.state import get_global_report_state
 
@@ -293,6 +322,11 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
         completion_text.append("SESSION ENDED", style="bold #eab308")
         if report_state and (notice := stop_notice(report_state.run_record)):
             completion_text.append(f"\n\n{notice}")
+
+    warnings = _authentication_text(report_state.run_record if report_state else {})
+    if warnings.plain:
+        completion_text.append("\n\n")
+        completion_text.append_text(warnings)
 
     target_text = Text()
     target_text.append("Target", style="dim")
@@ -336,7 +370,7 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
 
     panel_content = Text.assemble(*panel_parts)
 
-    border_style = "#22c55e" if scan_completed else "#eab308"
+    border_style = "#22c55e" if scan_completed and not warnings.plain else "#eab308"
 
     panel = Panel(
         panel_content,
@@ -488,13 +522,14 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
     1 when network enforcement was lost, whatever else happened: the targets were out of
     reach, so neither the findings nor their absence describe them. Otherwise
     2 when a finding fails the build, 3 when a retest left a verdict open, 1 when the
-    scan did not finish for any reason, 0 only for a finished scan; the first that applies
-    wins. Triage decides which findings count at all, and ``--fail-on``
-    then asks how severe they are.
+    scan did not finish for any reason or a test identity did not work, 0 only for a
+    finished scan; the first that applies wins. Triage decides which findings count at all,
+    and ``--fail-on`` then asks how severe they are.
     A withdrawn report is no longer among the findings, so it never counts.
     """
     from airaider.engagement.run import enforcement_was_lost
     from airaider.interface.retest_cli import EXIT_INCONCLUSIVE
+    from airaider.report.authentication import is_incomplete
     from airaider.report.lifecycle import (
         active_triage,
         findings_counting_for_exit,
@@ -518,8 +553,9 @@ def _scan_exit_code(report_state: Any, fail_on: str | None = None) -> int:
         result["verdict"] == VERDICT_INCONCLUSIVE for result in retest.results(completed=completed)
     ):
         return EXIT_INCONCLUSIVE
-    # An unfinished scan must never look like a clean one, whatever its status is called.
-    return 0 if completed else 1
+    # An unfinished scan must never look like a clean one, whatever its status is called,
+    # nor a finished one that lost its login.
+    return 0 if completed and not is_incomplete(report_state.run_record) else 1
 
 
 def main() -> None:
@@ -549,6 +585,12 @@ def main() -> None:
         from airaider.interface.auth_cli import run_auth
 
         sys.exit(run_auth(sys.argv[2:]))
+
+    # `ai-raider auth-check` logs in to the application under test, not to a model.
+    if len(sys.argv) > 1 and sys.argv[1] == "auth-check":
+        from airaider.authn.cli import run_auth_check
+
+        sys.exit(run_auth_check(sys.argv[2:]))
 
     # `ai-raider findings` and `ai-raider compare` only read and annotate finished runs.
     if len(sys.argv) > 1 and sys.argv[1] in ("findings", "compare"):
@@ -607,6 +649,16 @@ def main() -> None:
     from airaider.interface.retest_cli import activate_retest
 
     activate_retest(args)
+
+    from airaider.authn.run import activate_auth
+
+    activate_auth(args)
+
+    if getattr(args, "retest_login_failed", None):
+        from airaider.interface.retest_cli import EXIT_INCONCLUSIVE, record_untested
+
+        record_untested(args)
+        sys.exit(EXIT_INCONCLUSIVE)
 
     if args.non_interactive:
         _bootstrap_scan(args)

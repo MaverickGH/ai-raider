@@ -249,6 +249,9 @@ ignore = [
 # Bilingual (Russian) label table: the process-wide report language uses a
 # documented module global. (Ambiguous-Cyrillic RUF001-003 are ignored globally.)
 "airaider/report/i18n.py" = ["PLW0603"]
+# Local login application and its fixture passwords.
+"tests/auth_app.py" = ["N802", "PLR0912", "PLR0915", "S105"]
+"tests/test_authn_*.py" = ["ARG001", "PLR0915", "S105", "S106", "S603"]
 # Stdlib HTTP handler overrides (do_GET/do_POST).
 "airaider/interface/auth_cli.py" = ["N802"]
 "tests/test_codex_streaming.py" = ["N802"]
@@ -275,6 +278,9 @@ ignore = [
 "airaider/tools/finish/tool.py" = ["PLC0415", "TC002"]
 "airaider/tools/reporting/tool.py" = ["PLC0415", "TC002"]
 "airaider/tools/retest/tool.py" = ["TC002"]
+"airaider/tools/authn/tools.py" = ["TC002"]
+# The agent factory and the sandbox runtime are imported only for a scan with a profile.
+"airaider/authn/run.py" = ["PLC0415"]
 # The agents SDK is imported only once a retest starts, after the import warm-up.
 "airaider/interface/retest_cli.py" = ["PLC0415"]
 # Lazy imports of airaider.tools.mcp.client avoid a circular import (client imports

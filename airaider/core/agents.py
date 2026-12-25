@@ -8,6 +8,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from airaider.authn.redaction import redact_file_text
 from airaider.core.run_files import write_text
 from airaider.core.sessions import session_write_lock
 
@@ -786,7 +787,7 @@ class AgentCoordinator:
         try:
             data = await self.snapshot()
             payload = json.dumps(data, ensure_ascii=False, default=str)
-            write_text(path, payload)
+            write_text(path, redact_file_text(path.name, payload))
         except Exception:
             logger.exception("coordinator snapshot to %s failed", path)
 

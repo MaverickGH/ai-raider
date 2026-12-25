@@ -12,6 +12,7 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
+from airaider.authn.profile import HostUses, ProfileError, host_uses
 from airaider.interface.change_trust import ChangeTrustError, inside, private_directory
 from airaider.runtime.session_manager import PROTECTED_METADATA_NAMES
 from airaider.skills import SKILLS_DIR_ENV, env_skill_dirs
@@ -60,8 +61,19 @@ def guard_live_checkout(args: argparse.Namespace) -> list[str]:
     return messages
 
 
+def _auth_profile_uses(profile: str | None) -> HostUses:
+    try:
+        return host_uses(profile) if profile else HostUses([], [])
+    except ProfileError:
+        return HostUses([], [])  # Loading it stops the scan with the reason.
+
+
 def _warn_named_files(args: argparse.Namespace, roots: list[Path]) -> list[str]:
+    profile = getattr(args, "auth_profile", None)
+    uses = _auth_profile_uses(profile)
     named = (
+        ("auth profile", profile),
+        *((f"secret file of identity {name}", path) for name, path in uses.secret_files),
         ("MCP configuration", mcp_config_path()),
         ("configuration", getattr(args, "config", None)),
         ("instruction file", getattr(args, "instruction_file", None)),
@@ -75,10 +87,21 @@ def _warn_named_files(args: argparse.Namespace, roots: list[Path]) -> list[str]:
     ]
     if not found:
         return []
+    messages = []
+    if uses.commands and profile and inside(roots, Path(profile)):
+        # Unlike the other files, a command also runs during the scan, at every new login.
+        messages.append(
+            f"WARNING: the commands of {', '.join(uses.commands)} (otp_command or "
+            f"magic_link_command) start in {Path(profile).expanduser().resolve().parent}, where "
+            "the agents can change files during the scan. A script they change there runs on this "
+            "machine at the next login. Move the profile and its scripts outside the target, or "
+            "use --protect-checkout."
+        )
     return [
+        *messages,
         f"WARNING: the agents can edit {', '.join(found)}. This scan uses the present content, "
         "but the next one would use theirs. Keep such files outside the target, or use "
-        "--protect-checkout."
+        "--protect-checkout.",
     ]
 
 

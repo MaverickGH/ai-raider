@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
 from airaider.report.retest import active_retest
 from airaider.report.state import get_global_report_state
+from airaider.tools.coverage.tools import session_problem
 
 
 def record_verdict(
@@ -20,6 +22,7 @@ def record_verdict(
     authentication: str,
     control_evidence: str,
     agent_name: str | None = None,
+    at: float | None = None,
 ) -> dict[str, Any]:
     session = active_retest()
     if session is None:
@@ -32,13 +35,14 @@ def record_verdict(
         target_reached=target_reached,
         authentication=authentication.strip().lower(),
         agent_name=agent_name,
+        at=at,
     )
     if result["success"] and (state := get_global_report_state()) is not None:
         state.save_run_data()
     return result
 
 
-@function_tool(timeout=60)
+@function_tool(timeout=180)
 async def record_retest_verdict(
     ctx: RunContextWrapper,
     finding_id: str,
@@ -76,6 +80,9 @@ async def record_retest_verdict(
             same feature still succeeds, which rules out a blocked, moved or broken
             endpoint.
     """
+    at = time.time()
+    if verdict.strip().lower() == "fixed" and (problem := await session_problem(ctx, [])):
+        return json.dumps({"success": False, "error": problem}, ensure_ascii=False)
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     names = getattr(inner.get("coordinator"), "names", None)
     agent_name = names.get(inner.get("agent_id")) if isinstance(names, dict) else None
@@ -88,6 +95,7 @@ async def record_retest_verdict(
             authentication=authentication,
             control_evidence=control_evidence,
             agent_name=agent_name if isinstance(agent_name, str) else None,
+            at=at,
         ),
         ensure_ascii=False,
     )

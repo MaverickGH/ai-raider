@@ -31,6 +31,72 @@ LABELS: dict[str, dict[str, str]] = {
         "ru": "Результаты неполные: во время сканирования пропал контроль сети, поэтому цели "
         "могли выглядеть недоступными. Отсутствие находок не означает, что проблем нет.",
     },
+    # --- authenticated coverage ---
+    "auth_incomplete": {
+        "en": "Authenticated coverage is incomplete",
+        "ru": "Проверка под учётными записями неполная",
+    },
+    "auth_incomplete_text": {
+        "en": "Some test identities did not work for the whole scan. Areas that need them were "
+        "not fully tested, and the absence of findings there does not mean they are secure.",
+        "ru": "Часть тестовых учётных записей работала не всё время сканирования. Разделы, для "
+        "которых они нужны, проверены не полностью, и отсутствие находок там не означает, что "
+        "они защищены.",
+    },
+    "auth_unused_title": {
+        "en": "Unused test identities",
+        "ru": "Неиспользованные тестовые учётные записи",
+    },
+    "auth_problem_failed": {"en": "the login failed", "ru": "вход не удался"},
+    "auth_problem_locked": {
+        "en": "stopped after repeated failed logins",
+        "ru": "вход остановлен после повторных неудач",
+    },
+    "auth_problem_lost": {
+        "en": "the session was lost during the scan",
+        "ru": "сессия потеряна во время сканирования",
+    },
+    "auth_problem_outage": {
+        "en": "the session was lost for a part of the scan",
+        "ru": "сессия отсутствовала часть времени сканирования",
+    },
+    "auth_problem_unverified": {
+        "en": "the session could not be verified",
+        "ru": "сессию не удалось проверить",
+    },
+    "auth_problem_not_checked": {"en": "never logged in", "ru": "вход не выполнялся"},
+    "auth_problem_unused": {
+        "en": "no agent used this identity",
+        "ru": "ни один агент не использовал эту запись",
+    },
+    "auth_gaps_title": {
+        "en": "Periods without a confirmed session",
+        "ru": "Периоды без подтверждённой сессии",
+    },
+    "auth_gap_expired": {"en": "the session did not work", "ru": "сессия не работала"},
+    "auth_gap_unverified": {
+        "en": "the session could not be verified",
+        "ru": "сессию не удалось проверить",
+    },
+    "auth_gap_open_fmt": {
+        "en": "results from this period that were not repeated: {n}",
+        "ru": "результатов этого периода, которые не проверены повторно: {n}",
+    },
+    "auth_gap_settled": {
+        "en": "no recorded result rests on it",
+        "ru": "ни один записанный результат на нём не основан",
+    },
+    "auth_same_title": {
+        "en": "Identities that may be the same account; access-control tests between them "
+        "prove nothing",
+        "ru": "Учётные записи, которые могут быть одной и той же; проверки разграничения "
+        "доступа между ними ничего не доказывают",
+    },
+    "auth_same_user": {"en": "same user name", "ru": "одинаковое имя пользователя"},
+    "auth_same_session": {
+        "en": "same session value",
+        "ru": "одинаковое значение сессии",
+    },
     # --- vulnerability card: header ---
     "untitled": {"en": "Untitled vulnerability", "ru": "Уязвимость без названия"},
     "severity": {"en": "Severity", "ru": "Критичность"},
@@ -139,6 +205,10 @@ LABELS: dict[str, dict[str, str]] = {
     "retest_why_login_failed": {
         "en": "The login needed for this test failed.",
         "ru": "Не удался вход, необходимый для проверки.",
+    },
+    "retest_why_session_gap": {
+        "en": "The session of a test identity was not confirmed when this was tested.",
+        "ru": "Во время этой проверки сессия тестовой учётной записи не была подтверждена.",
     },
     "retest_why_no_proof": {
         "en": "The evidence is not sufficient for a verdict.",
