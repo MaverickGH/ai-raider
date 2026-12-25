@@ -21,7 +21,7 @@ All notable changes to this project are documented here. The format follows
   they run, and actions the engagement policy forbids are refused. On by default with
   `--engagement`, off otherwise. See `docs/usage/action-approvals.mdx`. (upstream #1731, #1879, #1959)
 - Audit log: every run writes `audit.jsonl`, a hash-chained record of each tool call, the decision
-  about it and the gateway's events. `ai-raider audit verify` finds later changes, and
+  about it, the logins of test identities and the gateway's events. `ai-raider audit verify` finds later changes, and
   `ai-raider audit export` writes CSV or JSON. With `--engagement` a run stops when the log cannot
   be written. See `docs/usage/audit-log.mdx`.
 - Content from targets is treated as data: tool results that can hold it are marked with a random
@@ -72,6 +72,7 @@ All notable changes to this project are documented here. The format follows
 - Images carry a hash of their build files. The CLI and `build-images.sh --if-missing` warn, with
   the exact rebuild command, when the local image is older than the checkout. Images built before
   this change have no hash and count as old. `scripts/install.sh` sets the same hash.
+  The egress gateway image has the hash as well, and its base image is pinned by digest.
 - Optional sandbox image with tools for internal networks, Active Directory and cloud accounts,
   and Opengrep: `./containers/build-sandbox.sh --tools`. Versions are pinned and checksums
   verified. Skills check that a tool exists, and a check whose tool is missing is recorded as

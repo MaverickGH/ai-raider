@@ -5,6 +5,7 @@
 #   ./containers/input-hash.sh sandbox         build-sandbox.sh
 #   ./containers/input-hash.sh sandbox-full    build-sandbox.sh --full
 #   ./containers/input-hash.sh sandbox-tools   build-sandbox.sh --tools, without its base
+#   ./containers/input-hash.sh egress-gateway  egress-gateway/build.sh
 #   ./containers/input-hash.sh NAME            every file in containers/NAME/
 #
 # A file that a Dockerfile starts to use has to be added here;
@@ -24,8 +25,12 @@ case "${1:-}" in
     files=(containers/Dockerfile.tools containers/tools/install-env.sh
       containers/tools/check-tools.sh containers/tools/*.txt)
     ;;
+  egress-gateway)
+    files=(containers/egress-gateway/Dockerfile containers/egress-gateway/gateway.py
+      airaider/engagement/matching.py)
+    ;;
   "" | */* | .*)
-    sed -n '2,11p' "$0" >&2
+    sed -n '2,12p' "$0" >&2
     exit 2
     ;;
   *)

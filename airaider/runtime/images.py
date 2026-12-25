@@ -13,6 +13,8 @@ from airaider.config.settings import RuntimeSettings
 
 # Repository of each such image, and the script under containers/ that builds it.
 _BUILD_SCRIPTS = {"ai-raider-sandbox": "build-sandbox.sh"}
+# The same for images that are not a sandbox, with their name for check-image.sh.
+_OTHER_IMAGES = {"ai-raider-egress-gateway": "egress-gateway"}
 # Ending of the tag of the variant that ``build-sandbox.sh --tools`` builds.
 _TOOLS_SUFFIX = "-tools"
 _CHECK_TIMEOUT_S = 20
@@ -83,11 +85,12 @@ def rebuild_command_if_stale(image: str) -> str | None:
     """
     script = _containers() / "check-image.sh"
     bash = shutil.which("bash")
-    if bash is None or not is_built_locally(image) or not script.is_file():
+    name = "sandbox" if is_built_locally(image) else _OTHER_IMAGES.get(_repository(image))
+    if bash is None or name is None or not script.is_file():
         return None
     try:
         result = subprocess.run(  # noqa: S603  # nosec B603
-            [bash, str(script), image],
+            [bash, str(script), image, name],
             capture_output=True,
             text=True,
             timeout=_CHECK_TIMEOUT_S,

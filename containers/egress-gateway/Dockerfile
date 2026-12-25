@@ -1,6 +1,7 @@
 # Egress gateway for engagement-scoped scans. Build from the repository root:
 #   ./containers/egress-gateway/build.sh
-FROM python:3.12-alpine
+# The digest is the index for all platforms: the tag in the registry can move.
+FROM python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
 
 RUN apk add --no-cache nftables iproute2
 

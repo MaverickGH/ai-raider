@@ -17,6 +17,7 @@ import yaml
 from airaider.config.settings import RuntimeSettings
 from airaider.runtime import images
 from airaider.runtime.docker_client import AiRaiderDockerSandboxClient
+from airaider.runtime.egress import DEFAULT_GATEWAY_IMAGE
 from airaider.runtime.images import ImageNotBuiltError, build_command, is_built_locally
 
 
@@ -85,10 +86,16 @@ echo "${words[*]}" >> "$STUB_LOG"
 """
 
 
+GATEWAY_BUILD = f"build -f containers/egress-gateway/Dockerfile -t {DEFAULT_GATEWAY_IMAGE} ."
+
+
 def _containers(tmp_path: Path) -> Path:
     """The build scripts next to a second image, as another feature would add one."""
     containers = tmp_path / "repo" / "containers"
     shutil.copytree(ROOT / "containers", containers)
+    matching = tmp_path / "repo/airaider/engagement"
+    matching.mkdir(parents=True)
+    shutil.copy(ROOT / "airaider/engagement/matching.py", matching)
     extra = containers / "extra-gateway"
     extra.mkdir()
     (extra / "build.sh").write_text(
@@ -133,6 +140,7 @@ def test_build_images_builds_every_image_it_finds(tmp_path: Path) -> None:
     assert code == 0
     assert commands == [
         f"build -f containers/Dockerfile.airaider -t {DEFAULT} containers/",
+        GATEWAY_BUILD,
         "build -t ai-raider-extra:3 .",
     ]
 
@@ -143,7 +151,7 @@ def test_build_images_can_skip_and_select(tmp_path: Path) -> None:
 
     assert _run(script, "--if-missing", tmp_path=tmp_path, present=DEFAULT) == (
         0,
-        ["build -t ai-raider-extra:3 ."],
+        [GATEWAY_BUILD, "build -t ai-raider-extra:3 ."],
     )
     assert _run(script, "--if-missing", "sandbox", tmp_path=tmp_path, present=DEFAULT) == (0, [])
     assert _run(script, "extra-gateway", tmp_path=tmp_path)[1] == ["build -t ai-raider-extra:3 ."]

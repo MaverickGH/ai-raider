@@ -20,6 +20,7 @@ import pytest
 
 from airaider.config.settings import RuntimeSettings
 from airaider.runtime import images
+from airaider.runtime.egress import DEFAULT_GATEWAY_IMAGE as GATEWAY
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,6 +71,9 @@ class Checkout:
         proxy = self.root / "airaider/tools/proxy"
         proxy.mkdir(parents=True)
         shutil.copy(ROOT / "airaider/tools/proxy/caido_api.py", proxy)
+        matching = self.root / "airaider/engagement"
+        matching.mkdir(parents=True)
+        shutil.copy(ROOT / "airaider/engagement/matching.py", matching)
         self.images = tmp_path / "images"
         self.images.mkdir()
         bin_dir = tmp_path / "bin"
@@ -132,6 +136,7 @@ def _sources(dockerfile: str) -> set[str]:
         ("sandbox", "Dockerfile.airaider", "containers/"),
         ("sandbox-full", "Dockerfile", ""),
         ("sandbox-tools", "Dockerfile.tools", "containers/"),
+        ("egress-gateway", "egress-gateway/Dockerfile", ""),
     ],
 )
 def test_every_build_input_changes_the_hash(
@@ -294,6 +299,31 @@ def test_other_images_are_checked_once_their_script_sets_the_label(checkout: Che
     assert checkout.shell(run).stderr == ""
 
 
+@pytest.mark.parametrize("tag", [GATEWAY, "ai-raider-egress-gateway:mine"])
+def test_the_gateway_is_labelled_and_noticed_when_old(checkout: Checkout, tag: str) -> None:
+    build = "./containers/build-images.sh egress-gateway"
+    if tag != GATEWAY:
+        build = f"TAG={tag} ./containers/egress-gateway/build.sh"
+    assert checkout.shell(build).returncode == 0
+    check = f"./containers/check-image.sh {tag} egress-gateway"
+    assert checkout.shell(check).returncode == 0
+
+    checkout.change("airaider/engagement/matching.py")
+
+    old = checkout.shell(check)
+    assert old.returncode == 3
+    assert checkout.shell(old.stdout).returncode == 0
+    assert checkout.shell(check).returncode == 0
+
+
+@pytest.mark.parametrize("dockerfile", ["Dockerfile.airaider", "egress-gateway/Dockerfile"])
+def test_the_base_of_every_default_image_is_pinned(dockerfile: str) -> None:
+    text = (ROOT / "containers" / dockerfile).read_text(encoding="utf-8")
+    bases = re.findall(r"^FROM (\S+)", text, re.M)
+    assert bases
+    assert all(re.search(r"@sha256:[0-9a-f]{64}$", base) for base in bases)
+
+
 # --- the CLI ----------------------------------------------------------------
 
 
@@ -325,6 +355,23 @@ def test_a_scan_warns_with_the_whole_command_and_goes_on(
     output = capsys.readouterr().out
     assert "older than this checkout" in " ".join(output.split())
     assert f"  {cli.check()}\n" in output
+
+
+def test_only_a_scan_under_a_policy_warns_about_the_gateway(
+    cli: Checkout, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli.build()
+    assert cli.shell("./containers/build-images.sh egress-gateway").returncode == 0
+    cli.change("containers/egress-gateway/gateway.py")
+    environment.pull_docker_image()
+    assert capsys.readouterr().out == ""
+
+    monkeypatch.setattr(environment, "get_active_policy", object)
+    environment.pull_docker_image()
+
+    output = " ".join(capsys.readouterr().out.split())
+    assert f"egress gateway image {GATEWAY} is older than this checkout" in output
+    assert "build-images.sh egress-gateway" in output
 
 
 def test_a_check_that_cannot_run_says_nothing(

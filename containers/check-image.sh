@@ -24,7 +24,13 @@ docker image inspect "$image" >/dev/null 2>&1 || exit 0
 
 if [ "$name" != sandbox ]; then
   is_stale "$name" || exit 0
-  printf '%q %s\n' "$PWD/build-images.sh" "$name"
+  # build-images.sh knows one tag for each image. Another one needs the image's own script.
+  own="$name/build.sh"
+  if [ -f "$own" ] && [ "$(sed -n 's/^TAG="${TAG:-\(.*\)}"$/\1/p' "$own")" != "$image" ]; then
+    printf 'TAG=%q %q\n' "$image" "$PWD/$own"
+  else
+    printf '%q %s\n' "$PWD/build-images.sh" "$name"
+  fi
   exit 3
 fi
 

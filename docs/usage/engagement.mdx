@@ -6,7 +6,7 @@ description: "Rules of engagement: what a scan may touch, when, and what is enfo
 An engagement policy is a YAML file with the rules agreed with the client. Give it with `--engagement`:
 
 ```bash
-./containers/egress-gateway/build.sh      # once, needs Docker Engine 26 or newer
+./containers/build-images.sh egress-gateway   # once, needs Docker Engine 26 or newer
 ai-raider -n --engagement ./engagement.yaml -t https://app.example.com
 ```
 

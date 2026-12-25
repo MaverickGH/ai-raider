@@ -4,8 +4,12 @@ The container that confines a sandbox to its engagement policy. AI-Raider starts
 when `--engagement` is given; you only build the image:
 
 ```bash
-./containers/egress-gateway/build.sh
+./containers/build-images.sh egress-gateway
 ```
+
+The image gets a label with a hash of its files. A scan under a policy warns when the checkout has
+newer ones. The base image is pinned by digest; to update it, take the digest of the tag's index
+(`docker buildx imagetools inspect python:3.12-alpine`), rebuild and run the live test below.
 
 - `gateway.py` runs in the container: nftables default deny, a DNS server that opens only
   checked addresses, and the relay that lets the host reach Caido in the sandbox.

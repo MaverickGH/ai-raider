@@ -97,6 +97,10 @@ _STARTING_S = 3600
 _DOCKER_ERRORS = (docker_errors.DockerException, RequestException)
 
 
+def gateway_image() -> str:
+    return os.environ.get(GATEWAY_IMAGE_ENV, "").strip() or DEFAULT_GATEWAY_IMAGE
+
+
 class EgressError(EngagementError):
     """Network enforcement is unavailable, so the scan must not start."""
 
@@ -172,7 +176,7 @@ class EgressStack:
 
     @property
     def image(self) -> str:
-        return os.environ.get(GATEWAY_IMAGE_ENV, "").strip() or DEFAULT_GATEWAY_IMAGE
+        return gateway_image()
 
     def start(self) -> None:
         """Create the networks and the gateway, or raise with nothing left behind."""
@@ -301,7 +305,7 @@ class EgressStack:
         except docker_errors.ImageNotFound:
             raise EgressError(
                 f"the egress gateway image {self.image} is missing. "
-                "Build it with ./containers/egress-gateway/build.sh"
+                "Build it with ./containers/build-images.sh egress-gateway"
             ) from None
 
     @staticmethod
