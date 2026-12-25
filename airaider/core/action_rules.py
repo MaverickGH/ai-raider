@@ -409,6 +409,8 @@ def _add_program(match: RuleMatch, name: str, args: list[str]) -> None:
         match.add(category, f"{name} {does}.", action)
     elif name in {"curl", "curlie", "wget", "http", "https", "xh", "xhs"}:
         _add_http_client(match, name, args)
+    elif name == "authn":
+        _add_session_helper(match, args)
     elif name in {"redis-cli", "aws", "kubectl", "mysqladmin", "ssh"}:
         _add_admin_client(match, name, args)
     else:
@@ -438,6 +440,19 @@ def _add_http_client(match: RuleMatch, name: str, args: list[str]) -> None:
             if arg.upper() in {"DELETE", "PUT", "PATCH"}:
                 _add_method(match, arg, args[index + 1 : index + 2])
                 break
+
+
+def _add_session_helper(match: RuleMatch, args: list[str]) -> None:
+    """``authn.py`` in the sandbox, which sends requests as a test identity."""
+    urls = [arg for arg in args if re.match(r"https?://", arg, re.IGNORECASE)]
+    for option, value in _parse_options(args, "iXHd")[0]:
+        # argparse takes -X=DELETE, and a long option by any clear beginning of its name.
+        if option == "X" or (option and "method".startswith(option)):
+            _add_method(match, value.removeprefix("="), urls)
+        elif (option == "H" or (len(option) > 1 and "header".startswith(option))) and (
+            found := _METHOD_HEADER_RE.search(value)
+        ):
+            _add_method(match, found[1], urls)
 
 
 def _add_admin_client(match: RuleMatch, name: str, args: list[str]) -> None:

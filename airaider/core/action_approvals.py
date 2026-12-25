@@ -27,7 +27,7 @@ import secrets
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -40,6 +40,7 @@ from litellm.exceptions import BadRequestError
 from openai.types.responses import ResponseOutputMessage
 
 from airaider.audit.calls import CHECKED_TOOLS, note_decision, note_start
+from airaider.authn.redaction import redact, redact_cut, redact_data
 from airaider.config import load_settings
 from airaider.config.models import (
     DEFAULT_MODEL_RETRY,
@@ -440,6 +441,17 @@ def _action_text(tool: str, args: dict[str, Any]) -> str:
     return f"{request}\n\n{args['body']}{cut}"
 
 
+def _masked(args: dict[str, Any], files: CommandFiles) -> tuple[dict[str, Any], CommandFiles]:
+    shown = redact_data(args)
+    if args.get("body_truncated"):
+        shown["body"] = redact_cut(str(args.get("body", "")))
+    texts = {
+        path: redact_cut(text) if path in files.truncated else redact(text)
+        for path, text in files.texts.items()
+    }
+    return shown, replace(files, texts=texts)
+
+
 _DECIDED_WITHOUT_PERSON = {"timed_out": "timeout", "blocked": "scan stopped"}
 
 
@@ -626,13 +638,16 @@ class ActionApprovalGuard:
         if tool == "exec_command":
             files = await command_files(context.get("sandbox_session"), args)
         rule = classify(tool, args, files.texts)
+        # The rules read the action as it is. Everyone else sees it without known secrets, and
+        # they are masked before anything is shortened.
+        shown, files = _masked(args, files)
         event: dict[str, Any] = {
             "approval_id": None,
             "agent_id": agent_id,
             "agent_name": getattr(coordinator, "names", {}).get(agent_id, agent_id),
             "tool": tool,
-            "summary": _summary(tool, args, files),
-            "arguments": args,
+            "summary": _summary(tool, shown, files),
+            "arguments": shown,
             "truncated": bool(args.get("body_truncated")),
             "risky": bool(rule.category),
             "category": rule.category or "safe",
@@ -644,7 +659,7 @@ class ActionApprovalGuard:
             "created_at": datetime.now(UTC).isoformat(),
         }
         try:
-            state = self._judge_state(context, tool, args, files)
+            state = redact_data(self._judge_state(context, tool, shown, files))
 
             async def unchanged() -> bool:
                 now = await command_files(context.get("sandbox_session"), args)

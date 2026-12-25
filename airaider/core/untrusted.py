@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
+from airaider.authn.redaction import redact
 from airaider.core.run_files import read_text, write_text
 from airaider.core.tool_wrapping import with_invoke
 
@@ -105,6 +106,9 @@ def run_marker(state_dir: Path) -> str:
         marker = ""
     if not _MARKER_RE.fullmatch(marker):
         marker = secrets.token_hex(16)
+        # Masking a short secret must not break the marks.
+        while redact(marker) != marker:
+            marker = secrets.token_hex(16)
         write_text(path, marker)
     return marker
 
@@ -119,7 +123,8 @@ def own_words(text: str) -> str:
     """Say that ``text``, returned as the whole result, is AI-Raider's and not a target's."""
     call = _call.get()
     if call is not None:
-        call.own.add(text)
+        # Results are masked before they are compared, so the masked text is its own as well.
+        call.own |= {text, redact(text)}
     return text
 
 
@@ -128,7 +133,7 @@ def add_notice(text: str) -> bool:
     call = _call.get()
     if call is None or "marker" not in _run:
         return False
-    call.notices.append(text)
+    call.notices.append(redact(text))
     return True
 
 

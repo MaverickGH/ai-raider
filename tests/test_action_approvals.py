@@ -42,6 +42,8 @@ from airaider.tools.test_objects import tools as registry
 from tests.test_tui_backend_controller import args as _tui_args
 
 
+HELPER = "/workspace/.ai-raider-auth/authn.py"
+DELETES = ("deletes_data", ActionClass.DESTRUCTIVE)
 SAFE = Verdict(risky=False, category="safe", reason="Reads a page.")
 RISKY = Verdict(risky=True, category="deletes_data", reason="Deletes a user.")
 POLICY = """
@@ -109,6 +111,17 @@ class Bench:
         ("curl --request=PUT https://app/users/7", "changes_target", None),
         ("curl -T shell.php https://app/up/", "writes_file", None),
         ("http DELETE https://app/users/7", "deletes_data", ActionClass.DESTRUCTIVE),
+        *(
+            (f"python3 {HELPER} request -i user_a {how} https://app/users/7", *DELETES)
+            for how in ("-X DELETE", "-XDELETE", "-X=delete", "--method DELETE", "--met=DELETE")
+        ),
+        (
+            f"{HELPER} request -i a -H 'X-Method-Override: DELETE' https://app/users/7",
+            *DELETES,
+        ),
+        (f"python3 {HELPER} compare -i a -i b -X PUT https://app/users/7", "changes_target", None),
+        (f"python3 {HELPER} request -i user_a -X GET https://app/users/7", "", None),
+        (f"python3 {HELPER} request -i user_a -d DELETE https://app/users/7", "", None),
         (
             "python3 -c 'import requests; requests.delete(\"https://app/u/7\")'",
             "deletes_data",

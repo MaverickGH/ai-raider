@@ -41,7 +41,7 @@ Agents register what they create on the target, such as an account or a record. 
 ## How the decision is made
 
 1. **Engagement policy.** An action of a class in `forbidden_actions` is refused. Nobody can approve it, and this holds in every mode.
-2. **Rules** recognize obvious forms: password guessing and load tools, `sqlmap --dump`, HTTP `DELETE`, `PUT` and `PATCH` on objects the test did not register, `DROP TABLE` and similar. They look behind wrappers such as `sudo` or `xargs` and into substitutions, here-documents and the shell scripts a command runs. If a command cannot be parsed, naming a known tool is enough for a match.
+2. **Rules** recognize obvious forms: password guessing and load tools, `sqlmap --dump`, HTTP `DELETE`, `PUT` and `PATCH` on objects the test did not register, `DROP TABLE` and similar. They look behind wrappers such as `sudo` or `xargs` and into substitutions, here-documents and the shell scripts a command runs. Requests sent with the session helper `authn.py` count like `curl`. If a command cannot be parsed, naming a known tool is enough for a match.
 3. **A model** judges what is left. It sees the command or request, the text of script files the command names, the agent's task and the targets. It does not see header values. That content can come from the target, so the model gets it marked as data.
 
 If the model fails, gives a malformed answer or takes longer than 2 minutes, the action is blocked. A request body over 64 KB cannot be checked in full, so it is blocked, or in `ask` mode it can only be denied.

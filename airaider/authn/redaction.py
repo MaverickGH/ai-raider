@@ -58,30 +58,39 @@ def _specific(value: str) -> bool:
     return len(value) >= _MIN_SPECIFIC and any(not char.isalpha() for char in value)
 
 
+def _escape_char(char: str) -> str:
+    """A character of an escape sequence, as it is or URL-encoded together with the text."""
+    return f"(?:{re.escape(char)}|(?i:%(?:25)*{ord(char):02x}))"
+
+
 def _char_pattern(char: str) -> str:
     """Every way one special character is commonly written inside encoded text."""
     if char.isascii() and char.isalnum():
         return char
     units = char.encode("utf-16-be", "surrogatepass")
-    escaped = "".join(rf"\\+u{units[index : index + 2].hex()}" for index in range(0, len(units), 2))
+    back, ampersand, hash_, end = map(_escape_char, "\\&#;")
+    entity = f"{ampersand}(?:amp{end})*"
+    escaped = "".join(
+        rf"{back}+u{units[index : index + 2].hex()}" for index in range(0, len(units), 2)
+    )
     options = [
-        # JSON escapes quotes, slashes and backslashes, once per level of nesting.
-        rf"\\*{re.escape(char)}",
-        # %26, and %2526 or &amp;amp; when text that was already encoded is encoded again.
-        f"(?i:{_percent(char).replace('%', '%(?:25)*')})",
+        # JSON escapes quotes, slashes and backslashes, once per level of nesting. Text that
+        # was escaped can then be URL-encoded: %26, and %2526 when that happened twice.
+        f"{back}*(?:{re.escape(char)}|(?i:{_percent(char).replace('%', '%(?:25)*')}))",
         f"(?i:{escaped})",
-        f"&(?:amp;)*#0*{ord(char)};",
-        f"(?i:&(?:amp;)*#x0*{ord(char):x};)",
+        # &#39; and &amp;#39;
+        f"{entity}{hash_}0*{ord(char)}{end}",
+        f"(?i:{entity}{hash_}x0*{ord(char):x}{end})",
     ]
     if char == " ":
         options.append(r"\+")
     if char in _HTML_NAMES:
-        options.append(_HTML_NAMES[char].replace("&", "&(?:amp;)*", 1))
+        options.append(f"{entity}{_HTML_NAMES[char][1:-1]}{end}")
     if char == "'":
         # How a shell writes a quote inside a quoted string.
-        options[:0] = [r"'\\''", "'\"'\"'"]
+        options[:0] = ["".join(map(_escape_char, quote)) for quote in ("'\\''", "'\"'\"'")]
     if char in _JSON_ESCAPES:
-        options.append(rf"\\+{_JSON_ESCAPES[char]}")
+        options.append(rf"{back}+{_JSON_ESCAPES[char]}")
     return f"(?:{'|'.join(options)})"
 
 
@@ -150,6 +159,17 @@ class Redactor:
     def redact(self, text: str) -> str:
         for entry in self._entries:
             text = entry.apply(text)
+        return text
+
+    def redact_cut(self, text: str) -> str:
+        """Mask a text that was cut at its end, where only the start of a secret may be left."""
+        text = self.redact(text)
+        for entry in self._entries:
+            for form in (entry.value, *entry.literals):
+                longest = min(len(form) - 1, len(text))
+                for size in range(longest, MIN_SECRET_LENGTH - 1, -1):
+                    if text.endswith(form[:size]):
+                        return f"{text[:-size]}{entry.marker}"
         return text
 
     def redact_data(self, value: Any) -> Any:
@@ -231,6 +251,10 @@ def clear_secrets() -> None:
 
 def redact(text: str) -> str:
     return _active.redact(text)
+
+
+def redact_cut(text: str) -> str:
+    return _active.redact_cut(text)
 
 
 def redact_data(value: Any) -> Any:
