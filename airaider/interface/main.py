@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
+from airaider.authn.redaction import redact
 from airaider.config import codex, load_settings, persist_current
 from airaider.core.paths import run_dir_for
 from airaider.interface.cli_args import FAIL_ON_SEVERITIES, parse_arguments
@@ -33,6 +34,7 @@ from airaider.interface.scan_setup import (
     prepare_run,
     telemetry_start,
 )
+from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.interface.update_check import (
     is_binary_install,
     notify_update,
@@ -44,6 +46,7 @@ from airaider.interface.utils import (
     build_final_stats_text,
 )
 from airaider.llm.warmup import start_import_warmup, wait_for_import_warmup
+from airaider.report.i18n import t
 from airaider.telemetry import posthog, report_error, scarf, set_scan_phase
 from airaider.telemetry.logging import configure_dependency_logging
 
@@ -264,6 +267,31 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
         raise ModelConnectionError(raw_model, exc) from exc
 
 
+def _authentication_text(record: dict[str, Any]) -> Text:
+    """Why a finished scan is still not a clean one: test identities that did not work."""
+    from airaider.report.authentication import (
+        gap_lines,
+        is_incomplete,
+        problem_lines,
+        warning_texts,
+    )
+
+    text = Text()
+    if is_incomplete(record):
+        text.append(t("auth_incomplete"), style="bold #eab308")
+        text.append(f"\n{t('auth_incomplete_text')}")
+    for title, lines in (
+        ("", problem_lines(record)),
+        (t("auth_gaps_title"), gap_lines(record)),
+        (t("auth_same_title"), warning_texts(record)),
+    ):
+        if lines and title:
+            text.append(f"{chr(10) if text.plain else ''}{title}:")
+        for line in lines:
+            text.append(f"\n- {sanitize_terminal_text(redact(line))}")
+    return text
+
+
 def display_completion_message(args: argparse.Namespace, results_path: Path) -> None:
     from airaider.report.state import get_global_report_state
 
@@ -283,6 +311,11 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
         completion_text.append(f"\n\n{pause_notice(args, report_state.run_record)}")
     else:
         completion_text.append("SESSION ENDED", style="bold #eab308")
+
+    warnings = _authentication_text(report_state.run_record if report_state else {})
+    if warnings.plain:
+        completion_text.append("\n\n")
+        completion_text.append_text(warnings)
 
     target_text = Text()
     target_text.append("Target", style="dim")
@@ -326,7 +359,7 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
 
     panel_content = Text.assemble(*panel_parts)
 
-    border_style = "#22c55e" if scan_completed else "#eab308"
+    border_style = "#22c55e" if scan_completed and not warnings.plain else "#eab308"
 
     panel = Panel(
         panel_content,

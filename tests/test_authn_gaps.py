@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -13,7 +15,7 @@ from airaider.authn.manager import AuthManager
 from airaider.authn.profile import load_profile
 from airaider.authn.redaction import clear_secrets
 from airaider.config import loader
-from airaider.interface.main import _scan_exit_code
+from airaider.interface.main import _scan_exit_code, display_completion_message
 from airaider.report.audit import AuditContext, authentication_blocks
 from airaider.report.authentication import authentication_notice, in_gap
 from airaider.report.i18n import set_report_lang
@@ -328,3 +330,30 @@ def _lost(app: AuthApp, tmp_path: Path) -> ReportState:
     app.failures["alice"] = 99
     manager.refresh("user_a")
     return _state()
+
+
+def test_terminal_does_not_look_clean_after_a_lost_login(
+    app: AuthApp, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = _lost(app, tmp_path)
+    args = argparse.Namespace(
+        targets_info=[{"original": app.url}], run_name="gap-run", non_interactive=True
+    )
+    display_completion_message(args, state.get_run_dir())
+    output = " ".join(capsys.readouterr().out.replace("│", " ").split())
+    assert "Authenticated coverage is incomplete" in output
+    assert "user_a: the session was lost during the scan" in output
+
+
+def test_notification_does_not_look_clean_after_a_lost_login(app: AuthApp, tmp_path: Path) -> None:
+    file = Path(__file__).parents[1] / "scripts" / "notify.py"
+    spec = importlib.util.spec_from_file_location("notify", file)
+    assert spec is not None
+    assert spec.loader is not None
+    notify = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(notify)
+    state = _lost(app, tmp_path)
+    text = notify.render_text(notify.summarize(state.get_run_dir()))
+    assert "Authenticated coverage is INCOMPLETE (user_a)" in text
+    (state.get_run_dir() / "run.json").write_text('{"status": "completed"}', encoding="utf-8")
+    assert "INCOMPLETE" not in notify.render_text(notify.summarize(state.get_run_dir()))

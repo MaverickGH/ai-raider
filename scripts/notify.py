@@ -81,6 +81,24 @@ def _severity_of(report: dict[str, Any]) -> str:
     return sev if sev in SEVERITY_RANK else "info"
 
 
+def _authentication_note(block: Any) -> str:
+    """Why a scan without findings may still not be clean; empty if every login worked."""
+    if not isinstance(block, dict) or block.get("complete") is True:
+        return ""
+    names = {
+        str(item.get("identity"))
+        for key in ("problems", "earlier_problems", "gaps")
+        for item in block.get(key) or []
+        if isinstance(item, dict)
+        and (item.get("unrepeated") if key == "gaps" else item.get("problem") != "unused")
+    }
+    who = f" ({', '.join(sorted(names))})" if names else ""
+    return (
+        f"Authenticated coverage is INCOMPLETE{who}: test identities did not work for the "
+        "whole scan, so missing findings do not mean the target is secure"
+    )
+
+
 def summarize(run_dir: Path) -> dict[str, Any]:
     """Build a structured summary from a run directory's artifacts."""
     run = _load_json(run_dir / "run.json", {})
@@ -109,6 +127,7 @@ def summarize(run_dir: Path) -> dict[str, Any]:
         key=lambda r: (SEVERITY_RANK[_severity_of(r)], str(r.get("timestamp", ""))),
     )
     return {
+        "authentication": _authentication_note(run.get("authentication")),
         "run_name": run.get("run_name") or run.get("run_id") or run_dir.name,
         "status": run.get("status", "unknown"),
         "scan_mode": run.get("scan_mode"),
@@ -137,6 +156,8 @@ def render_text(summary: dict[str, Any], top: int = 10) -> str:
     lines = [
         f"AiRaider scan *{summary['run_name']}* — status: {summary['status']}",
     ]
+    if summary["authentication"]:
+        lines.append(f"⚠️ {summary['authentication']}")
     if summary["targets"]:
         shown = ", ".join(summary["targets"][:5])
         more = "" if len(summary["targets"]) <= 5 else f" (+{len(summary['targets']) - 5} more)"
@@ -326,6 +347,8 @@ def main() -> int:
         threshold = SEVERITY_RANK[args.min_severity]
         if highest is None or SEVERITY_RANK[highest] > threshold:
             print(f"below --min-severity {args.min_severity}; nothing to send")
+            if summary["authentication"]:
+                print(summary["authentication"], file=sys.stderr)
             return 0
 
     sent_webhook = send_webhook(summary, dry_run=args.dry_run)
