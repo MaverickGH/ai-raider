@@ -5,22 +5,44 @@
 #   ./containers/build-sandbox.sh           default image, on top of the upstream sandbox
 #   ./containers/build-sandbox.sh --full    the same tools from Kali packages, without the
 #                                           upstream image (several GB, slow)
+#   ./containers/build-sandbox.sh --tools   the default image plus client tools for internal
+#                                           networks, cloud accounts and Opengrep, as a
+#                                           second image whose tag ends in -tools
+#
+# --tools passes further arguments to docker build, for example --build-arg WITH_GCLOUD=0
+# (see containers/Dockerfile.tools). It builds the default image first if that is missing;
+# BASE_IMAGE names another one to build on.
 #
 # TAG names the result. The default is what the program looks for
 # (AIRAIDER_IMAGE in airaider/config/settings.py).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+given_tag="${TAG:-}"
 TAG="${TAG:-ai-raider-sandbox:0.1.0}"
 
-case "${1:-}" in
+option="${1:-}"
+case "$option" in
   "")
     docker build -f containers/Dockerfile.airaider -t "$TAG" containers/
     ;;
   --full)
     docker build -f containers/Dockerfile -t "$TAG" .
     ;;
+  --tools)
+    shift
+    base="${BASE_IMAGE:-}"
+    if [ -z "$base" ]; then
+      base="$(sed -n 's/^TAG="${TAG:-\(.*\)}"$/\1/p' containers/build-sandbox.sh)"
+      if ! docker image inspect "$base" >/dev/null 2>&1; then
+        TAG="$base" ./containers/build-sandbox.sh
+      fi
+    fi
+    TAG="${given_tag:-$base-tools}"
+    docker build -f containers/Dockerfile.tools --build-arg BASE_IMAGE="$base" "$@" \
+      -t "$TAG" containers/
+    ;;
   *)
-    sed -n '2,10p' "$0" >&2
+    sed -n '2,19p' "$0" >&2
     exit 2
     ;;
 esac

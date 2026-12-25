@@ -161,6 +161,55 @@ def test_an_unknown_build_option_builds_nothing(tmp_path: Path) -> None:
     assert _run(script, "--ful", tmp_path=tmp_path) == (2, [])
 
 
+_TOOLS = "build -f containers/Dockerfile.tools --build-arg BASE_IMAGE="
+
+
+@needs_bash
+def test_the_tools_variant_is_a_second_image_on_the_default_one(tmp_path: Path) -> None:
+    script = _containers(tmp_path) / "build-sandbox.sh"
+    base = f"build -f containers/Dockerfile.airaider -t {DEFAULT} containers/"
+    tools = f"{_TOOLS}{DEFAULT} -t {DEFAULT}-tools containers/"
+
+    assert _run(script, "--tools", tmp_path=tmp_path, present=DEFAULT) == (0, [tools])
+    assert _run(script, "--tools", tmp_path=tmp_path) == (0, [base, tools])
+
+
+@needs_bash
+def test_the_tools_variant_takes_a_tag_a_base_and_build_arguments(tmp_path: Path) -> None:
+    script = _containers(tmp_path) / "build-sandbox.sh"
+
+    # The tag names the variant, not the default image built on the way.
+    assert _run(script, "--tools", tmp_path=tmp_path, TAG="mine:1")[1] == [
+        f"build -f containers/Dockerfile.airaider -t {DEFAULT} containers/",
+        f"{_TOOLS}{DEFAULT} -t mine:1 containers/",
+    ]
+    assert _run(
+        script, "--tools", "--build-arg", "WITH_GCLOUD=0", tmp_path=tmp_path, BASE_IMAGE="own:2"
+    ) == (0, [f"{_TOOLS}own:2 --build-arg WITH_GCLOUD=0 -t own:2-tools containers/"])
+
+
+def test_the_tools_variant_downloads_only_checked_files() -> None:
+    dockerfile = _read("containers/Dockerfile.tools")
+
+    downloads = re.findall(r'curl -fsSL "https://', dockerfile)
+    assert downloads
+    assert len(downloads) == len(re.findall(r"\| sha256sum -c -", dockerfile))
+    for lock in (ROOT / "containers/tools").glob("*.txt"):
+        requirements = re.split(r"\n(?=\S)", lock.read_text(encoding="utf-8").strip())
+        assert requirements, lock.name
+        for requirement in requirements:
+            assert "--hash=sha256:" in requirement, (lock.name, requirement[:80])
+
+
+def test_every_lock_file_has_its_source_and_is_installed() -> None:
+    dockerfile = _read("containers/Dockerfile.tools")
+    folder = ROOT / "containers/tools"
+
+    locks = {path.stem for path in folder.glob("*.txt")}
+    assert locks == {path.stem for path in folder.glob("*.in")}
+    assert locks == set(re.findall(r"install-env\.sh (\S+) /req/\1\.txt", dockerfile))
+
+
 def test_the_kali_image_installs_no_floating_versions() -> None:
     dockerfile = _read("containers/Dockerfile")
 
@@ -221,6 +270,10 @@ def test_the_build_command_names_the_script_and_a_custom_tag() -> None:
 
     assert build_command(DEFAULT) == script
     assert build_command("ai-raider-sandbox:mine") == f"TAG=ai-raider-sandbox:mine {script}"
+    assert build_command(f"{DEFAULT}-tools") == f"{script} --tools"
+    assert build_command("ai-raider-sandbox:my-tools") == (
+        f"TAG=ai-raider-sandbox:my-tools {script} --tools"
+    )
 
 
 def test_a_packaged_install_is_sent_to_the_repository(

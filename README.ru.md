@@ -68,6 +68,7 @@ ai-raider -n -t ./путь-к-приложению --scan-mode quick
 # свой sandbox-образ:
 ./containers/build-sandbox.sh          # быстрая сборка на базе upstream-образа, закреплённого по дайджесту
 ./containers/build-sandbox.sh --full   # полностью независимый из Kali-Dockerfile (долго)
+./containers/build-sandbox.sh --tools  # образ побольше: инструменты для внутренних сетей и облаков
 ```
 
 ## Ключ через Keychain (macOS)

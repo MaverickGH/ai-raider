@@ -10,6 +10,8 @@ from airaider.config.settings import RuntimeSettings
 
 # Repository of each such image, and the script under containers/ that builds it.
 _BUILD_SCRIPTS = {"ai-raider-sandbox": "build-sandbox.sh"}
+# Ending of the tag of the variant that ``build-sandbox.sh --tools`` builds.
+_TOOLS_SUFFIX = "-tools"
 _SOURCE_URL = "https://github.com/MaverickGH/ai-raider"
 
 
@@ -49,7 +51,11 @@ def build_command(image: str) -> str:
     else:
         # A packaged binary has no build files next to it.
         command = f"git clone {_SOURCE_URL} && ./ai-raider/containers/{script}"
-    if image == RuntimeSettings.model_fields["image"].default:
+    default = RuntimeSettings.model_fields["image"].default
+    if image.endswith(_TOOLS_SUFFIX):
+        command += " --tools"
+        default += _TOOLS_SUFFIX
+    if image == default:
         return command
     before, separator, last = command.rpartition(" && ")
     return f"{before}{separator}TAG={shlex.quote(image)} {last}"

@@ -31,6 +31,10 @@ All notable changes to this project are documented here. The format follows
   `ai-raider-sandbox:0.1.0` locally, which the program uses by default. The action could not run
   on a clean runner before. A missing image stops the scan with the build command instead of
   asking Docker Hub for it. `containers/build-images.sh` builds every image of the project.
+- Optional sandbox image with tools for internal networks, Active Directory and cloud accounts,
+  and Opengrep: `./containers/build-sandbox.sh --tools`. Versions are pinned and checksums
+  verified. Skills check that a tool exists, and a check whose tool is missing is recorded as
+  "not tested: tool unavailable"; the coverage ledger refuses to close it as clean.
 - `--budget-policy pause` parks every agent at `--max-budget` instead of ending the scan, and
   a scan whose LLM account runs out of quota or credits pauses instead of failing. Headless
   runs end with status `paused`, exit code `1` and a resume command.

@@ -1,0 +1,3 @@
+impacket==0.13.1
+ldapdomaindump==0.10.0
+pyyaml==6.0.3

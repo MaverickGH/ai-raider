@@ -68,6 +68,7 @@ ai-raider -n -t ./path-to-app --scan-mode quick
 # own sandbox image:
 ./containers/build-sandbox.sh          # fast build on top of the upstream image, pinned by digest
 ./containers/build-sandbox.sh --full   # fully independent from the Kali Dockerfile (slow)
+./containers/build-sandbox.sh --tools  # optional larger image: internal network and cloud tools
 ```
 
 ## Config via .env or Keychain
