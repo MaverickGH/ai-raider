@@ -335,8 +335,7 @@ class ReportState:
                 self.end_time = data["end_time"]
             scan_results = data.get("scan_results")
             if isinstance(scan_results, dict):
-                self.scan_results = scan_results
-                self.final_scan_result = self._format_final_scan_result(scan_results)
+                self._keep_scan_results(scan_results)
             self._hydrate_llm_usage(data.get("llm_usage"))
             self._telemetry_llm_usage_baseline = self._build_llm_usage_record()
             logger.info("report state hydrated run.json from %s", run_dir)
@@ -849,18 +848,16 @@ class ReportState:
         technical_analysis: str,
         recommendations: str,
     ) -> None:
-        self.scan_results = {
-            "scan_completed": True,
-            "executive_summary": executive_summary.strip(),
-            "methodology": methodology.strip(),
-            "technical_analysis": technical_analysis.strip(),
-            "recommendations": recommendations.strip(),
-            "success": True,
-        }
-        self.scan_results = writable(self.scan_results)
-
-        self.final_scan_result = self._format_final_scan_result(self.scan_results)
-        self.run_record["scan_results"] = self.scan_results
+        self._keep_scan_results(
+            {
+                "scan_completed": True,
+                "executive_summary": executive_summary.strip(),
+                "methodology": methodology.strip(),
+                "technical_analysis": technical_analysis.strip(),
+                "recommendations": recommendations.strip(),
+                "success": True,
+            }
+        )
 
         logger.info("Updated scan final fields")
         self.save_run_data(mark_complete=True)
@@ -953,9 +950,7 @@ class ReportState:
         notice = f"**{t('results_incomplete')}**"
         if self.scan_results:
             summary = f"{notice}\n\n{self.scan_results.get('executive_summary', '')}"
-            self.scan_results = {**self.scan_results, "executive_summary": summary}
-            self.run_record["scan_results"] = self.scan_results
-            self.final_scan_result = self._format_final_scan_result(self.scan_results)
+            self._keep_scan_results({**self.scan_results, "executive_summary": summary})
         else:
             self.final_scan_result = f"{notice}\n"
         self.run_record["status"] = "failed"
@@ -991,6 +986,12 @@ class ReportState:
             if reason := STATUS_REASONS.get(str(final)):
                 self.run_record["stop"] = {"reason": reason, "detail": ""}
         self.save_run_data(status=status)
+
+    def _keep_scan_results(self, scan_results: dict[str, Any]) -> None:
+        """Mask what the agent wrote once, here, so that no reader has to think of it."""
+        self.scan_results = redact_data(writable(scan_results))
+        self.final_scan_result = self._format_final_scan_result(self.scan_results)
+        self.run_record["scan_results"] = self.scan_results
 
     def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
         return f"""# Executive Summary

@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from airaider.authn.redaction import redact, redact_data
 from airaider.config import load_settings
 from airaider.config.models import is_recommended_or_frontier_model
 from airaider.config.settings import DEFAULT_MAX_TURNS
@@ -180,7 +181,7 @@ class TuiController:
         self.messages.append(
             {
                 "id": f"message-{self._next_message_id}",
-                "text": sanitize_terminal_text(text),
+                "text": sanitize_terminal_text(redact(text)),
                 "level": sanitize_terminal_text(level),
             }
         )
@@ -216,7 +217,7 @@ class TuiController:
             "pending_mount": self.pending_workspace_mount or "",
             "pending_approvals": approvals[:8],
             "pending_approval_count": len(approvals),
-            "instruction": terminal_projection(self.instruction, max_string=2 * 1024),
+            "instruction": terminal_projection(redact_data(self.instruction), max_string=2 * 1024),
             "scan_mode": self.scan_mode,
             "max_budget_usd": self.max_budget_usd,
             "max_turns": self.max_turns,
@@ -247,7 +248,7 @@ class TuiController:
             ],
             "viewer_status": self.viewer_status,
             "viewer_url": terminal_projection(self.viewer_url, max_string=1024),
-            "error": terminal_projection(self.error, max_string=2 * 1024),
+            "error": terminal_projection(redact_data(self.error), max_string=2 * 1024),
         }
         return bounded_state_projection(state)
 

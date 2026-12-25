@@ -10,8 +10,10 @@ import functools
 import signal
 import sys
 import threading
+import traceback
 from collections.abc import Callable
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 from rich.console import Console
@@ -474,11 +476,18 @@ def _finish_step(step: Callable[[], list[str]]) -> None:
         messages = step()
     except Exception as exc:
         logger.exception("a step after the scan failed")
-        messages = [f"WARNING: a step after the scan failed: {exc}"]
+        messages = [redact(f"WARNING: a step after the scan failed: {exc}")]
     for message in messages:
         # The terminal may be closed by now.
         with contextlib.suppress(OSError, ValueError):
             Console().print(message, markup=False, highlight=False, soft_wrap=True)
+
+
+def _print_masked_traceback(
+    kind: type[BaseException], exc: BaseException, trace: TracebackType | None
+) -> None:
+    """The last output of a crash. A provider's error can quote what an agent sent."""
+    sys.stderr.write(redact("".join(traceback.format_exception(kind, exc, trace))))
 
 
 def _stop_on_signals() -> None:
@@ -690,6 +699,8 @@ def main() -> None:
 
     from airaider.authn.run import activate_auth
 
+    # From here on the scan knows secrets.
+    sys.excepthook = _print_masked_traceback
     activate_auth(args)
 
     if getattr(args, "retest_login_failed", None):

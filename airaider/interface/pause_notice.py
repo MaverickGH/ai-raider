@@ -5,6 +5,7 @@ from __future__ import annotations
 import shlex
 from typing import TYPE_CHECKING, Any
 
+from airaider.authn.redaction import redact
 from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.report.unfinished import unfinished_line
 
@@ -47,7 +48,7 @@ def stop_notice(run_record: Mapping[str, Any]) -> str | None:
     stop = run_record.get("stop")
     stop = stop if isinstance(stop, dict) else {}
     lines = [line]
-    if detail := " ".join(str(stop.get("detail") or "").split()):
+    if detail := " ".join(redact(str(stop.get("detail") or "")).split()):
         lines.append(sanitize_terminal_text(detail[:300]))
     if stop.get("reason") in ("budget_unknown", "budget_exceeded"):
         reason = "budget" if stop["reason"] == "budget_exceeded" else "budget_unknown"
@@ -83,7 +84,7 @@ def pause_notice(args: argparse.Namespace, run_record: Mapping[str, Any]) -> str
     pause = pause if isinstance(pause, dict) else {}
     reason = str(pause.get("reason") or "")
     cause, action = _CAUSES.get(reason, ("The scan is paused.", "Fix the cause"))
-    detail = " ".join(str(pause.get("detail") or "").split())
+    detail = " ".join(redact(str(pause.get("detail") or "")).split())
     lines = [cause]
     if detail and reason == "budget_unknown":
         lines.append(detail)

@@ -12,6 +12,7 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.text import Text
 
+from airaider.authn.redaction import redact
 from airaider.config import load_settings
 from airaider.config.settings import DEFAULT_MAX_TURNS
 from airaider.core.action_approvals import held_back_actions
@@ -244,7 +245,9 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
 
     except Exception as e:
         problem = Text("Error during penetration test: ", style="bold red")
-        console.print(problem.append(sanitize_terminal_block(e), style="not bold default"))
+        console.print(
+            problem.append(sanitize_terminal_block(redact(str(e))), style="not bold default")
+        )
         raise
 
     if held := held_back_actions(report_state.run_record):

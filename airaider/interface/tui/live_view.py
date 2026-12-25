@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
 from agents.tool import ToolOutputImage
 
+from airaider.authn.redaction import redact, redact_cut, redact_data
 from airaider.core.paths import runtime_state_dir
 from airaider.core.run_files import read_text
 from airaider.core.untrusted import unwrap
@@ -20,11 +21,19 @@ from airaider.tools.mcp import resolve_mcp_call
 
 
 class TuiLiveView:
+    """What the agents did, as the terminal shows it.
+
+    Known secrets are masked when an event is taken in, so nothing that reads the events
+    or shortens them can show one.
+    """
+
     def __init__(self) -> None:
         self.agents: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
         self._next_event_id = 1
         self._open_assistant_event_by_agent: dict[str, dict[str, Any]] = {}
+        # A secret can arrive in pieces, so the whole message is masked again for each.
+        self._streamed_text: dict[str, str] = {}
         self._tool_event_by_agent_and_call_id: dict[tuple[str, str], dict[str, Any]] = {}
         self._user_instruction: str | None = None
         self._user_instruction_at: str | None = None
@@ -83,7 +92,7 @@ class TuiLiveView:
             "chat",
             {
                 "role": "user",
-                "content": self._user_instruction,
+                "content": redact(self._user_instruction),
                 "metadata": {"source": "user_instruction"},
             },
             timestamp=self._user_instruction_at,
@@ -165,6 +174,7 @@ class TuiLiveView:
         status: str | None = None,
         error_message: str | None = None,
     ) -> None:
+        name, error_message = redact_data((name, error_message))
         now = datetime.now(UTC).isoformat()
         current = self.agents.setdefault(
             agent_id,
@@ -193,7 +203,9 @@ class TuiLiveView:
             "chat",
             {
                 "role": "assistant",
-                "content": (f"An error occurred: {error}\nI'm now waiting for new instructions."),
+                "content": redact(
+                    f"An error occurred: {error}\nI'm now waiting for new instructions."
+                ),
                 "metadata": {"source": "agent_error"},
             },
         )
@@ -204,7 +216,7 @@ class TuiLiveView:
             "chat",
             {
                 "role": "user",
-                "content": content,
+                "content": redact(content),
                 "metadata": {"source": "tui_user"},
             },
         )
@@ -264,7 +276,7 @@ class TuiLiveView:
                 "chat",
                 {
                     "role": role,
-                    "content": content,
+                    "content": redact(content),
                     "metadata": {"source": "sdk_session"},
                 },
                 timestamp=timestamp,
@@ -298,6 +310,13 @@ class TuiLiveView:
         if not content:
             return
         existing = self._open_assistant_event_by_agent.get(agent_id)
+        if final:
+            self._streamed_text.pop(agent_id, None)
+            content = redact(content)
+        else:
+            received = self._streamed_text.get(agent_id, "") if existing is not None else ""
+            self._streamed_text[agent_id] = received + content
+            content = redact_cut(received + content)
         if existing is None:
             event = self._append_event(
                 agent_id,
@@ -313,12 +332,10 @@ class TuiLiveView:
             return
 
         data = existing["data"]
+        data["content"] = content
         if final:
-            data["content"] = content
             data["metadata"]["streaming"] = False
             self._open_assistant_event_by_agent.pop(agent_id, None)
-        else:
-            data["content"] = f"{data.get('content', '')}{content}"
         self._bump_event(existing)
 
     def _record_tool_call(self, agent_id: str, item: Any) -> None:
@@ -331,6 +348,7 @@ class TuiLiveView:
         *,
         timestamp: str | None = None,
     ) -> None:
+        call = {**call, "args": redact_data(call["args"])}
         call_id = call["call_id"]
         event_key = (agent_id, call_id)
         existing = self._tool_event_by_agent_and_call_id.get(event_key)
@@ -381,7 +399,7 @@ class TuiLiveView:
             )
             self._tool_event_by_agent_and_call_id[event_key] = event
 
-        result = _normalize_image_result(_parse_json_value(unwrap(output["output"])))
+        result = redact_data(_normalize_image_result(_parse_json_value(unwrap(output["output"]))))
         event["data"]["result"] = result
         event["data"]["status"] = _tool_status_from_result(result)
         self._bump_event(event, timestamp=timestamp)

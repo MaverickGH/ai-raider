@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from airaider.authn.redaction import redact, redact_data
 from airaider.interface.tui.live_view import TuiLiveView as BaseLiveView
 
 
@@ -26,7 +27,7 @@ class TuiLiveView(BaseLiveView):
             "chat",
             {
                 "role": "assistant",
-                "content": content,
+                "content": redact(content),
                 "metadata": {"source": "action_approval"},
             },
         )
@@ -40,6 +41,7 @@ class TuiLiveView(BaseLiveView):
         status: str | None = None,
         error_message: str | None = None,
     ) -> bool:
+        name, error_message = redact_data((name, error_message))
         now = datetime.now(UTC).isoformat()
         current = self.agents.get(agent_id)
         if current is None:
