@@ -238,10 +238,14 @@ def _check_host_config(args: argparse.Namespace, roots: list[Path]) -> list[str]
         )
         if (path.exists() or path.is_symlink()) and inside(roots, path)
     ]
+    return _refuse_or_warn(args, found, "Keep it outside the checkout")
+
+
+def _refuse_or_warn(args: argparse.Namespace, found: list[str], advice: str) -> list[str]:
+    """Stop for what the change controls, or list it when the operator accepted all of it."""
     if found and not getattr(args, "trust_config_from_change", False):
         raise ChangeTrustError(
-            "; ".join(found)
-            + f". Keep it outside the checkout. {OVERRIDE_FLAG} uses it anyway; only pass that "
+            f"{'; '.join(found)}. {advice}. {OVERRIDE_FLAG} uses it anyway; only pass that "
             "when you have reviewed every version of the change yourself."
         )
     return [f"WARNING: {problem}. Used because of {OVERRIDE_FLAG}." for problem in found]
@@ -262,12 +266,12 @@ def check_auth_profile(
             return []
         roots = _roots(args)
     profile = Path(named)
-    trusted = bool(getattr(args, "trust_config_from_change", False))
     where = "lies inside the change under test. Its author can edit it, and"
     found: list[str] = []
     if inside(roots, profile):
         found.append(f"the auth profile {profile} {where} it can start programs on this machine")
-    if trusted or not found:
+    # A profile from the change is not even read, unless the operator accepts it.
+    if not found or getattr(args, "trust_config_from_change", False):
         try:
             uses = host_uses(profile)
         except ProfileError as exc:
@@ -285,14 +289,12 @@ def check_auth_profile(
             "magic_link_command), which can execute files of the change under test"
             for name in uses.commands
         ]
-    if found and not trusted:
-        raise ChangeTrustError(
-            "; ".join(found)
-            + ". Keep the files outside the checkout, and use totp, a password or an imported "
-            f"session instead of a command. {OVERRIDE_FLAG} uses all of it anyway; only pass "
-            "that when you have reviewed every version of the change yourself."
-        )
-    return [f"WARNING: {problem}. Used because of {OVERRIDE_FLAG}." for problem in found]
+    return _refuse_or_warn(
+        args,
+        found,
+        "Keep the files outside the checkout, and use totp, a password or an imported session "
+        "instead of a command",
+    )
 
 
 def _isolate_mcp_servers(args: argparse.Namespace, roots: list[Path]) -> list[str]:
