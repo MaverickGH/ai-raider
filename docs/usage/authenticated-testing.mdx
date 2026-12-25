@@ -13,7 +13,7 @@ ai-raider -n --auth-profile auth.yaml --target https://staging.example.com
 `auth-check` tries every identity without a scan, a sandbox or an LLM. It is not `ai-raider auth`, which signs in to a model provider.
 
 <Warning>
-Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test. In a [scan of a pull request](/usage/findings-lifecycle#what-else-a-pull-request-can-influence), `ai-raider` and `auth-check` refuse a profile or a secret file that lies inside the change, and every `otp_command` and `magic_link_command`: nobody can tell from outside which files a command will run.
+Use accounts made for the test, never personal or production administrator accounts. The profile can run commands on your machine (`otp_command`), so treat it like a script: do not take it from the repository under test. In a [scan of a pull request](/usage/findings-lifecycle#what-else-a-pull-request-can-influence), `ai-raider` and `auth-check` refuse a profile or a secret file that lies inside the change, and every `otp_command` and `magic_link_command`: nobody can tell from outside which files a command will run. In other scans, keep the profile and its scripts outside a target that is scanned without `--protect-checkout`: the agents can change files there, and a changed script runs on your machine at the next login. The scan warns about this.
 </Warning>
 
 ## The profile
@@ -130,6 +130,8 @@ What the design hides:
 
 - The agent asks for `get_session(identity)` and gets file paths. For every method except `browser` the login runs on your machine, so the password and the TOTP seed never enter the sandbox.
 - Known secrets are masked as `[REDACTED:user_a session]` in tool output before it reaches the model, and in every file of the run: prompts, history, logs, reports, SARIF, notes and `workspace-changes.patch`. This covers passwords, seeds, used codes, tokens and session cookies, also when they are URL-encoded, base64, hex or escaped, once or several times.
+
+Credentials in URLs that are not from the profile are masked by their form: user info, and query values such as `token=`. This applies to the reports and to notes, coverage, todos and threat models. Known secrets are masked first, so that both kinds are covered in one address.
 
 What it does not hide:
 

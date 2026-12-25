@@ -7,6 +7,9 @@ an agent or a target came up with. Text without a URL or a query string is not t
 A proof of concept must stay readable, so a value that is visibly an injection payload is
 kept, and so is a host in front of an ``@`` (``https://trusted.example@evil.example``).
 
+It runs after the masking of known values (:mod:`airaider.report.masking`) and leaves the
+markers of that step whole, although they contain a space.
+
 This module uses only the standard library and keeps no state.
 """
 
@@ -19,9 +22,13 @@ from urllib.parse import unquote
 
 MARKER = "[REDACTED]"
 
-_USERINFO_RE = re.compile(r"(?<=://)([^\s/?#<>\"`\\]+)@")
+#: A marker of :mod:`airaider.authn.redaction`, which says whose secret it replaced.
+_KNOWN = r"\[REDACTED:[^\]\n]*\]"
+_KNOWN_RE = re.compile(_KNOWN)
+_USERINFO_RE = re.compile(rf"(?<=://)((?:{_KNOWN}|(?!{_KNOWN})[^\s/?#<>\"`\\])+)@")
 _HOST_RE = re.compile(r"(?=.{1,64}\Z)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,10}")
-_QUERY_RE = re.compile(r"[?#][^\s<>\"`\\]*=[^\s<>\"`\\]*")
+_QUERY_CHAR = rf"(?:{_KNOWN}|(?!{_KNOWN})[^\s<>\"`\\])"
+_QUERY_RE = re.compile(rf"[?#]{_QUERY_CHAR}*={_QUERY_CHAR}*")
 _PAIR_RE = re.compile(r"((?:^[?#]|[&;?#])(?:amp;)?)([^=&;?#]{1,100})=([^&;#']+)")
 
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
@@ -38,6 +45,7 @@ _MIN_KEY = 16
 
 
 def _is_secret(name: str, value: str) -> bool:
+    value = _KNOWN_RE.sub("", value)
     if _JWT_RE.search(value):
         return True
     if len(value) < _MIN_SECRET or value == MARKER or _PAYLOAD_RE.search(unquote(value)):

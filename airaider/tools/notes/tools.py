@@ -14,6 +14,7 @@ from agents import RunContextWrapper, function_tool
 
 from airaider.authn.redaction import redact, redact_file_text
 from airaider.core.run_files import read_text, write_text
+from airaider.report.masking import mask_shared
 from airaider.tools.nullish import clean_optional
 
 
@@ -176,6 +177,7 @@ def _create_note_impl(
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
+    title, content, tags = mask_shared([title, content, tags])
     with _notes_lock:
         try:
             if not title or not title.strip():
@@ -284,6 +286,7 @@ def _update_note_impl(
     content: str | None = None,
     tags: list[str] | None = None,
 ) -> dict[str, Any]:
+    title, content, tags = mask_shared([title, content, tags])
     with _notes_lock:
         try:
             if note_id not in _notes_storage:

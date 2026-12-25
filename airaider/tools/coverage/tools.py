@@ -30,6 +30,7 @@ from airaider.authn import active_auth, sandbox_auth
 from airaider.authn.redaction import redact, redact_file_text
 from airaider.core.run_files import read_text, write_text
 from airaider.report.authentication import in_gap
+from airaider.report.masking import mask_shared, mask_text
 
 
 if TYPE_CHECKING:
@@ -235,6 +236,7 @@ def _record_impl(
     identities: list[str] | None = None,
     at: float | None = None,
 ) -> dict[str, Any]:
+    surface, risk_area, evidence = mask_shared([surface, risk_area, evidence])
     normalized, errors = _validate(
         surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
     )
@@ -310,6 +312,7 @@ def _update_impl(
     identities: list[str] | None = None,
     at: float | None = None,
 ) -> dict[str, Any]:
+    evidence = mask_text(evidence)
     key = (entry_id or "").strip()
     used = _clean_identities(identities)
     with _coverage_lock:

@@ -13,6 +13,7 @@ from agents import RunContextWrapper, function_tool
 
 from airaider.authn.redaction import redact_file_text
 from airaider.core.run_files import read_text, write_text
+from airaider.report.masking import mask_shared
 
 
 if TYPE_CHECKING:
@@ -227,6 +228,7 @@ def _apply_single_update(
     priority: str | None = None,
     status: str | None = None,
 ) -> dict[str, Any] | None:
+    title, description = mask_shared([title, description])
     if todo_id not in agent_todos:
         return {"todo_id": todo_id, "error": f"Todo with ID '{todo_id}' not found"}
     todo = agent_todos[todo_id]
@@ -296,7 +298,7 @@ async def create_todo(ctx: RunContextWrapper, todos: str) -> str:
     """
     agent_id = _agent_id_from(ctx)
     try:
-        tasks = _normalize_bulk_todos(todos)
+        tasks = mask_shared(_normalize_bulk_todos(todos))
         if not tasks:
             return json.dumps(
                 {"success": False, "error": "Provide a non-empty 'todos' list to create"},
