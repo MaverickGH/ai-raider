@@ -67,6 +67,10 @@ All notable changes to this project are documented here. The format follows
   SARIF code regions keep their indentation.
 - GitHub Action: the `sarif` and `run-dir` outputs are written when the scan exits non-zero,
   `fail-on-findings: "false"` works, and only the run created by the step is reported.
+- Docs, skills and `scripts/install.sh` point at this repository instead of upstream Strix, and
+  name the command `ai-raider`. The installer puts the binary there under that name and no longer
+  deletes an `ai-raider` that another package manager installed.
+- Shell completion registers for `ai-raider`; it was registered for a command that does not exist.
 - The test suite no longer writes run directories into the repository's `ai-raider_runs/`.
 
 ### Security

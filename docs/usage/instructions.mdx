@@ -8,7 +8,7 @@ Use instructions to provide context, credentials, or focus areas for your scan.
 ## Inline Instructions
 
 ```bash
-airaider --target https://app.com --instruction "Focus on authentication vulnerabilities"
+ai-raider --target https://app.com --instruction "Focus on authentication vulnerabilities"
 ```
 
 ## File-Based Instructions
@@ -16,7 +16,7 @@ airaider --target https://app.com --instruction "Focus on authentication vulnera
 For complex instructions, use a file:
 
 ```bash
-airaider --target https://app.com --instruction-file ./pentest-instructions.md
+ai-raider --target https://app.com --instruction-file ./pentest-instructions.md
 ```
 
 ## Common Use Cases
@@ -24,28 +24,28 @@ airaider --target https://app.com --instruction-file ./pentest-instructions.md
 ### Authenticated Testing
 
 ```bash
-airaider --target https://app.com \
+ai-raider --target https://app.com \
   --instruction "Login with email: test@example.com, password: TestPass123"
 ```
 
 ### Focused Scope
 
 ```bash
-airaider --target https://api.example.com \
+ai-raider --target https://api.example.com \
   --instruction "Focus on IDOR vulnerabilities in the /api/users endpoints"
 ```
 
 ### Exclusions
 
 ```bash
-airaider --target https://app.com \
+ai-raider --target https://app.com \
   --instruction "Do not test /admin or /internal endpoints"
 ```
 
 ### API Testing
 
 ```bash
-airaider --target https://api.example.com \
+ai-raider --target https://api.example.com \
   --instruction "Use API key header: X-API-Key: abc123. Focus on rate limiting bypass."
 ```
 
@@ -96,14 +96,14 @@ as a wordlist, an API specification, or notes, use `--workspace-file`. AiRaider
 places the file into the sandbox workspace before the scan starts.
 
 ```bash
-airaider --target https://app.com --workspace-file ./wordlist.txt
+ai-raider --target https://app.com --workspace-file ./wordlist.txt
 ```
 
 The file lands at `/workspace/<file name>`. To choose the destination, write
 `PATH:DEST`. `DEST` is a path inside `/workspace`.
 
 ```bash
-airaider --target https://app.com \
+ai-raider --target https://app.com \
   --workspace-file ./openapi.yaml:specs/openapi.yaml \
   --workspace-file ./notes.md
 ```

@@ -36,7 +36,7 @@ jobs:
         env:
           AIRAIDER_LLM: ${{ secrets.AIRAIDER_LLM }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-        run: airaider -n -t ./ --scan-mode quick --max-budget 10
+        run: ai-raider -n -t ./ --scan-mode quick --max-budget 10
 
       # Don't fail open: a run that hits the hard budget stop exits 0 but leaves
       # run.json status "stopped", not "completed". Enforce completion explicitly.
@@ -93,7 +93,7 @@ if ! git rev-parse --verify --quiet "$DIFF_BASE" >/dev/null; then
   echo "Cannot resolve diff base '$DIFF_BASE'. Fetch the base branch (git fetch origin <base>) or set --diff-base explicitly." >&2
   exit 1
 fi
-airaider -n -t ./ --scan-mode quick --scope-mode diff --diff-base "$DIFF_BASE" --max-budget 10
+ai-raider -n -t ./ --scan-mode quick --scope-mode diff --diff-base "$DIFF_BASE" --max-budget 10
 ```
 
 Gate the pipeline on the exit code (see the budget/fail-open caveat above — give the scan enough budget to finish). Schedule `standard` scans nightly and `deep` scans for release candidates.

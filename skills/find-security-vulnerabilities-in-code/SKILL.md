@@ -17,16 +17,16 @@ Install, LLM setup, and all flags are in the **penetration-testing-with-airaider
 
 ```bash
 # Local working tree
-airaider -n -t ./ --scan-mode standard --max-budget 15
+ai-raider -n -t ./ --scan-mode standard --max-budget 15
 
 # A GitHub repo directly
-airaider -n -t https://github.com/org/app --max-budget 15
+ai-raider -n -t https://github.com/org/app --max-budget 15
 
 # Monorepo: point at the service that matters, not the whole tree
-airaider -n -t ./services/checkout --max-budget 20
+ai-raider -n -t ./services/checkout --max-budget 20
 
 # Only what a branch changed (whole-repo review is wasteful on a large repo)
-airaider -n -t ./ --scope-mode diff --diff-base origin/main --max-budget 10
+ai-raider -n -t ./ --scope-mode diff --diff-base origin/main --max-budget 10
 ```
 
 A local path is mounted into the sandbox **writable**, so the agents can modify it. Run against a clean checkout.
@@ -36,7 +36,7 @@ Two things sharply improve results:
 1. **Add a running instance of the app.** `-t ./ -t http://host.docker.internal:3000` lets the agents confirm exploitability against live behavior instead of reasoning about it statically — this is the difference between "this looks unsafe" and a validated finding. If nothing is running, static-only findings should be described as unconfirmed.
 2. **Scope the review.** Point at the risky subtree and say what matters:
    ```bash
-   airaider -n -t ./services/api --max-budget 15 \
+   ai-raider -n -t ./services/api --max-budget 15 \
      --instruction "Focus on the authorization layer in src/auth and every route under src/routes/admin. Multi-tenant app: tenant id comes from the JWT. Flag any query that filters by object id without also filtering by tenant."
    ```
    Tenancy model, trust boundaries, and which inputs are attacker-controlled are things the agents cannot infer reliably — tell them.

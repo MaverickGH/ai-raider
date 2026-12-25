@@ -10,13 +10,13 @@ AiRaider runs in headless mode for automated pipelines.
 Use the `-n` or `--non-interactive` flag:
 
 ```bash
-airaider -n --target ./app --scan-mode quick
+ai-raider -n --target ./app --scan-mode quick
 ```
 
 For pull-request style CI runs, AiRaider automatically scopes quick scans to changed files. You can force this behavior and set a base ref explicitly:
 
 ```bash
-airaider -n --target ./app --scan-mode quick --scope-mode diff --diff-base origin/main
+ai-raider -n --target ./app --scan-mode quick --scope-mode diff --diff-base origin/main
 ```
 
 ## Exit Codes
@@ -45,7 +45,7 @@ security-scan:
     LLM_API_KEY: $LLM_API_KEY
   script:
     - git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
-    - airaider -n -t ./ --scan-mode quick
+    - ai-raider -n -t ./ --scan-mode quick
 ```
 
 ## Jenkins
@@ -61,7 +61,7 @@ pipeline {
         stage('Security Scan') {
             steps {
                 sh 'git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .'
-                sh 'airaider -n -t ./ --scan-mode quick'
+                sh 'ai-raider -n -t ./ --scan-mode quick'
             }
         }
     }
@@ -84,7 +84,7 @@ jobs:
           command: git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .
       - run:
           name: Run Scan
-          command: airaider -n -t ./ --scan-mode quick
+          command: ai-raider -n -t ./ --scan-mode quick
 ```
 
 <Note>

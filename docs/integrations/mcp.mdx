@@ -93,8 +93,8 @@ By default every connection in the file is used on each run. To narrow it for a
 single run without editing the file, use either flag (both repeatable):
 
 ```bash
-airaider --mcp-server github -t ...        # use only the named connection(s)
-airaider --mcp-exclude staging-db -t ...   # use everything except the named one(s)
+ai-raider --mcp-server github -t ...        # use only the named connection(s)
+ai-raider --mcp-exclude staging-db -t ...   # use everything except the named one(s)
 ```
 
 `--mcp-server` keeps only the connections you name; `--mcp-exclude` drops the
@@ -106,7 +106,7 @@ a name, the first is kept and the rest are ignored.
 To read the config from another path instead of `~/.airaider/mcp-servers.json`, either pass `--mcp-config <path>` on the command line:
 
 ```bash
-airaider --mcp-config ./mcp-servers.json -t ...
+ai-raider --mcp-config ./mcp-servers.json -t ...
 ```
 
 or set the `AIRAIDER_MCP_CONFIG` environment variable to that path. The flag takes precedence when both are given.
@@ -119,7 +119,7 @@ When servers are configured, AiRaider prints a one-line summary at scan startup,
 
 Each call the agent makes to one of your servers is shown with its own icon and
 labelled with the connection it went out to, in the terminal and in the run
-viewer (`airaider view`), so a call that left AiRaider for a server you connected is
+viewer (`ai-raider view`), so a call that left AiRaider for a server you connected is
 easy to pick out of a transcript. The terminal shows the call and its arguments;
 results can be large and arbitrary, so read them in the viewer, which shows a
 preview you can expand.

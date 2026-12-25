@@ -39,7 +39,7 @@ For best results, use `openrouter/z-ai/glm-5.3` (the default pick), `openai/gpt-
 ## Run Your First Scan
 
 ```bash
-airaider --target ./your-app
+ai-raider --target ./your-app
 ```
 
 <Note>
@@ -52,19 +52,19 @@ AiRaider accepts multiple target types:
 
 ```bash
 # Local codebase
-airaider --target ./app-directory
+ai-raider --target ./app-directory
 
 # GitHub repository
-airaider --target https://github.com/org/repo
+ai-raider --target https://github.com/org/repo
 
 # Live web application
-airaider --target https://your-app.com
+ai-raider --target https://your-app.com
 
 # Multiple targets (white-box testing)
-airaider -t https://github.com/org/repo -t https://your-app.com
+ai-raider -t https://github.com/org/repo -t https://your-app.com
 
 # Targets from a file, one target per non-empty, non-comment line
-airaider --target-list ./targets.txt
+ai-raider --target-list ./targets.txt
 ```
 
 ## Next Steps

@@ -16,7 +16,7 @@ AiRaider runs autonomous AI pentesting agents that dynamically exploit a target 
 ## Prerequisites
 
 1. **Docker running** — check with `docker info`. The first scan pulls the sandbox image automatically.
-2. **AiRaider installed** — check with `airaider --version`. Install if missing:
+2. **AiRaider installed** — check with `ai-raider --version`. Install if missing:
    ```bash
    git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install -e .   # or: pipx install airaider-agent
    ```
@@ -33,26 +33,26 @@ Always use `-n` (non-interactive/headless) — the default TUI blocks agents. Al
 
 ```bash
 # Local code (white-box)
-airaider -n -t ./ --scan-mode standard --max-budget 10
+ai-raider -n -t ./ --scan-mode standard --max-budget 10
 
 # Deployed app / API (black-box)
-airaider -n -t https://staging.example.com --max-budget 20
+ai-raider -n -t https://staging.example.com --max-budget 20
 
 # Repo + deployed app together (best coverage)
-airaider -n -t https://github.com/org/app -t https://staging.example.com
+ai-raider -n -t https://github.com/org/app -t https://staging.example.com
 
 # Focused testing with credentials or scope hints
-airaider -n -t https://app.example.com \
+ai-raider -n -t https://app.example.com \
   --instruction "Use credentials user@example.com:pass123. Focus on IDOR and auth bypass."
 
 # API spec as a first-class target (OpenAPI/Swagger or a Postman collection export)
-airaider -n -t ./openapi.yaml -t https://api.staging.example.com
+ai-raider -n -t ./openapi.yaml -t https://api.staging.example.com
 
 # Many targets from a file, one per line
-airaider -n --target-list ./targets.txt --max-budget 30
+ai-raider -n --target-list ./targets.txt --max-budget 30
 
 # Give the agents a file to work with (wordlist, spec, notes) without making it a target
-airaider -n -t https://staging.example.com --workspace-file ./wordlist.txt --max-budget 20
+ai-raider -n -t https://staging.example.com --workspace-file ./wordlist.txt --max-budget 20
 ```
 
 A local path passed with `-t` is mounted into the sandbox **writable** — the agents can read and modify it, so point at a clean checkout, not uncommitted work you care about.
