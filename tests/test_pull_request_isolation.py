@@ -435,6 +435,72 @@ def test_access_tokens_do_not_reach_the_copy(work: Path, monkeypatch: pytest.Mon
     finish_checkout_copies()
 
 
+def test_the_copy_gets_a_new_git_configuration(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only what is known to be harmless is kept, wherever a repository has its settings."""
+    included = write(work.parent / "included", "[x]\n\ty = 1\n")
+    settings = {
+        "url.https://x-access-token:TOKEN-A@github.com/.insteadOf": "https://github.com/",
+        "http.proxy": "http://u:TOKEN-B@proxy.test:3128",
+        "http.https://github.com/.extraheader": "AUTHORIZATION: basic TOKEN-C",
+        "remote.origin.url": "https://github.com/o/r.git?token=TOKEN-D",
+        "remote.origin.pushurl": "https://TOKEN-E@github.com/o/r.git",
+        "remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*",
+        "remote.https://TOKEN-F@github.com/a.fetch": "x",
+        "remote.odd.url": "ext::sh -c TOKEN-G",
+        "remote.mirror.url": "ssh://git:TOKEN-H@github.com/o/r.git",
+        "credential.helper": "store --file .git/credentials",
+        "alias.x": "!echo TOKEN-I",
+        "include.path": str(included),
+        "made.up": "TOKEN-J",
+        "branch.main.merge": 'refs/heads/we"ird\\name',
+    }
+    write(work / ".git/credentials", "https://u:TOKEN-K@github.com\n")
+    write(work / ".git/FETCH_HEAD", "x branch of https://u:TOKEN-L@github.com/o/r\n")
+    write(work / ".git/logs/HEAD", "clone: from https://u:TOKEN-M@github.com/o/r\n")
+    inner = work / "vendor/lib"
+    inner.mkdir(parents=True)
+    git(inner, "init", "-q")
+    for repo in (work, inner):
+        for key, value in settings.items():
+            git(repo, "config", key, value)
+    git(work, "branch", "config")  # a file called "config" that is not a configuration
+
+    copy = prepare(parse(monkeypatch))
+    leaked = [
+        path
+        for path in copy.rglob("*")
+        if path.is_file() and not path.is_symlink() and b"TOKEN-" in path.read_bytes()
+    ]
+    assert leaked == []
+    for repo in (copy, copy / "vendor/lib"):
+        kept = git(repo, "config", "--file", str(repo / ".git/config"), "--list")
+        names = {line.partition("=")[0] for line in kept.splitlines()}
+        assert not {name for name in names if name.startswith(("url", "http", "cred", "inc"))}
+        assert "remote.origin.url=https://github.com/o/r.git" in kept
+        assert 'branch.main.merge=refs/heads/we"ird\\name' in kept
+    assert git(copy, "rev-parse", "config") == git(work, "rev-parse", "config")
+    assert git(copy, "status", "--porcelain", "--", "app.py", "build.sh") == ""
+    finish_checkout_copies()
+
+
+@pytest.mark.parametrize("damage", ["syntax", "link"])
+def test_a_configuration_that_cannot_be_cleaned_stops_the_scan(
+    work: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    args = parse(monkeypatch)
+    scan_setup._pin_triage(args)
+    args.run_name, args.local_sources = "r", scan_setup.collect_local_sources(args.targets_info)
+    config = work / ".git/config"
+    if damage == "syntax":
+        config.write_text("[remote\nurl = https://u:TOKEN@github.com\n", encoding="utf-8")
+    else:
+        config.replace(work.parent / "elsewhere")
+        config.symlink_to(work.parent / "elsewhere")
+    with pytest.raises(ValueError, match="no safe copy"):
+        checkout_copy.protect_checkout(args)
+    assert checkout_copy._active == []
+
+
 def test_a_copy_that_fails_stops_the_scan(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     args = parse(monkeypatch)
     write(work / "scratch/x", "1\n")

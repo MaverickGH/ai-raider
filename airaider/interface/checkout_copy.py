@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -44,7 +45,29 @@ _MAX_PATCH_FILES = 500
 _MAX_PATCH_INPUT = 20 * 1024 * 1024
 _MAX_LISTED = 50
 _GIT_TIMEOUT = 120
-_SCP_KEYS = ("url", "pushurl")
+_CONFIGS = frozenset({"config", "config.worktree"})
+_ALLOWED = {
+    "core": frozenset(
+        {
+            "repositoryformatversion",
+            "filemode",
+            "bare",
+            "ignorecase",
+            "precomposeunicode",
+            "symlinks",
+            "autocrlf",
+            "eol",
+            "sparsecheckout",
+            "sparsecheckoutcone",
+            "worktree",
+        }
+    ),
+    "remote": frozenset({"url", "fetch", "promisor", "partialclonefilter"}),
+    "branch": frozenset({"remote", "merge"}),
+    "submodule": frozenset({"url", "active"}),
+}
+_NAMED_SECTIONS = frozenset({"remote", "branch", "submodule"})
+_PLAIN_VALUE = re.compile(r"[\w./-]{0,100}")
 
 
 @dataclass
@@ -101,11 +124,14 @@ def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
                 "directory outside of it"
             )
         shutil.copytree(original, copy.tree, symlinks=True, ignore=_skipped)
-        _remove_credentials(copy.tree / ".git")
+        _clean_repositories(copy.tree)
         copy.before = dict(_inventory(copy.tree))
     except OSError as exc:
         _discard(copy)
         raise ValueError(f"{original} could not be copied for the scan: {exc}") from exc
+    except ValueError as exc:
+        _discard(copy)
+        raise ValueError(f"no safe copy of {original} could be made for the scan: {exc}") from exc
     except BaseException:
         _discard(copy)
         raise
@@ -124,55 +150,109 @@ def _skipped(directory: str, names: list[str]) -> set[str]:
     return skipped
 
 
-def _remove_credentials(metadata: Path) -> None:
-    """Drop the access tokens that CI checkouts keep in the git configuration."""
-    if metadata.is_symlink() or not metadata.is_dir():
-        return
-    for directory, _, files in os.walk(metadata):
-        for name in {"config", "config.worktree"}.intersection(files):
-            path = Path(directory) / name
-            if not path.is_symlink():
-                _clean_config(path)
+def _clean_repositories(tree: Path) -> None:
+    """Rewrite the configuration of every repository in the copy; raises ``ValueError``.
+
+    CI checkouts keep access tokens in many places of it: headers, remote URLs, URL
+    rewrites, proxies, included files. So nothing is removed from the configuration,
+    but a new one is built from the few settings that git needs to read the repository.
+    """
+    for directory, names, files in os.walk(tree):
+        here = Path(directory)
+        # The second and third form are a bare or submodule repository, and a worktree.
+        # Below them, "config" can also be the name of a branch.
+        repository = "HEAD" in files and ({"objects", "refs"} <= set(names) or "commondir" in files)
+        if here.name != ".git" and not repository:
+            continue
+        for name in _CONFIGS.intersection((*files, *names)):
+            path = here / name
+            if path.is_symlink():
+                raise ValueError(f"{path.relative_to(tree)} is a symbolic link")
+            if path.is_file():
+                _rebuild_config(path)
+        # Git writes the URL it fetched from into these. The agents do not need them.
+        for name in files:
+            if name == "FETCH_HEAD" or "credential" in name.lower():
+                (here / name).unlink()
+        if "logs" in names and not (here / "logs").is_symlink():
+            names.remove("logs")
+            shutil.rmtree(here / "logs")
 
 
-def _clean_config(path: Path) -> None:
-    listing = _config(path, "-z", "--list")
-    for entry in (listing or "").split("\0"):
-        key, _, value = entry.partition("\n")
-        section, last = key.partition(".")[0].lower(), key.rpartition(".")[2].lower()
-        if section == "credential" or (section == "http" and last in ("extraheader", "cookiefile")):
-            _config(path, "--unset-all", key)
-        elif last in _SCP_KEYS and (clean := _without_userinfo(value)) != value:
-            _config(path, "--replace-all", key, clean)
+def _rebuild_config(path: Path) -> None:
+    lines = [
+        "# Written by AI-Raider: only what git needs, so that no credentials are left.",
+    ]
+    for key, value in _config_entries(path):
+        section, _, rest = key.partition(".")
+        subsection, _, name = rest.rpartition(".")
+        section, name = section.lower(), name.lower()
+        kept = _allowed_value(section, subsection, name, value)
+        if kept is None:
+            continue
+        title = f"{section} {_quoted(subsection)}" if subsection else section
+        lines += [f"[{title}]", f"\t{name} = {_quoted(kept)}"]
+    mode = stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR
+    path.unlink()
+    path.write_text("\n".join([*lines, ""]), encoding="utf-8", errors="surrogateescape")
+    path.chmod(mode)
 
 
-def _config(path: Path, *args: str) -> str | None:
+def _config_entries(path: Path) -> list[tuple[str, str]]:
     try:
         result = subprocess.run(  # noqa: S603
-            ["git", "config", "--file", str(path), *args],  # noqa: S607
+            [*GIT, "config", "--file", str(path), "--no-includes", "-z", "--list"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             errors="surrogateescape",
             check=False,
             timeout=_GIT_TIMEOUT,
         )
-    except (OSError, subprocess.SubprocessError):
-        logger.warning("could not clean %s", path, exc_info=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"its git configuration could not be read: {exc}") from exc
+    if result.returncode != 0:
+        raise ValueError(f"its git configuration could not be read: {result.stderr.strip()}")
+    pairs = (entry.partition("\n") for entry in result.stdout.split("\0") if entry)
+    # A key without a value is a boolean that is on.
+    return [(key, value if separator else "true") for key, separator, value in pairs]
+
+
+def _allowed_value(section: str, subsection: str, name: str, value: str) -> str | None:
+    """The value to keep for a setting, or ``None`` to leave the setting out."""
+    if section == "extensions" and not subsection:
+        # Git must know them all, or it would misread the repository.
+        return value if _PLAIN_VALUE.fullmatch(value) else None
+    if name not in _ALLOWED.get(section, frozenset()):
         return None
-    # 5: the key is already gone, as the list names a repeated key more than once.
-    if result.returncode not in (0, 5):
-        logger.warning("could not clean %s: %s", path, result.stderr.strip())
-    return result.stdout
+    if bool(subsection) != (section in _NAMED_SECTIONS):
+        return None
+    # A remote can be named by its URL.
+    if "://" in subsection or "@" in subsection:
+        return None
+    return _without_credentials(value) if name == "url" else value
 
 
-def _without_userinfo(url: str) -> str:
+def _quoted(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'"{escaped}"'
+
+
+def _without_credentials(url: str) -> str | None:
+    """A URL that holds no password or token, or ``None`` when that is not certain."""
+    if "://" not in url:
+        # A local path, or the scp form user@host:path, which cannot hold a password.
+        return url if "::" not in url and url.count("@") <= 1 else None
     try:
         parts = urlsplit(url)
     except ValueError:
-        return url
-    if parts.scheme not in ("http", "https") or "@" not in parts.netloc:
-        return url
-    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+        return None
+    if parts.scheme not in ("http", "https", "ssh", "git", "file"):
+        return None
+    user, _, host = parts.netloc.rpartition("@")
+    if parts.scheme == "ssh" and user and ":" not in user:
+        host = f"{user}@{host}"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 # --- after the scan -----------------------------------------------------------------

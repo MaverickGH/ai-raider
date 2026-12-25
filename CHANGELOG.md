@@ -108,6 +108,9 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- The disposable copy gets a new git configuration built from a short list of harmless settings.
+  Tokens in URL rewrites, proxies or included files no longer reach the sandbox, and the scan stops
+  if the configuration cannot be rewritten.
 - Every CI build except a push build of the default branch now counts as a scan of a proposed change:
   merge queues, comment triggers, manual and scheduled runs were not covered.
 - In such a scan, a target, API specification or workspace file that a symbolic link sends out of the
