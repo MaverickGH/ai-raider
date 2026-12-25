@@ -39,6 +39,12 @@ logger = logging.getLogger(__name__)
 GITHUB_REPO = "MaverickGH/ai-raider"
 PACKAGE = "ai-raider-agent"
 _SOURCE_URL = f"git+https://github.com/{GITHUB_REPO}"
+# Same text as in scripts/install.sh.
+INTEL_MAC_MESSAGE = (
+    "There is no ready AiRaider package for Intel Macs any more.",
+    "The cryptography library it needs has no safe ready-made package for them.",
+    "An install from source may work, but is not supported:",
+)
 CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 REQUEST_TIMEOUT_SECONDS = 5
 
@@ -306,6 +312,23 @@ def restart_after_update() -> None:
     os.execve(sys.executable, sys.argv, restart_env())  # noqa: S606  # nosec B606
 
 
+def _is_intel_mac() -> bool:
+    """True on a real Intel Mac, False for an x86_64 program under Rosetta."""
+    if platform.system() != "Darwin" or platform.machine() != "x86_64":
+        return False
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return result.stdout.strip() != "1"
+
+
 def _release_target() -> str | None:
     raw_os = platform.system().lower()
     os_name = {"darwin": "macos", "linux": "linux", "windows": "windows"}.get(raw_os)
@@ -313,15 +336,33 @@ def _release_target() -> str | None:
     arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(arch, arch)
     if os_name is None:
         return None
+    if os_name == "macos" and arch == "x86_64" and not _is_intel_mac():
+        arch = "arm64"
     target = f"{os_name}-{arch}"
     supported = {
         "linux-x86_64",
         "linux-arm64",
-        "macos-x86_64",
         "macos-arm64",
         "windows-x86_64",
     }
     return target if target in supported else None
+
+
+def _print_no_package(console: Console) -> None:
+    if not _is_intel_mac():
+        console.print(
+            f"[bold red]No prebuilt binary for this platform "
+            f"({platform.system()}/{platform.machine()}).[/]"
+        )
+        return
+    console.print(f"[bold red]{INTEL_MAC_MESSAGE[0]}[/]")
+    for line in INTEL_MAC_MESSAGE[1:]:
+        console.print(line)
+    console.print(
+        f"  git clone https://github.com/{GITHUB_REPO} && cd ai-raider && uv pip install -e .",
+        style="#60a5fa",
+        soft_wrap=True,
+    )
 
 
 def _download_and_replace(version: str, target: str, console: Console) -> bool:
@@ -417,10 +458,7 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
 
     target = _release_target()
     if not target:
-        console.print(
-            f"[bold red]No prebuilt binary for this platform "
-            f"({platform.system()}/{platform.machine()}).[/]"
-        )
+        _print_no_package(console)
         return False
 
     try:

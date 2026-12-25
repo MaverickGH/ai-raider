@@ -146,6 +146,12 @@ All notable changes to this project are documented here. The format follows
   this repository instead of a PyPI name the project does not publish.
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
+### Removed
+- Ready packages for Intel Macs. `cryptography` has had none for them since 49.0.0, and the last
+  version with one, 48.0.1, has known vulnerabilities. `scripts/install.sh` and `ai-raider --update`
+  say so there; an install from source may work but is not supported. A program or shell that runs
+  under Rosetta on Apple Silicon gets the arm64 package.
+
 ### Fixed
 - Cleaning up after killed runs no longer removes the gateway of a run in another PID namespace with the
   same host name, such as a second WSL distribution.

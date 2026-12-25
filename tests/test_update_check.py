@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import platform
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -298,6 +299,7 @@ def test_sha256_file(tmp_path: Path) -> None:
         ("Linux", "arm64", "linux-arm64"),
         ("Darwin", "arm64", "macos-arm64"),
         ("Darwin", "riscv64", None),
+        ("Windows", "AMD64", "windows-x86_64"),
     ],
 )
 def test_release_target(
@@ -310,6 +312,46 @@ def test_release_target(
     monkeypatch.setattr(platform, "machine", lambda: machine)
 
     assert update_check._release_target() == expected
+
+
+@pytest.mark.parametrize(
+    ("translated", "target"),
+    [("1\n", "macos-arm64"), ("0\n", None), ("", None), (None, None)],
+)
+def test_only_rosetta_gets_a_mac_package_on_x86_64(
+    monkeypatch: pytest.MonkeyPatch, translated: str | None, target: str | None
+) -> None:
+    def sysctl(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert command == ["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"]
+        if translated is None:
+            raise FileNotFoundError(command[0])
+        return subprocess.CompletedProcess(command, 0 if translated else 1, translated, "")
+
+    requested: list[str] = []
+
+    def record_download(_version: str, target: str, _console: Console) -> bool:
+        requested.append(target)
+        return True
+
+    monkeypatch.setattr(update_check.subprocess, "run", sysctl)
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(update_check, "is_binary_install", lambda: True)
+    monkeypatch.setattr(update_check, "get_version", lambda: "1.0.0")
+    monkeypatch.setattr(update_check, "_write_cache", lambda **_fields: None)
+    monkeypatch.setattr(update_check, "_download_and_replace", record_download)
+    output = io.StringIO()
+
+    updated = update_check.self_update(Console(file=output, width=80), version="1.1.0")
+
+    assert update_check._release_target() == target
+    assert updated is (target is not None)
+    assert requested == ([target] if target else [])
+    lines = output.getvalue().splitlines()
+    if target is None:
+        assert lines[:3] == list(update_check.INTEL_MAC_MESSAGE)
+        assert "git clone https://github.com/MaverickGH/ai-raider && cd ai-raider" in lines[3]
+        assert lines[3].endswith("uv pip install -e .")
 
 
 def test_self_update_uses_linux_arm64_release(monkeypatch: pytest.MonkeyPatch) -> None:
