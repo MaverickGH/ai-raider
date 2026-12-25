@@ -396,18 +396,25 @@ async def _in_sandbox(
     assert finished == [True]
 
 
-@pytest.mark.parametrize("kind", ["redirect", "spa", "poll", "otp"])
+@pytest.mark.parametrize(
+    ("kind", "late"),
+    [("redirect", 100), ("redirect", 1500), ("spa", 1500), ("poll", 1500), ("otp", 1500)],
+)
 async def test_slow_login_needs_one_attempt_in_a_real_browser(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, late: int
 ) -> None:
-    """The request leaves 300 ms after the click, and the answer takes 2 s."""
-    with SlowLoginApp() as app:
+    """The answer takes 2 s, and the request leaves ``late`` ms after the click.
+
+    Waiting for an idle network missed a request that had left before the wait began, and
+    one that left more than about 900 ms after it.
+    """
+    with SlowLoginApp(late) as app:
 
         async def work(sandbox: SandboxAuth) -> None:
             selectors = {**SELECTORS, "otp": "input[name=code]" if kind == "otp" else ""}
             started = time.monotonic()
             await sandbox.browser_login("user_a", selectors)
-            print(f"{kind}: {time.monotonic() - started:.1f} s")  # noqa: T201
+            print(f"{kind} {late}: {time.monotonic() - started:.1f} s")  # noqa: T201
             state = sandbox.manager.state("user_a")
             assert (state.status, state.failed_attempts) == ("ok", 0)
             assert state.session is not None
