@@ -589,7 +589,7 @@ def main() -> None:
         _bootstrap_scan(args)
 
     from airaider.interface.checkout_copy import finish_checkout_copies
-    from airaider.interface.live_checkout import find_new_metadata
+    from airaider.interface.live_checkout import check_live_checkout, check_runs_dir
     from airaider.report.state import get_global_report_state
 
     exit_reason = "user_exit"
@@ -617,7 +617,10 @@ def main() -> None:
     finally:
         # The sandbox is gone by now, so its copy of the checkout can be read and removed.
         with contextlib.suppress(KeyboardInterrupt):
-            for message in [*finish_checkout_copies(), *find_new_metadata()]:
+            messages = finish_checkout_copies()
+            messages += check_live_checkout()
+            messages += check_runs_dir(args.run_name)
+            for message in messages:
                 Console().print(message, markup=False, highlight=False, soft_wrap=True)
         report_state = get_global_report_state()
         if report_state:

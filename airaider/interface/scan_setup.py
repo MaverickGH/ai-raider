@@ -261,6 +261,7 @@ def prepare_run(args: argparse.Namespace) -> None:
         _pin_triage(args)
         _protect_checkout(args)
         _guard_live_checkout(args)
+        _record_runs_dir(args)
         return
 
     for target_info in args.targets_info:
@@ -291,6 +292,7 @@ def prepare_run(args: argparse.Namespace) -> None:
     attach_workspace_mount(args)
     _protect_checkout(args)
     _guard_live_checkout(args)
+    _record_runs_dir(args)
     _persist_run_record(args)
 
 
@@ -347,6 +349,20 @@ def _guard_live_checkout(args: argparse.Namespace) -> None:
     from airaider.interface.live_checkout import guard_live_checkout
 
     _tell(args, guard_live_checkout(args))
+
+
+def _record_runs_dir(args: argparse.Namespace) -> None:
+    """Note this run outside of the checkout, so that a later command can notice a forged one."""
+    from airaider.core.runs_registry import record_run, registry_path
+
+    try:
+        _tell(args, record_run(args.run_name))
+    except OSError as exc:
+        if args.live_checkout:
+            raise ValueError(
+                f"--live-checkout needs {registry_path()}, to notice forged runs later: {exc}"
+            ) from exc
+        logger.warning("the runs directory is not recorded: %s", exc)
 
 
 def _tell(args: argparse.Namespace, messages: list[str]) -> None:

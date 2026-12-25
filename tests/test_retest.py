@@ -110,7 +110,9 @@ def _run(monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
 
 
 def _retest_dir(tmp_path: Path) -> Path:
-    return next(d for d in (tmp_path / "ai-raider_runs").iterdir() if d.name != "orig")
+    return next(
+        d for d in (tmp_path / "ai-raider_runs").glob("*/run.json") if d.parent.name != "orig"
+    ).parent
 
 
 def _results(tmp_path: Path) -> dict[str, dict[str, Any]]:

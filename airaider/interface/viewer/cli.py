@@ -16,6 +16,7 @@ from airaider.core.paths import (
     run_record_path,
     runs_base_dir,
 )
+from airaider.core.runs_registry import warn_about_run
 from airaider.interface.viewer.server import authorized_url, bundle_is_built, serve
 from airaider.interface.viewer.transcript import read_run_summary
 
@@ -125,11 +126,13 @@ def _resolve_run_dir(run: str | None, console: Console) -> Path:
         run_dir = run_dir_for(run)
         if not run_record_path(run_dir).is_file():
             _fail_no_run(console, requested=run)
+        warn_about_run(run_dir)
         return run_dir
 
     latest = latest_run_dir()
     if latest is None:
         _fail_no_run(console, requested=None)
+    warn_about_run(latest)
     return latest
 
 

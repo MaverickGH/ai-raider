@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from airaider.core.paths import latest_run_dir
 from airaider.core.run_files import read_text
+from airaider.core.runs_registry import warn_about_run
 from airaider.interface.retest_cli import resolve_run
 from airaider.interface.terminal_text import sanitize_terminal_text
 from airaider.report.fingerprint import FINGERPRINT_RE, SAME, compare_identities, identify_all
@@ -87,6 +88,7 @@ def _run_dir(name: str | None) -> Path:
     latest = latest_run_dir()
     if latest is None:
         raise RunFilesError("No runs found under ./ai-raider_runs")
+    warn_about_run(latest)
     return latest
 
 

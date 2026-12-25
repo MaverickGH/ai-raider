@@ -27,6 +27,7 @@ import errno
 import os
 import secrets
 import stat
+import sys
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
@@ -76,6 +77,30 @@ def unpin_runs_dir() -> None:
         os.close(_pinned[1])
     _pinned = None
     remember_runs_base(None)
+
+
+def replaced_runs_dir() -> tuple[Path, Path | None] | None:
+    """The name of the pinned directory and where it is now, if the name leads elsewhere."""
+    if _pinned is None:
+        return None
+    path, handle = _pinned
+    with contextlib.suppress(OSError):
+        if os.path.samestat(os.fstat(handle), path.stat()):
+            return None
+    return path, _path_of(handle)
+
+
+def _path_of(handle: int) -> Path | None:
+    platform: str = sys.platform
+    with contextlib.suppress(OSError, ValueError):
+        if platform == "darwin":
+            import fcntl  # noqa: PLC0415
+
+            found = fcntl.fcntl(handle, 50, b"\0" * 1024)  # F_GETPATH
+            return Path(os.fsdecode(found.split(b"\0", 1)[0]))
+        if platform == "linux":
+            return Path(f"/proc/self/fd/{handle}").readlink()
+    return None
 
 
 def add_root(directory: Path) -> Path:
@@ -295,6 +320,7 @@ __all__ = [
     "read_bytes",
     "read_text",
     "remove",
+    "replaced_runs_dir",
     "unpin_runs_dir",
     "write_bytes",
     "write_text",

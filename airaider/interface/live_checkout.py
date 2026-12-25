@@ -7,11 +7,14 @@ configuration files. Change scans are stricter, see :mod:`airaider.interface.cha
 
 from __future__ import annotations
 
+import contextlib
 import os
+import secrets
 import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
+from airaider.core.run_files import replaced_runs_dir
 from airaider.interface.change_trust import ChangeTrustError, inside, private_directory
 from airaider.runtime.session_manager import PROTECTED_METADATA_NAMES
 from airaider.skills import SKILLS_DIR_ENV, env_skill_dirs
@@ -34,12 +37,25 @@ class _Watched(NamedTuple):
     before: tuple[int, int] | None
 
 
+class _Kept(NamedTuple):
+    """A file such as the ``.git`` of a worktree, as it was before the scan."""
+
+    path: Path
+    content: bytes
+    mode: int
+    links: int
+
+
 _watched: list[_Watched] = []
+_kept: list[_Kept] = []
+# Such files hold a line or two. A larger one is something else.
+_MAX_KEPT = 1024 * 1024
 
 
 def guard_live_checkout(args: argparse.Namespace) -> list[str]:
     """Prepare for agents that write to the user's files; returns what to tell the user."""
     _watched.clear()
+    _kept.clear()
     roots = [
         Path(str(source["source_path"])).expanduser().resolve()
         for source in getattr(args, "local_sources", None) or []
@@ -50,6 +66,7 @@ def guard_live_checkout(args: argparse.Namespace) -> list[str]:
     if not roots:
         return []
     for root in roots:
+        _refuse_other_spelling(root)
         _watch_metadata(root)
     names = ", ".join(str(root) for root in roots)
     messages = [
@@ -150,15 +167,97 @@ def _identity(path: Path) -> tuple[int, int] | None:
     return info.st_ino, stat.S_IFMT(info.st_mode)
 
 
+def _refuse_other_spelling(root: Path) -> None:
+    """Raise when agents could write to a ``.git`` file under a name such as ``.GIT``.
+
+    The sandbox has a read-only mount over the one name. On a disk that ignores case the
+    other spellings lead to the file below it.
+    """
+    git, other = root / ".git", root / ".GIT"
+    if git.is_file() and other.exists() and other.samefile(git):
+        raise ValueError(
+            f"--live-checkout is not possible for {root}: its .git is a file, as in a worktree or "
+            "submodule, and this disk ignores case, so the agents could change the file. Leave the "
+            "option out, or scan the main checkout"
+        )
+
+
 def _watch_metadata(root: Path) -> None:
-    """Remember the names that could not be mounted read-only: they are missing, or links."""
+    """Remember files, and the names that are missing or links and so are not protected."""
     for name in PROTECTED_METADATA_NAMES:
         path = root / name
         if not path.exists() or path.is_symlink():
             _watched.append(_Watched(path, _identity(path)))
+        elif path.is_file():
+            info = path.stat()
+            if info.st_size > _MAX_KEPT:
+                raise ValueError(f"{path} is too large to be kept from the agents")
+            _kept.append(_Kept(path, path.read_bytes(), stat.S_IMODE(info.st_mode), info.st_nlink))
 
 
-def find_new_metadata() -> list[str]:
+def check_runs_dir(run_name: str | None) -> list[str]:
+    """Warn when the name of the runs directory leads to another one now."""
+    replaced = replaced_runs_dir()
+    if replaced is None or not run_name:
+        return []
+    path, real = replaced
+    place = f"The results of this scan are in {real / run_name}" if real else "Look for the results"
+    return [
+        f"WARNING: {path} was replaced during the scan, and what is there now may be forged. "
+        f"{place}. Check the directory and put the real one back before you run another command."
+    ]
+
+
+def check_live_checkout() -> list[str]:
+    """Undo and report changes to names that act on this machine."""
+    return [*_restore_files(), *_find_new_metadata()]
+
+
+def _restore_files() -> list[str]:
+    messages = []
+    for item in _kept:
+        try:
+            changed = _restore(item)
+        except OSError as exc:
+            messages.append(
+                f"WARNING: {item.path} was changed during the scan and could not be restored: "
+                f"{exc}. Do not run git there before you have repaired it."
+            )
+            continue
+        if changed:
+            messages.append(
+                f"WARNING: {item.path} was changed during the scan. The original is back. The "
+                "change could have made git run programs on this machine, so review the directory."
+            )
+    _kept.clear()
+    return messages
+
+
+def _restore(item: _Kept) -> bool:
+    """Put the file back if it is not as it was; the content of the new one is never used."""
+    with contextlib.suppress(OSError):
+        info = item.path.lstat()
+        if (
+            stat.S_ISREG(info.st_mode)
+            and stat.S_IMODE(info.st_mode) == item.mode
+            and info.st_nlink == item.links
+            and info.st_size == len(item.content)
+            and item.path.read_bytes() == item.content
+        ):
+            return False
+    if item.path.is_dir() and not item.path.is_symlink():
+        # It may hold something of the user, so it is moved, not deleted.
+        item.path.rename(item.path.with_name(f"{item.path.name}.changed-{secrets.token_hex(4)}"))
+    temporary = item.path.with_name(f".ai-raider-{secrets.token_hex(8)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(temporary, flags | getattr(os, "O_BINARY", 0), 0o600), "wb") as file:
+        file.write(item.content)
+    temporary.chmod(item.mode)
+    temporary.replace(item.path)
+    return True
+
+
+def _find_new_metadata() -> list[str]:
     """Warn about names that act on this machine and appeared during the scan."""
     found = [
         str(item.path)
@@ -175,4 +274,4 @@ def find_new_metadata() -> list[str]:
     ]
 
 
-__all__ = ["find_new_metadata", "guard_live_checkout"]
+__all__ = ["check_live_checkout", "check_runs_dir", "guard_live_checkout"]
