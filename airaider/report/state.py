@@ -22,7 +22,7 @@ from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.core.run_files import make_dir, move, read_text
 from airaider.engagement import get_active_policy
-from airaider.engagement.restrictions import HELD_BACK_KEY
+from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack
 from airaider.engagement.run import (
     ENFORCEMENT_LOST_KEY,
     enforcement_was_lost,
@@ -1054,6 +1054,7 @@ class ReportState:
             return None
         session.login_incomplete = identity_failed(self.run_record)
         session.gaps = session_gaps(self.run_record)
+        session.held_back = HeldBack(self.run_record.get(HELD_BACK_KEY))
         document = session.document(completed=proves_absence(self.run_record))
         write_retest(run_dir, document)
         return document

@@ -23,6 +23,7 @@ from airaider.engagement.policy import (
     load_policy,
     parse_policy,
 )
+from airaider.engagement.restrictions import POLICY_REFUSAL
 from airaider.engagement.targets import check_targets, is_repository_in_scope
 
 
@@ -173,7 +174,7 @@ def refuse_url(url: str) -> str | None:
     if policy is None or policy.is_url_allowed(url):
         return None
     note_decision("refused", POLICY, f"{url} is out of scope or excluded")
-    return own_words(f"Refused by the engagement policy: {url} is out of scope or excluded.")
+    return own_words(f"{POLICY_REFUSAL}: {url} is out of scope or excluded.")
 
 
 def refuse_text(text: str) -> str | None:
@@ -190,7 +191,7 @@ def refuse_text(text: str) -> str | None:
         if policy.is_url_excluded(url):
             note_decision("refused", POLICY, f"{url} is excluded from testing")
             return own_words(
-                f"Refused by the engagement policy: {url} is excluded from testing. "
+                f"{POLICY_REFUSAL}: {url} is excluded from testing. "
                 "Do not request it by any other means."
             )
     return None
@@ -209,13 +210,13 @@ def refuse_page_fetch(urls: Iterable[str]) -> str | None:
     if not policy.document.network.allow_page_fetch:
         note_decision("refused", POLICY, "network.allow_page_fetch is not set")
         return own_words(
-            "Refused by the engagement policy: fetching pages through the search provider is off "
+            f"{POLICY_REFUSAL}: fetching pages through the search provider is off "
             "(network.allow_page_fetch). Work with the web_search summaries."
         )
     for url in urls:
         if problem := _page_fetch_problem(policy, url):
             note_decision("refused", POLICY, f"{url} {problem}")
-            return own_words(f"Refused by the engagement policy: {url} {problem}.")
+            return own_words(f"{POLICY_REFUSAL}: {url} {problem}.")
     return None
 
 

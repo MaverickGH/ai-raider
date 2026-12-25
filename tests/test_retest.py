@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from pypdf import PdfReader
 
+from airaider.audit import AuditLog, set_active_audit_log
+from airaider.audit.calls import audited, note_decision
 from airaider.authn import active_auth, set_active_auth
 from airaider.authn.redaction import clear_secrets
 from airaider.engagement.policy import parse_policy
+from airaider.engagement.restrictions import APPROVALS_REFUSAL
 from airaider.interface import cli, retest_cli
 from airaider.interface.findings_cli import run_compare, run_findings
 from airaider.interface.viewer.report_pdf import generate_report_pdf
@@ -31,6 +37,7 @@ from airaider.report.state import get_global_report_state, set_global_report_sta
 from airaider.tools.retest.tool import record_verdict
 from tests.auth_app import PASSWORDS, AuthApp, check, hold
 from tests.lifecycle_helpers import TARGET, make_run, route
+from tests.test_audit_log import call, tool
 
 
 if TYPE_CHECKING:
@@ -217,6 +224,81 @@ def test_doubt_is_inconclusive_never_fixed(
     assert _run(monkeypatch, "retest", "orig") == 3
     result = _results(tmp_path)["vuln-0001"]
     assert (result["verdict"], result["reason"]) == ("inconclusive", reason)
+
+
+REFUSED = (
+    "Blocked by action approvals (The command deletes data): this action did not run.",
+    "Refused by the engagement policy (destructive is forbidden; deletes data): this did not run.",
+    "refused by the  engagement policy: https://app.example.com/api/search is excluded.",
+    "Not tested: tool unavailable (sqlmap)",
+)
+
+
+@pytest.mark.parametrize("field", ["evidence", "control_evidence"])
+@pytest.mark.parametrize("text", REFUSED)
+def test_a_proof_that_did_not_run_is_no_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: dict[str, Any], text: str, field: str
+) -> None:
+    make_run(tmp_path, "orig", [route()])
+    answers: list[dict[str, Any]] = []
+    engine["agents"] = _agents(lambda: answers.append(_verdict(**{field: text})), _finish)
+    assert _run(monkeypatch, "retest", "orig") == 3
+    assert answers[0]["verdict"] == "inconclusive"
+    assert _results(tmp_path)["vuln-0001"]["reason"] == "did_not_run"
+
+
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [
+        ("curl -X DELETE 'https://app.example.com/api/search?q=1'", 3),
+        ("python3 /workspace/exploit.py", 3),
+        ("curl -X DELETE https://app.example.com/api/orders/7", 0),
+    ],
+)
+def test_a_stopped_action_that_may_be_the_proof_leaves_a_fix_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: dict[str, Any],
+    command: str,
+    code: int,
+) -> None:
+    make_run(tmp_path, "orig", [route()])
+    answers: list[dict[str, Any]] = []
+
+    def stopped() -> None:
+        state = get_global_report_state()
+        assert state is not None
+        state.get_run_dir().mkdir(parents=True, exist_ok=True)
+        log = AuditLog(state.get_run_dir(), policy_sha256=None, required=False)
+        log.open()
+        set_active_audit_log(log)
+
+        async def refuse(_args: dict[str, Any]) -> str:
+            note_decision("blocked", "rules", "deletes data")
+            return f"{APPROVALS_REFUSAL} (deletes data): this action did not run."
+
+        # The scan's event loop is running, so the call gets one of its own.
+        with ThreadPoolExecutor(1) as pool:
+            work = call(audited(tool("exec_command", refuse)), {"cmd": command})
+            pool.submit(copy_context().run, asyncio.run, work).result()
+
+    def verdict() -> None:
+        answers.append(_verdict(evidence="The request no longer works."))
+
+    engine["agents"] = _agents(stopped, verdict, _finish)
+    try:
+        assert _run(monkeypatch, "retest", "orig") == code
+    finally:
+        set_active_audit_log(None)
+    result = _results(tmp_path)["vuln-0001"]
+    assert answers[0]["verdict"] == result["verdict"] == ("inconclusive" if code else "fixed")
+    assert result.get("reason") == ("action_stopped" if code else None)
+    # The same answer for a reader who only has the files.
+    run_dir = _retest_dir(tmp_path)
+    record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    again = load_retest_document(run_dir, record)
+    assert again is not None
+    assert again["results"][0]["verdict"] == result["verdict"]
 
 
 def test_engine_crash_leaves_an_inconclusive_record(

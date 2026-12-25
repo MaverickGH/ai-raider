@@ -139,3 +139,62 @@ def test_a_run_without_a_policy_has_the_same_coverage_record_as_before() -> None
     )
     assert "restricted_by" not in document["entries"][0]
     assert document["gaps"] == []
+
+
+FINDING = ("https://app.example.com", "/api/users/7")
+
+
+@pytest.mark.parametrize(
+    ("held", "doubt"),
+    [
+        (["https://app.example.com/api/users/7"], True),
+        (["https://app.example.com/api/users/8?x=1"], True),
+        (["https://app.example.com/api/users"], True),
+        (["https://app.example.com/api/users/7/sessions"], True),
+        (["https://app.example.com/"], True),
+        (["app.example.com"], True),
+        (["http://host.docker.internal:3000/api/users/7"], True),
+        (["10.0.0.7"], True),
+        ([], True),
+        (["mcp:github"], True),
+        (["https://app.example.com/search?q=1"], False),
+        (["https://app.example.com/api/orders/7"], False),
+        (["https://other.example.com/"], False),
+        (["http://host.docker.internal:3000/search"], False),
+    ],
+)
+def test_a_stopped_action_puts_a_fix_in_doubt_unless_it_clearly_went_elsewhere(
+    held: list[str], doubt: bool
+) -> None:
+    stopped = HeldBack()
+    assert not stopped.may_concern(*FINDING)
+    stopped.add(held)
+    assert stopped.may_concern(*FINDING) is doubt
+    assert HeldBack(json.loads(json.dumps(stopped.record()))).may_concern(*FINDING) is doubt
+
+
+@pytest.mark.parametrize(
+    ("target", "endpoint", "doubt"),
+    [
+        ("./shop", "GET /api/users/{id}", True),
+        ("./shop", "GET /search", False),
+        ("https://github.com/acme/shop", "/api/users/:id", True),
+        ("https://github.com/acme/shop", "/search", False),
+        ("https://app.example.com/shop", "/api/users/7", True),
+        ("./shop", "", True),
+        ("./shop", "src/auth.py line 7", True),
+    ],
+)
+def test_findings_without_a_clear_address(target: str, endpoint: str, doubt: bool) -> None:
+    stopped = HeldBack()
+    stopped.add(["http://localhost:3000/api/users/7"])
+    if target.endswith("example.com/shop"):
+        stopped = HeldBack({"count": 1, "targets": ["https://app.example.com/shop/api/users/7"]})
+    assert stopped.may_concern(target, endpoint) is doubt
+
+
+def test_an_action_there_was_no_room_to_note_stays_in_doubt() -> None:
+    stopped = HeldBack()
+    for number in range(501):
+        stopped.add([f"https://other.example.com/{number}"])
+    assert stopped.may_concern(*FINDING)

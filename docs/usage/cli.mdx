@@ -316,7 +316,7 @@ Reports the agents withdrew never count. When several codes apply, the first mat
 | Unfinished as above, and an identity was lost or results from a time without its session were not repeated | as above | 1 |
 | Retest, every verdict decided | 2 | 0, or 1 if it did not finish |
 | Retest, every verdict decided, but an identity was lost or results from a time without its session were not repeated | 2 | 1 |
-| Retest, a verdict is inconclusive. This includes `fixed` recorded while a session did not work, or after an identity was lost | 2 | 3 |
+| Retest, a verdict is inconclusive. This includes `fixed` recorded while a session did not work, or after an identity was lost, and `fixed` whose proof [may have been stopped](/usage/findings-lifecycle) | 2 | 3 |
 
 An unfinished scan never exits `0`, and no option changes that. The run prints one line that starts
 with "The scan is incomplete" and gives the cause; the same line is at the top of the report, and

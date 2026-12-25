@@ -19,6 +19,7 @@ from airaider.audit.log import AuditLogError, get_active_audit_log
 from airaider.audit.redaction import redact_text
 from airaider.core.tool_wrapping import with_invoke
 from airaider.core.untrusted import own_words
+from airaider.engagement.restrictions import REFUSALS
 
 
 if TYPE_CHECKING:
@@ -43,7 +44,6 @@ _URL_RE = re.compile(r"\b(?:https?|wss?)://[^\s\"'`<>|;)\]}\\]+", re.IGNORECASE)
 _HOST_RE = re.compile(r"(?<![\w.@/-])(?:[a-z0-9_-]+\.)+[a-z0-9-]+(?::\d+)?(?![\w.-])", re.I)
 _EXIT_RE = re.compile(r"^Process exited with code (-?\d+)$", re.MULTILINE)
 _RUNNING_RE = re.compile(r"^Process running with session ID \d+$", re.MULTILINE)
-_NOT_RUN_PREFIXES = ("Blocked by action approvals", "Refused by the engagement policy")
 
 _call: ContextVar[AuditedCall | None] = ContextVar("airaider_audited_call", default=None)
 
@@ -82,7 +82,7 @@ class AuditedCall:
             self.start()
         if self.decision.get("decision", "allowed") not in {"allowed", "approved"}:
             status = "not run"
-            self.log.held_back.add(map(redact_text, find_targets(self.tool, self.args)))
+            self.log.held_back.add(map(redact_text, find_targets(self.tool, self.args, limit=None)))
         # Decided after the action was recorded, so its entry does not say so.
         refused = self.decision if self.decision.get("late") else {}
         self.log.append(
@@ -183,7 +183,7 @@ def _known_hosts() -> tuple[str, ...]:
     return log.target_hosts if log is not None else ()
 
 
-def find_targets(tool: str, args: dict[str, Any]) -> list[str]:
+def find_targets(tool: str, args: dict[str, Any], *, limit: int | None = _MAX_TARGETS) -> list[str]:
     """URLs, and hosts of the scan's targets, that the call names.
 
     What a script or a variable hides is not seen here; the gateway's entries show which
@@ -203,7 +203,7 @@ def find_targets(tool: str, args: dict[str, Any]) -> list[str]:
             re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", host)
         ):
             found[name] = None
-    return list(found)[:_MAX_TARGETS]
+    return list(found)[:limit]
 
 
 def result_status(  # noqa: PLR0911 - one return per kind of result
@@ -214,7 +214,7 @@ def result_status(  # noqa: PLR0911 - one return per kind of result
         return "error"
     if not isinstance(result, str):
         return "ok"
-    if result.startswith(_NOT_RUN_PREFIXES):
+    if result.startswith(REFUSALS):
         return "not run"
     if tool in {"exec_command", "write_stdin"}:
         head = result.split("\nOutput:\n", 1)[0]

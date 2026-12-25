@@ -17,6 +17,7 @@ from airaider.config import load_settings, persist_current
 from airaider.core.agents import AgentCoordinator
 from airaider.core.hooks import UNPRICED_REQUEST_LIMIT, BudgetExceededError
 from airaider.core.runner import run_airaider_scan
+from airaider.engagement.restrictions import POLICY_REFUSAL
 from airaider.interface.budget_check import UnpricedModelError, check_budget_prices
 from airaider.interface.scan_setup import (
     build_targets_info,
@@ -321,7 +322,7 @@ class GoTuiRuntime:
             content = {
                 "approved": "Approved by you",
                 "denied": "Denied by you",
-                "refused": f"Refused by the engagement policy: {event['reason']}",
+                "refused": f"{POLICY_REFUSAL}: {event['reason']}",
                 "timed_out": "Blocked: nobody answered in time",
                 "blocked": f"Blocked automatically ({category}): {event['reason']}",
             }.get(str(decision), "")

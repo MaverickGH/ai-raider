@@ -15,13 +15,16 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from airaider.engagement.restrictions import REFUSALS
+
 
 #: How a clean outcome without evidence is shown instead of "no issue found".
 NO_EVIDENCE = "no_evidence_given"
 #: The wording the skills prescribe for a check whose tool the sandbox lacks.
 TOOL_UNAVAILABLE = "not tested: tool unavailable"
 
-_CLEAN_OUTCOMES = frozenset({"no_issue_found", "ruled_out", "not_applicable"})
+# "fixed" is the verdict of a retest.
+_CLEAN_OUTCOMES = frozenset({"no_issue_found", "ruled_out", "not_applicable", "fixed"})
 
 # Tools the sandbox, the skills and the prompts name. A test keeps the skills' lists in here.
 _TOOLS = (
@@ -63,6 +66,8 @@ _NOT_TESTED = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+# What an agent is told when its action was stopped, quoted as the evidence.
+_REFUSED = re.compile("|".join(r"\s+".join(map(re.escape, r.split())) for r in REFUSALS), re.I)
 # "Nothing was left untested" says the opposite.
 _NOTHING_LEFT = re.compile(
     r"\b(?:no|nothing|none|not)\b[^.;,\n]{0,80}\b(?:left|remain(?:s|ed)?)\s+(?:untested|not\s+tested)\b"
@@ -136,6 +141,8 @@ _SUBSTITUTE = re.compile(
 
 def not_tested_wording(evidence: str) -> str | None:
     """The words in ``evidence`` that say the check did not run, or ``None``."""
+    if match := _REFUSED.search(evidence):
+        return match.group(0)
     text = _NOTHING_LEFT.sub(" ", evidence)
     if match := _NOT_TESTED.search(text):
         return match.group(0)
@@ -154,7 +161,7 @@ def not_tested_wording(evidence: str) -> str | None:
 def not_run_wording(outcome: str, evidence: str) -> str | None:
     """The words that say a check recorded as ``outcome`` did not run, or ``None``.
 
-    The ledger and the matrix both ask here, so that they agree on what counts as tested.
+    The ledger, the matrix and a retest all ask here, so that they agree on what counts as tested.
     """
     if outcome in _CLEAN_OUTCOMES:
         return not_tested_wording(evidence)

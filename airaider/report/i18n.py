@@ -220,6 +220,14 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "The evidence is not sufficient for a verdict.",
         "ru": "Доказательств недостаточно для вердикта.",
     },
+    "retest_why_did_not_run": {
+        "en": "The evidence says that the test did not run.",
+        "ru": "Судя по доказательствам, проверка не выполнялась.",
+    },
+    "retest_why_action_stopped": {
+        "en": "The rules of the test stopped an action that may have been part of the proof.",
+        "ru": "Правила теста остановили действие, которое могло быть частью проверки.",
+    },
     "retest_why_out_of_scope": {
         "en": "The recorded location is outside the original targets and was not tested.",
         "ru": "Указанное место вне исходных целей и не проверялось.",

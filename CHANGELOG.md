@@ -44,7 +44,8 @@ All notable changes to this project are documented here. The format follows
   tester's review; unsigned reports say "Not reviewed by a human tester".
 - Finding lifecycle: stable fingerprints, a triage file (`.ai-raider/triage.yaml`), and the
   `findings`, `compare` and `retest` commands. Triaged-out findings stay in every report and no
-  longer cause exit code 2; retest verdicts get their own report section (en, ru).
+  longer cause exit code 2; retest verdicts get their own report section (en, ru). A proof that the
+  policy or the approvals stopped, or may have stopped, never counts as a fix.
 - GitHub Action (`action.yml`) — run a scan in CI with `uses: MaverickGH/ai-raider@v1`.
 - `SECURITY.md`, `CODE_OF_CONDUCT.md`, and this `CHANGELOG.md`.
 - gRPC / Protobuf security knowledge pack (`airaider/skills/protocols/grpc.md`).

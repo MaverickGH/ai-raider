@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from airaider.engagement.restrictions import HELD_BACK, RESTRICTED_KEY
+from airaider.engagement.restrictions import HELD_BACK, REFUSALS, RESTRICTED_KEY
 from airaider.report.audit import AuditContext
 from airaider.report.coverage_matrix import (
     NOT_APPLICABLE,
@@ -283,6 +283,13 @@ def test_one_stopped_test_keeps_a_category_from_being_tested() -> None:
     coverage = _coverage(*((test, "no_issue_found") for test in _all_tests_of("ERRH")))
     assert _row(coverage, "ERRH").status == TESTED
     coverage["entries"][0]["restricted_by"] = "held_back"
+    assert _row(coverage, "ERRH").status == PARTLY
+
+
+@pytest.mark.parametrize("refusal", REFUSALS)
+def test_evidence_that_quotes_a_refusal_is_no_test(refusal: str) -> None:
+    coverage = _coverage(*((test, "no_issue_found") for test in _all_tests_of("ERRH")))
+    coverage["entries"][0]["evidence"] = f"{refusal}, nothing was sent"
     assert _row(coverage, "ERRH").status == PARTLY
 
 

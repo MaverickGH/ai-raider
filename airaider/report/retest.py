@@ -6,7 +6,8 @@ the only verdict that closes work, so it is the one that has to be earned:
 
 - the run completed, so nobody was cut off by a budget, a rate limit or a crash;
 - the agent reached the target and any login it needed worked;
-- it said what it tried and how it knows the feature was really exercised.
+- it said what it tried and how it knows the feature was really exercised;
+- no action that may have been part of the proof was stopped by the rules of the test.
 
 Anything less, including silence, is ``inconclusive``. The agent's own claim is kept
 beside the published verdict so that a reader can see where they differ.
@@ -22,7 +23,9 @@ from typing import TYPE_CHECKING, Any
 
 from airaider.authn import clock
 from airaider.core.paths import runtime_state_dir
+from airaider.engagement.restrictions import HELD_BACK_KEY, HeldBack
 from airaider.report.authentication import identity_failed, in_gap, session_gaps
+from airaider.report.coverage_evidence import not_run_wording
 from airaider.report.fingerprint import identify_all
 from airaider.report.lifecycle import (
     RunFiles,
@@ -56,6 +59,8 @@ REASONS = (
     "login_failed",
     "session_gap",
     "no_proof",
+    "did_not_run",
+    "action_stopped",
     "out_of_scope",
     "agent_inconclusive",
 )
@@ -75,8 +80,12 @@ def judge(  # noqa: PLR0911 - one guard per reason
     out_of_scope: bool = False,
     login_incomplete: bool = False,
     gaps: list[dict[str, Any]] | None = None,
+    stopped: bool = False,
 ) -> tuple[str, str]:
-    """Return the publishable ``(verdict, reason code)`` for one finding."""
+    """Return the publishable ``(verdict, reason code)`` for one finding.
+
+    ``stopped`` says that an action which may belong to its test did not run.
+    """
     if out_of_scope:
         return VERDICT_INCONCLUSIVE, "out_of_scope"
     if not recorded or recorded.get("verdict") not in VERDICTS:
@@ -98,6 +107,13 @@ def judge(  # noqa: PLR0911 - one guard per reason
         return VERDICT_INCONCLUSIVE, "session_gap"
     if not recorded.get("control_evidence"):
         return VERDICT_INCONCLUSIVE, "no_proof"
+    if any(
+        not_run_wording(VERDICT_FIXED, str(recorded.get(key)))
+        for key in ("evidence", "control_evidence")
+    ):
+        return VERDICT_INCONCLUSIVE, "did_not_run"
+    if stopped:
+        return VERDICT_INCONCLUSIVE, "action_stopped"
     if not completed:
         return VERDICT_INCONCLUSIVE, "run_incomplete"
     return VERDICT_FIXED, ""
@@ -116,6 +132,8 @@ class RetestSession:
     login_incomplete: bool = False
     #: Periods without a confirmed session; a fix cannot be proven in one.
     gaps: list[dict[str, Any]] = field(default_factory=list)
+    #: Actions of this run that the policy or the approvals stopped.
+    held_back: HeldBack = field(default_factory=HeldBack)
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -143,6 +161,11 @@ class RetestSession:
                 "end_time": run.record.get("end_time"),
             },
             findings=[known[finding_id] for finding_id in wanted],
+        )
+
+    def _stopped(self, finding: dict[str, Any]) -> bool:
+        return self.held_back.may_concern(
+            str(finding.get("target") or ""), str(finding.get("endpoint") or "")
         )
 
     @property
@@ -199,7 +222,8 @@ class RetestSession:
                 history.append({k: previous.get(k) for k in ("verdict", "date", "recorded_by")})
                 entry["history"] = history
             self.recorded[finding_id] = entry
-        published, reason = judge(entry, completed=True)
+        finding = next(f for f in self.testable if f["id"] == finding_id)
+        published, reason = judge(entry, completed=True, stopped=self._stopped(finding))
         result: dict[str, Any] = {
             "success": True,
             "finding_id": finding_id,
@@ -224,6 +248,7 @@ class RetestSession:
                 out_of_scope=finding_id in self.out_of_scope,
                 login_incomplete=self.login_incomplete,
                 gaps=self.gaps,
+                stopped=self._stopped(finding),
             )
             result: dict[str, Any] = {
                 "finding_id": finding_id,
@@ -330,6 +355,7 @@ def load_retest_document(run_dir: Path, run_record: dict[str, Any]) -> dict[str,
         return None
     session.login_incomplete = identity_failed(run_record)
     session.gaps = session_gaps(run_record)
+    session.held_back = HeldBack(run_record.get(HELD_BACK_KEY))
     return session.document(completed=proves_absence(run_record))
 
 

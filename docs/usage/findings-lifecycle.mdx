@@ -226,7 +226,12 @@ If the original run got credentials through `--instruction`, pass them again or 
 |---------|---------|
 | `fixed` | The proof of concept and variants of it fail, the feature itself still works, and the run completed |
 | `still_vulnerable` | The weakness was reproduced |
-| `inconclusive` | Anything else: target unreachable, login failed, budget exhausted, no clear result |
+| `inconclusive` | Anything else: target unreachable, login failed, budget exhausted, no clear result, or a proof that the rules of the test may have stopped |
+
+A `fixed` verdict is also published as `inconclusive` when its evidence says that the test did not run,
+or when the engagement policy or the action approvals stopped an action that may have been part of the
+proof: one aimed at the same endpoint or at the whole host, or one that does not say where it was going.
+An action that clearly went to another place changes nothing.
 
 A `fixed` verdict recorded before a run was cut off is published as `inconclusive`. Continue the run
 with `ai-raider --resume <retest-run>`, or start a new retest.

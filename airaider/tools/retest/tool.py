@@ -7,6 +7,7 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.audit.log import get_active_audit_log
 from airaider.authn import clock
 from airaider.report.retest import active_retest
 from airaider.report.state import get_global_report_state
@@ -27,6 +28,9 @@ def record_verdict(
     session = active_retest()
     if session is None:
         return {"success": False, "error": "This run is not a retest"}
+    if (log := get_active_audit_log()) is not None:
+        # What was stopped since the last save counts for the answer to the agent too.
+        session.held_back = log.held_back
     result = session.record(
         finding_id.strip(),
         verdict=verdict.strip().lower(),
@@ -65,7 +69,8 @@ async def record_retest_verdict(
     - ``fixed``: the recorded proof of concept and reasonable variants of it no longer
       work, AND you showed that the affected feature is reachable and working.
     - ``inconclusive``: anything else. An unreachable target, a failed login, a missing
-      precondition, or a test you could not finish is inconclusive, never fixed.
+      precondition, a proof that was blocked or refused before it ran, or a test you could
+      not finish is inconclusive, never fixed.
 
     Args:
         finding_id: The recorded finding id, for example ``vuln-0001``.

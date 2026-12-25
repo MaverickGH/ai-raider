@@ -25,6 +25,8 @@ from airaider.tools.coverage.tools import (
 
 # What an agent writes when the check did not run, and what looks similar but is a result.
 NOT_RUN = [
+    "Blocked by action approvals (deletes data): this action did not run.",
+    "The answer was: refused by the engagement policy: https://a.test/x is excluded",
     "not tested: tool unavailable (hashcat)",
     "hashcat is not installed, so this was not tested",
     "Not tested - tool unavailable",
