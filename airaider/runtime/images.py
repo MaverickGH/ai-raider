@@ -7,12 +7,26 @@ import shlex
 import shutil
 import subprocess  # nosec B404 - runs a script of this checkout
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from docker.errors import ContainerError, ImageNotFound
 
 from airaider.config.settings import RuntimeSettings
 
 
+if TYPE_CHECKING:
+    from docker import DockerClient
+
+
 # Repository of each such image, and the script under containers/ that builds it.
 _BUILD_SCRIPTS = {"ai-raider-sandbox": "build-sandbox.sh"}
+# Hosts that all mean Docker Hub, where a name without a host is looked up.
+_DOCKER_HUB = {
+    "docker.io",
+    "index.docker.io",
+    "registry-1.docker.io",
+    "registry.hub.docker.com",
+}
 # Ending of the tag of the variant that ``build-sandbox.sh --tools`` builds.
 _TOOLS_SUFFIX = "-tools"
 _CHECK_TIMEOUT_S = 20
@@ -41,8 +55,16 @@ def _containers() -> Path:
 
 
 def _repository(image: str) -> str:
-    name = image.split("@", 1)[0]
-    head, _, tail = name.rpartition("/")
+    """The name of ``image`` without tag and digest, as short as Docker allows.
+
+    ``docker.io/library/x:1`` and ``x`` are the same repository. ``is_built_locally`` in
+    scripts/install.sh follows the same rules.
+    """
+    name = image.split("@", 1)[0].lower()
+    host, separator, rest = name.partition("/")
+    if separator and host.removesuffix(":443") in _DOCKER_HUB:
+        name = rest
+    head, _, tail = name.removeprefix("library/").rpartition("/")
     return f"{head}/{tail.split(':', 1)[0]}" if head else tail.split(":", 1)[0]
 
 
@@ -53,6 +75,36 @@ def is_built_locally(image: str) -> bool:
     under it.
     """
     return _repository(image) in _BUILD_SCRIPTS
+
+
+def run_without_pull(client: DockerClient, image: str, **options: Any) -> bytes:
+    """Run a container of ``image`` to its end, remove it and return its output.
+
+    ``client.containers.run`` pulls an image that is missing, and a check before it does
+    not help when the image goes away in between. ``containers.create``, which takes the
+    same ``options``, never pulls: call it directly for a container that keeps running.
+
+    Raises ``ImageNotBuiltError`` or docker's ``ImageNotFound`` for a missing image, and
+    docker's ``ContainerError`` for an exit code other than 0.
+    """
+    try:
+        container = client.containers.create(image, **options)
+    except ImageNotFound:
+        if is_built_locally(image):
+            raise ImageNotBuiltError(image) from None
+        raise
+    try:
+        container.start()
+        status = container.wait()["StatusCode"]
+        output = b""
+        # Docker refuses to read the log of a container that keeps none.
+        if container.attrs["HostConfig"]["LogConfig"]["Type"] != "none":
+            output = container.logs(stdout=status == 0, stderr=status != 0)
+        if status != 0:
+            raise ContainerError(container, status, options.get("command"), image, output)
+        return output
+    finally:
+        container.remove(force=True, v=True)
 
 
 def build_command(image: str) -> str:

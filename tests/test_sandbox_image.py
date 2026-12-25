@@ -10,14 +10,21 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import yaml
+from docker.errors import APIError, ContainerError, ImageNotFound
 
 from airaider.config.settings import RuntimeSettings
 from airaider.runtime import images
 from airaider.runtime.docker_client import AiRaiderDockerSandboxClient
-from airaider.runtime.images import ImageNotBuiltError, build_command, is_built_locally
+from airaider.runtime.images import (
+    ImageNotBuiltError,
+    build_command,
+    is_built_locally,
+    run_without_pull,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -262,6 +269,19 @@ def test_the_action_builds_the_default_image_before_it_scans(
         (DEFAULT, True),
         ("ai-raider-sandbox", True),
         ("ai-raider-sandbox:mine", True),
+        (f"{DEFAULT}-tools", True),
+        ("library/ai-raider-sandbox:1", True),
+        ("docker.io/ai-raider-sandbox", True),
+        ("docker.io/library/ai-raider-sandbox", True),
+        ("docker.io:443/library/ai-raider-sandbox:1", True),
+        ("Docker.IO/library/ai-raider-sandbox:1", True),
+        ("index.docker.io/library/ai-raider-sandbox:1", True),
+        ("registry-1.docker.io/library/ai-raider-sandbox:1", True),
+        ("registry.hub.docker.com/library/ai-raider-sandbox:1", True),
+        (f"docker.io/library/ai-raider-sandbox:1@sha256:{'0' * 64}", True),
+        ("docker.io/someone/ai-raider-sandbox:1", False),
+        ("ghcr.io/library/ai-raider-sandbox:1", False),
+        ("ai-raider-sandbox.example.com/sandbox:1", False),
         ("ghcr.io/someone/ai-raider-sandbox:1", False),
         ("localhost:5000/ai-raider-sandbox:1", False),
         ("kalilinux/kali-rolling:latest", False),
@@ -271,11 +291,27 @@ def test_which_images_are_built_locally(image: str, local: bool) -> None:
     assert is_built_locally(image) is local
 
 
+def test_every_image_our_scripts_build_counts_as_local() -> None:
+    scripts = [
+        path
+        for path in [*ROOT.glob("containers/build-*.sh"), *ROOT.glob("containers/*/build.sh")]
+        if path.name != "build-images.sh"
+    ]
+    assert scripts
+    for script in scripts:
+        name = re.search(r'^TAG="\$\{TAG:-(.*)\}"$', script.read_text("utf-8"), re.MULTILINE)
+        assert name, script
+        assert is_built_locally(name[1]), f"{script} builds {name[1]}, which could be pulled"
+
+
 def test_the_build_command_names_the_script_and_a_custom_tag() -> None:
     script = str(ROOT / "containers/build-sandbox.sh")
 
     assert build_command(DEFAULT) == script
     assert build_command("ai-raider-sandbox:mine") == f"TAG=ai-raider-sandbox:mine {script}"
+    assert build_command(f"docker.io/library/{DEFAULT}") == (
+        f"TAG=docker.io/library/{DEFAULT} {script}"
+    )
     assert build_command(f"{DEFAULT}-tools") == f"{script} --tools"
     assert build_command("ai-raider-sandbox:my-tools") == (
         f"TAG=ai-raider-sandbox:my-tools {script} --tools"
@@ -321,11 +357,88 @@ def test_a_missing_default_image_stops_the_scan_without_a_pull(
     assert "build-sandbox.sh" in "".join(output.replace("│", "").split())
 
 
+@pytest.mark.parametrize("image", [DEFAULT, f"docker.io/library/{DEFAULT}"])
 async def test_the_sandbox_client_does_not_pull_a_local_image(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, image: str
 ) -> None:
     client = AiRaiderDockerSandboxClient.__new__(AiRaiderDockerSandboxClient)
     monkeypatch.setattr(client, "image_exists", lambda _image: False)
 
     with pytest.raises(ImageNotBuiltError, match=r"build-sandbox\.sh"):
-        await client._create_container(DEFAULT)
+        await client._create_container(image)
+
+
+# --- a container that must not cause a pull ---------------------------------
+
+
+def _docker_client(status: int = 0, log_driver: str = "json-file") -> MagicMock:
+    client = MagicMock()
+    container = client.containers.create.return_value
+    container.wait.return_value = {"StatusCode": status}
+    container.attrs = {"HostConfig": {"LogConfig": {"Type": log_driver}}}
+    container.logs.side_effect = lambda *, stdout, stderr: b"out" * stdout + b"err" * stderr
+    return client
+
+
+def test_a_container_runs_to_its_end_and_is_removed() -> None:
+    client = _docker_client()
+
+    output = run_without_pull(client, DEFAULT, command=["true"], cap_drop=["ALL"])
+
+    assert output == b"out"
+    client.containers.create.assert_called_once_with(DEFAULT, command=["true"], cap_drop=["ALL"])
+    container = client.containers.create.return_value
+    container.start.assert_called_once_with()
+    container.remove.assert_called_once_with(force=True, v=True)
+    client.containers.run.assert_not_called()
+
+
+def test_a_failed_container_is_reported_and_removed() -> None:
+    client = _docker_client(status=3)
+
+    with pytest.raises(ContainerError, match="err") as caught:
+        run_without_pull(client, DEFAULT, command=["false"])
+
+    assert caught.value.exit_status == 3
+    client.containers.create.return_value.remove.assert_called_once_with(force=True, v=True)
+
+
+def test_a_container_without_a_log_still_succeeds() -> None:
+    client = _docker_client(log_driver="none")
+    client.containers.create.return_value.logs.side_effect = APIError("no log")
+
+    assert run_without_pull(client, DEFAULT) == b""
+
+
+def test_a_container_that_does_not_start_is_removed() -> None:
+    client = _docker_client()
+    client.containers.create.return_value.start.side_effect = APIError("no")
+
+    with pytest.raises(APIError):
+        run_without_pull(client, DEFAULT)
+
+    client.containers.create.return_value.remove.assert_called_once_with(force=True, v=True)
+
+
+@pytest.mark.parametrize(
+    ("image", "error"),
+    [(DEFAULT, ImageNotBuiltError), ("registry.example.com/own:1", ImageNotFound)],
+)
+def test_a_missing_image_is_an_error_and_not_a_pull(image: str, error: type[Exception]) -> None:
+    client = _docker_client()
+    client.containers.create.side_effect = ImageNotFound("gone")
+
+    with pytest.raises(error):
+        run_without_pull(client, image)
+
+    client.containers.run.assert_not_called()
+    client.images.pull.assert_not_called()
+
+
+def test_no_code_uses_the_docker_call_that_pulls() -> None:
+    callers = [
+        str(path.relative_to(ROOT))
+        for path in (ROOT / "airaider").rglob("*.py")
+        if re.search(r"\bcontainers\.run\(", path.read_text("utf-8"))
+    ]
+    assert callers == [], "use run_without_pull"

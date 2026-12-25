@@ -296,7 +296,16 @@ def test_installer_rejects_unsupported_architecture(tmp_path: Path) -> None:
     assert not (home_path / ".airaider").exists()
 
 
-@pytest.mark.parametrize("own_image", [None, "registry.example.com/team/sandbox:7"])
+@pytest.mark.parametrize(
+    "own_image",
+    [
+        None,
+        "registry.example.com/team/sandbox:7",
+        "ghcr.io/library/ai-raider-sandbox:1",
+        "localhost:5000/ai-raider-sandbox:1",
+        "someone/ai-raider-sandbox",
+    ],
+)
 def test_installer_gets_the_image_the_program_uses(tmp_path: Path, own_image: str | None) -> None:
     repository_root = Path(__file__).resolve().parents[1]
     archive_path = _create_release_archive(tmp_path)
@@ -321,6 +330,49 @@ def test_installer_gets_the_image_the_program_uses(tmp_path: Path, own_image: st
         else f"build -f Dockerfile.airaider -t {default} "
         f"https://github.com/MaverickGH/ai-raider.git#v{RELEASE_VERSION}:containers"
     )
+
+
+@pytest.mark.parametrize("docker_runs", [True, False])
+@pytest.mark.parametrize(
+    "image",
+    [
+        "ai-raider-sandbox",
+        "ai-raider-sandbox:mine",
+        "ai-raider-sandbox:0.1.0-tools",
+        "library/ai-raider-sandbox:1",
+        "docker.io/ai-raider-sandbox:0.1.0",
+        "docker.io/library/ai-raider-sandbox:0.1.0-tools",
+        "docker.io:443/library/ai-raider-sandbox",
+        "Docker.IO/library/ai-raider-sandbox:1",
+        "index.docker.io/library/ai-raider-sandbox:1",
+        "registry-1.docker.io/library/ai-raider-sandbox:1",
+        "registry.hub.docker.com/library/ai-raider-sandbox:1",
+        f"ai-raider-sandbox@sha256:{'0' * 64}",
+    ],
+)
+def test_installer_never_pulls_a_name_that_is_built_locally(
+    tmp_path: Path, image: str, docker_runs: bool
+) -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    archive_path = _create_release_archive(tmp_path)
+    mock_bin = _create_mock_commands(tmp_path, machine="aarch64")
+    docker_log = tmp_path / "docker.log"
+    answer = '[ "$1 $2" != "image inspect" ]' if docker_runs else "exit 1"
+    _write_executable(mock_bin / "docker", f'#!/bin/sh\necho "$*" >> "{docker_log}"\n{answer}\n')
+    environment, _, _ = _create_installer_environment(tmp_path, archive_path, mock_bin)
+    environment["AIRAIDER_IMAGE"] = image
+
+    result = _run_installer(repository_root, environment)
+
+    assert result.returncode == 0, result.stderr
+    assert "pull" not in docker_log.read_text(encoding="utf-8")
+    assert "docker pull" not in result.stdout
+    tools = " --tools" if image.endswith("-tools") else ""
+    assert (
+        f"git clone --branch v{RELEASE_VERSION} https://github.com/MaverickGH/ai-raider && "
+        f"TAG={image} ./ai-raider/containers/build-sandbox.sh{tools}\n"
+    ) in result.stdout
+    assert "To get started" in result.stdout
 
 
 @pytest.mark.parametrize("docker_runs", [True, False])

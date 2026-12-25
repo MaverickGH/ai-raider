@@ -155,6 +155,10 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- An image name that the project's build scripts produce is never pulled, in any spelling and with any
+  tag. `scripts/install.sh` ran `docker pull` for `ai-raider-sandbox:0.1.0-tools` and other own tags,
+  and the CLI did so for `docker.io/library/ai-raider-sandbox`. Nobody publishes these names, so
+  anyone could have put an image there. The installer prints the build command instead.
 - The `--tools` image builds Python packages from source only when `containers/Dockerfile.tools` names
   them, and only with build tools that have a checksum in `containers/tools/build.txt`. The build
   tools came from PyPI in their newest version, unchecked, and ran as root.

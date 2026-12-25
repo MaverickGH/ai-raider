@@ -275,6 +275,21 @@ sandbox_input_hash() {
     fi
 }
 
+# Whether the project's build scripts produce this image name, whatever its tag and
+# spelling. Nobody publishes it, so a pull would fetch what a stranger put on Docker Hub
+# under that name. Same rules as is_built_locally in airaider/runtime/images.py.
+is_built_locally() {
+    local name host
+    name=$(printf '%s' "${1%%@*}" | tr '[:upper:]' '[:lower:]')
+    host="${name%%/*}"
+    case "${host%:443}" in
+        docker.io|index.docker.io|registry-1.docker.io|registry.hub.docker.com)
+            name="${name#*/}" ;;
+    esac
+    name="${name#library/}"
+    [ "${name%%:*}" = "${DEFAULT_IMAGE%%:*}" ]
+}
+
 check_docker() {
     # Docker reads the build files of this release straight from GitHub.
     local build=(docker build -f Dockerfile.airaider)
@@ -287,8 +302,16 @@ check_docker() {
     fi
     build+=(-t "$DEFAULT_IMAGE" "https://github.com/$REPO.git#v${specific_version}:containers")
     local get_image="${build[*]}"
+    local own_build=false
     if [ "$SANDBOX_IMAGE" != "$DEFAULT_IMAGE" ]; then
-        get_image="docker pull $SANDBOX_IMAGE"
+        if is_built_locally "$SANDBOX_IMAGE"; then
+            own_build=true
+            get_image="git clone --branch v$specific_version https://github.com/$REPO"
+            get_image+=" && TAG=$(printf '%q' "$SANDBOX_IMAGE") ./ai-raider/containers/build-sandbox.sh"
+            case "$SANDBOX_IMAGE" in *-tools) get_image+=" --tools" ;; esac
+        else
+            get_image="docker pull $SANDBOX_IMAGE"
+        fi
     fi
 
     echo ""
@@ -311,6 +334,12 @@ check_docker() {
     echo -e "${MUTED}Checking for sandbox image...${NC}"
     if docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then
         echo -e "${GREEN}✓ Sandbox image already available${NC}"
+        return 0
+    fi
+    if [ "$own_build" = true ]; then
+        # Which variant goes under a tag of their own is for the user to say.
+        echo -e "${YELLOW}⚠ The sandbox image $SANDBOX_IMAGE is not on this machine${NC}"
+        echo -e "${MUTED}It is not published in a registry. Build it with: ${NC}$get_image"
         return 0
     fi
     if [ "$SANDBOX_IMAGE" = "$DEFAULT_IMAGE" ]; then
