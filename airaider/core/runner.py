@@ -918,7 +918,7 @@ async def run_airaider_scan(
     except TestingWindowClosedError as exc:
         logger.warning("Scan %s stopped: %s", scan_id, exc)
         report("Stopped: the testing window has closed")
-        _note_exit_reason("testing_window_closed")
+        _end_stopped("testing_window_closed", "")
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")

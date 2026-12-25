@@ -23,7 +23,7 @@ from airaider.engagement.targets import check_targets, is_repository_in_scope
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Callable, Coroutine, Mapping
 
     from airaider.engagement.policy import EngagementPolicy
 
@@ -112,7 +112,7 @@ def add_run_record(run_record: dict[str, Any]) -> None:
         run_record[RUN_RECORD_KEY] = policy.run_record()
 
 
-def enforcement_was_lost(run_record: dict[str, Any]) -> bool:
+def enforcement_was_lost(run_record: Mapping[str, Any]) -> bool:
     """Whether targets were unreachable for part of the run, so that silence proves nothing."""
     return bool(run_record.get(ENFORCEMENT_LOST_KEY))
 

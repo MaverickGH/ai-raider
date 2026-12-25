@@ -388,7 +388,7 @@ async def test_losing_enforcement_fails_the_run_even_after_it_was_completed(
         )
     state.cleanup()
     record = json.loads((state.get_run_dir() / "run.json").read_text())
-    assert (record["status"], record["stop_reason"]) == ("failed", "gone")
+    assert (record["status"], record["stop"]["detail"]) == ("failed", "gone")
     report = (state.get_run_dir() / "penetration_test_report.md").read_text(encoding="utf-8")
     assert report.index("Incomplete results") < report.index("Nothing found.")
     assert _root_status(coordinator) == "failed"

@@ -129,6 +129,28 @@ CASES = [
     Case("enforcement lost, fixed", 1, retest=(("high", FIXED),), enforcement_lost=True),
     Case("enforcement lost, reproduced", 1, retest=(("high", VULNERABLE),), enforcement_lost=True),
     Case("enforcement lost, open", 1, retest=(("high", OPEN),), enforcement_lost=True),
+    Case("enforcement lost, below", 1, ("low",), "high", enforcement_lost=True),
+    Case("enforcement lost, triaged", 1, ("low:false_positive",), enforcement_lost=True),
+    *[
+        Case(
+            f"enforcement lost, {status}, finding",
+            1,
+            ("critical",),
+            status=status,
+            enforcement_lost=True,
+        )
+        for status in UNFINISHED
+    ],
+    *[
+        Case(
+            f"enforcement lost, {status} retest",
+            1,
+            status=status,
+            retest=(("high", FIXED),),
+            enforcement_lost=True,
+        )
+        for status in ("paused", *UNFINISHED)
+    ],
 ]
 
 
@@ -205,6 +227,7 @@ def test_exit_code(case: Case, tmp_path: Path) -> None:
         ("max_turns", ""),
         ("no_final_report", ""),
         ("error", ""),
+        ("testing_window_closed", ""),
     ],
 )
 def test_console_and_every_report_give_the_same_reason(
@@ -236,6 +259,33 @@ def test_an_unexplained_end_still_gets_a_reason(status: str, reason: str) -> Non
     state.cleanup(status="stopped")
 
     assert state.run_record["stop"]["reason"] == reason
+
+
+@pytest.mark.parametrize("lang", ["en", "ru"])
+def test_a_lost_safeguard_is_named_even_when_the_agent_had_finished(
+    lang: str, tmp_path: Path
+) -> None:
+    set_report_lang(lang)
+    report = tmp_path / "ai-raider_runs" / "run" / "penetration_test_report.md"
+    state = ReportState("run")
+    state.set_scan_config({"targets": []})
+    state.save_run_data(mark_complete=True)
+
+    state.mark_unrecorded("the disk is full")
+    state.cleanup()
+    line = unfinished_line(state.run_record)
+    assert LABELS["unfinished_audit_log_failed"][lang] in (line or "")
+    assert "the disk is full" in (stop_notice(state.run_record) or "")
+    assert line in report.read_text("utf-8")
+    assert main._scan_exit_code(state) == 1
+
+    state.mark_untrustworthy("network_enforcement_lost", "the gateway is gone")
+    # As after a resume that reached the end.
+    state.save_run_data(mark_complete=True)
+    line = unfinished_line(state.run_record)
+    assert LABELS["unfinished_network_enforcement_lost"][lang] in (line or "")
+    assert line in report.read_text("utf-8")
+    assert main._scan_exit_code(state) == 1
 
 
 def test_a_finished_scan_has_no_reason_to_give() -> None:

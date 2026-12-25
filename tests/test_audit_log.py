@@ -675,7 +675,7 @@ async def test_a_run_stops_and_fails_when_its_log_is_lost(
 
     record = json.loads((state.get_run_dir() / "run.json").read_text())
     assert record["status"] == "failed"
-    assert "audit log" in record["stop_reason"]
+    assert "audit log" in record["stop"]["detail"]
     assert run_audit(["verify", "demo"]) == 1
 
 

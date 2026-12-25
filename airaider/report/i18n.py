@@ -410,6 +410,20 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "it is still running, or its process ended abruptly.",
         "ru": "он ещё выполняется или его процесс внезапно завершился.",
     },
+    "unfinished_testing_window_closed": {
+        "en": "the engagement's testing window closed.",
+        "ru": "закрылось окно тестирования.",
+    },
+    "unfinished_network_enforcement_lost": {
+        "en": "network enforcement was lost, so targets may have looked unreachable. Missing "
+        "findings are not a clean result.",
+        "ru": "пропал контроль сети, поэтому цели могли выглядеть недоступными. Отсутствие находок "
+        "не означает, что проблем нет.",
+    },
+    "unfinished_audit_log_failed": {
+        "en": "the audit log could not be kept.",
+        "ru": "не удалось вести журнал аудита.",
+    },
     "unfinished_unknown": {
         "en": "the cause was not recorded.",
         "ru": "причина не записана.",

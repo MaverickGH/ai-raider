@@ -896,7 +896,7 @@ class ReportState:
         else:
             self.final_scan_result = f"{notice}\n"
         self.run_record["status"] = "failed"
-        self.run_record["stop_reason"] = message
+        self.run_record["stop"] = {"reason": reason, "detail": message}
         self.run_record[ENFORCEMENT_LOST_KEY] = True
         self.save_run_data(status="failed")
 
@@ -904,7 +904,7 @@ class ReportState:
         """Fail the run, finished or not: its audit log could not be kept to the end."""
         self.scan_ended_exit_reason = "audit_log_failed"
         self.run_record["status"] = "failed"
-        self.run_record["stop_reason"] = message
+        self.run_record["stop"] = {"reason": "audit_log_failed", "detail": message}
         self.save_run_data(status="failed")
 
     def mark_paused(self, reason: str, detail: str) -> None:

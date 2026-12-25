@@ -145,7 +145,7 @@ Three things end the scan when the window closes: AI-Raider stops the agents, th
 The gateway is the sandbox's only way out. If it crashes or is killed, nothing gets out, and every target looks dead. So that this does not pass for a clean result, AI-Raider checks the gateway every two seconds and once more after the agents finish. If the gateway is gone, paused or restarted, or Docker has not answered for a minute:
 
 - The scan stops with an error, and the exit code is `1`.
-- `run.json` has the status `failed`, also if the agents had already finished, and `stop_reason` says what happened.
+- `run.json` has the status `failed`, also if the agents had already finished, and `stop` gives the reason.
 - The report starts with a notice that the results are incomplete. Findings made before stay in it.
 
 | Event | What happens |

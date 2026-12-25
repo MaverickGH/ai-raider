@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from airaider.engagement.run import enforcement_was_lost
 from airaider.report.i18n import LABELS, t
 
 
@@ -23,6 +24,9 @@ def is_finished(run_record: Mapping[str, Any]) -> bool:
 def unfinished_line(run_record: Mapping[str, Any]) -> str | None:
     """One line saying that the scan is incomplete and why, or None for a finished scan."""
     status = str(run_record.get("status") or "")
+    if enforcement_was_lost(run_record):
+        # Stays true if the run is resumed and then finishes: part of it saw dead targets.
+        return f"{t('unfinished')}: {t('unfinished_network_enforcement_lost')}"
     if is_finished(run_record):
         return None
     cause = run_record.get("pause" if status == "paused" else "stop")

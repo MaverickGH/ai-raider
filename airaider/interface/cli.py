@@ -247,9 +247,6 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
         console.print(problem.append(sanitize_terminal_block(e), style="not bold default"))
         raise
 
-    if report_state.scan_ended_exit_reason == "testing_window_closed":
-        console.print("[yellow]Stopped: the engagement's testing window has closed.[/]")
-
     if held := held_back_actions(report_state.run_record):
         console.print(f"[yellow]{held}[/]")
 
