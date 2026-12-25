@@ -50,8 +50,10 @@ dependencies = [
   "reportlab>=4.0",
   "pillow>=11.0",
   "pypdf>=5.0",
-  # Cap <49: 49.x drops the universal2 macOS wheel (arm64-only), which breaks
-  # the Intel macOS (macos-x86_64) release build's `uv sync --frozen`.
+  # Since 49.0.0 there is no package for Intel macOS (x86_64). pip and uv build it from
+  # source there, which takes minutes and fails without OpenSSL for x86_64. An older
+  # version is no way out: 48.0.1, the last one with such a package, has CVE-2026-69247,
+  # CVE-2026-69248 and CVE-2026-69249.
   "cryptography>=48.0.1,<51",
   "pyyaml>=6.0",
 ]
