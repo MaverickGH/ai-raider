@@ -108,6 +108,7 @@ The check must fail without a login. If it also passes anonymously, the profile 
 - **Before a scan** every identity is tried. A failed one stops the scan, unless it has `required: false`.
 - **During a scan** sessions in use are checked every `health_interval` seconds, and each time before an agent records a result. They are renewed when they expire. Tokens with a known lifetime are renewed early. Imported cookies and tokens cannot be renewed.
 - **Lockout safety:** after `max_login_attempts` failures in a row, no more logins are tried for that account in this run. An attempt counts as soon as credentials are sent, whatever goes wrong afterwards, and only a confirmed login resets the count. Identities with the same login origin and user name share it. A resumed run continues it: raise `max_login_attempts` after you corrected a password. Every new run and every `auth-check` starts at zero, so do not repeat them with a wrong password. When the first login with a TOTP fails, it is tried once more with the next code, because sites refuse a code that was used moments ago.
+- **Browser logins** have 20 seconds after the button is pressed. AI-Raider watches the page and asks the check as soon as something changed and the page rests, at most 10 times and at least a second apart. This is no login attempt. The one-time code is typed when its field is visible. If the login form comes back and the check refuses the session, the login ends early, and counts as a failed attempt.
 - Server errors and rate limits (`5xx`, `429`) are not treated as a logout, so they do not start new logins. After `429` nothing is sent for that account until the time in `Retry-After` has passed, 5 minutes at most.
 
 ### Periods without a session
@@ -158,4 +159,5 @@ Invalidate the sessions and change the test passwords after the engagement.
 
 - Logins happen from your machine and requests come from the sandbox. A site that ties sessions to an IP address, a TLS fingerprint or a device will drop them.
 - `form` reads HTML without JavaScript, and `json` sends the code together with the password. Captchas, passkeys and push approvals are not supported: log in by hand and import a `storage_state`.
+- The check sends the cookies of a browser login, but not a token from `localStorage`. If the application accepts only such a token, use `json` with `token_path`, or `bearer`.
 - Applications that rotate the session cookie on every request can log an identity out when several agents use it at once.
