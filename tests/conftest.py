@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from airaider.report.i18n import set_report_lang
+
 
 @pytest.fixture(autouse=True)
 def _isolate_mcp_config(
@@ -39,3 +41,13 @@ def _plain_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TERM", "dumb")
     for name in ("COLORTERM", "FORCE_COLOR", "NO_COLOR", "TTY_COMPATIBLE"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _english_report_language() -> None:
+    """Undo a ``--report-lang`` left behind by a test that ran the CLI entry point.
+
+    The language is module state, so without this a test asserting on report
+    labels passes or fails depending on which tests ran before it.
+    """
+    set_report_lang("en")

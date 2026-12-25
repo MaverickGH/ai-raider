@@ -330,12 +330,20 @@ def test_notice_names_the_cause_and_survives_a_damaged_record() -> None:
     assert not is_paused({"status": "stopped"})
 
 
+_REPORT = {
+    "id": "vuln-0001",
+    "title": "Verbose error page",
+    "severity": "low",
+    "timestamp": "2026-12-25 10:00:00 UTC",
+}
+
+
 @pytest.mark.parametrize(
     ("reports", "fail_on", "code"),
     [
         ([], None, 1),
-        ([{"id": "vuln-0001", "severity": "low"}], "high", 1),
-        ([{"id": "vuln-0001", "severity": "low"}], None, 2),
+        ([_REPORT], "high", 1),
+        ([_REPORT], None, 2),
     ],
 )
 def test_a_paused_headless_run_never_exits_clean(
