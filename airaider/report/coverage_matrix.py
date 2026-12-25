@@ -1,8 +1,9 @@
 """The coverage matrix: what was tested, by OWASP WSTG category.
 
 It is built from the coverage ledger alone and leans towards "not tested". A category is
-"tested" only when every one of its WSTG tests has a closed record and the run completed;
-otherwise records make it "partly tested". Nothing here says that a category passed.
+"tested" only when every one of its WSTG tests has a closed record, the run completed and
+the agents saw the whole target; otherwise records make it "partly tested". Nothing here
+says that a category passed.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ class CoverageMatrix:
     has_data: bool
     complete: bool
     unmatched: list[str]
+    missing_part: bool = False
 
     def count(self, status: str) -> int:
         return sum(row.status == status for row in self.rows)
@@ -65,9 +67,16 @@ def _status(row: CategoryRow, outcomes: list[str], closed: set[str], *, complete
 
 
 def build_matrix(
-    coverage: dict[str, Any] | None, findings: list[dict[str, Any]], *, run_completed: bool = True
+    coverage: dict[str, Any] | None,
+    findings: list[dict[str, Any]],
+    *,
+    run_completed: bool = True,
+    missing_part: bool = False,
 ) -> CoverageMatrix:
-    """``run_completed`` comes from the run record, which may be newer than the ledger."""
+    """``run_completed`` comes from the run record, which may be newer than the ledger.
+
+    With *missing_part* the agents did not see all of the target, so nothing is fully tested.
+    """
     data = catalog(WSTG)
     titles: dict[str, str] = data["items"]
     completeness = (coverage or {}).get("completeness")
@@ -110,9 +119,10 @@ def build_matrix(
             findings=filed[category],
             tests={test: titles[test] for test in sorted(recorded[category])},
         )
-        row.status = _status(row, outcomes[category], closed[category], complete=complete)
+        whole = complete and not missing_part
+        row.status = _status(row, outcomes[category], closed[category], complete=whole)
         rows.append(row)
-    return CoverageMatrix(rows, bool(entries), complete, unmatched)
+    return CoverageMatrix(rows, bool(entries), complete, unmatched, missing_part)
 
 
 __all__ = [

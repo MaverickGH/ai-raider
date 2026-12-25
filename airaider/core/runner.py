@@ -49,6 +49,7 @@ from airaider.core.inputs import (
     build_scan_targets,
     build_scope_context,
     make_model_settings,
+    not_tested_note,
 )
 from airaider.core.paths import run_dir_for, runtime_state_dir
 from airaider.core.pause import PauseReason, ScanPausedError, run_until_paused
@@ -691,6 +692,9 @@ async def run_airaider_scan(
         # Inject it as a fresh user message in root's SDK session; the
         # next run cycle will replay it with the rest of the session.
         resume_instruction = str(scan_config.get("resume_instruction") or "").strip()
+        # The copy is a new one, and may lack other files than that of the earlier part.
+        if note := not_tested_note(scan_config):
+            resume_instruction = f"{resume_instruction}\n\n{note}".strip()
         if is_resume and resume_instruction:
             await coordinator.send(
                 root_id,

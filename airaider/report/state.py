@@ -29,6 +29,7 @@ from airaider.report.lifecycle import (
     is_suppressed,
 )
 from airaider.report.markdown import write_markdown_report
+from airaider.report.not_tested import add_not_tested
 from airaider.report.pricing import resolve_litellm_model
 from airaider.report.retest import active_retest, write_retest
 from airaider.report.sarif import write_sarif
@@ -894,6 +895,7 @@ class ReportState:
                 "skills": list(config.get("skills") or []),
             }
         )
+        add_not_tested(self.run_record, config.get("local_sources") or [])
 
     def save_run_data(self, mark_complete: bool = False, status: str | None = None) -> None:
         if mark_complete:

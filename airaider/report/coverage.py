@@ -33,6 +33,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from airaider.core.run_files import read_text
+from airaider.report.not_tested import describe_not_tested, not_tested_in
 from airaider.report.url_masking import mask_data
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
@@ -358,8 +359,12 @@ def _completeness(
             "so remaining scope was not reached."
         )
 
+    complete = not caveats
+    # The scan did finish, so this is no reason to call it incomplete.
+    caveats += describe_not_tested(not_tested_in(run_record))
+
     return {
-        "complete": not caveats,
+        "complete": complete,
         "scan_status": status,
         "exit_reason": exit_reason,
         "caveats": caveats,
@@ -412,6 +417,10 @@ def build_coverage_document(
         *_unresolved_gaps(entries),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
+        *(
+            {"kind": "not_in_copy", "surface": "", "risk_area": "", "detail": line}
+            for line in describe_not_tested(not_tested_in(run_record))
+        ),
     ]
 
     return {
