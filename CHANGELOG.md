@@ -30,6 +30,9 @@ All notable changes to this project are documented here. The format follows
 - Agents can withdraw a report they disproved (`delete_vulnerability_report`). `run.json`
   records who withdrew it and why, and the write-up moves to `.state/withdrawn/`.
   (upstream #1354)
+- Skills `internal_network`, `query_language_injection` and `opengrep`. The default sandbox
+  image still ships Semgrep, so `semgrep` stays the default and `opengrep` falls back to it.
+  (upstream #1897, #1720, #1625)
 
 ### Changed
 - Rebranded from Strix to **AI-Raider**: package `airaider/`, CLI `ai-raider`, config

@@ -40,6 +40,7 @@ Core vulnerability classes with deep exploitation techniques.
 | `authentication_jwt`                  | JWT attacks, algorithm confusion, claim tampering      |
 | `idor`                                | Object reference attacks, horizontal/vertical access   |
 | `sql_injection`                       | SQL injection variants, WAF bypasses, blind techniques |
+| `query_language_injection`            | JSONPath, JMESPath, OData, Lucene, LDAP, Cypher, XPath |
 | `xss`                                 | XSS types, filter bypasses, DOM exploitation           |
 | `ssrf`                                | Server-side request forgery, protocol handlers         |
 | `csrf`                                | Cross-site request forgery, token bypasses             |
@@ -83,11 +84,12 @@ Protocol-specific testing techniques.
 
 ### Reconnaissance
 
-Passive discovery and attack-surface mapping techniques.
+Asset discovery and network assessment workflows.
 
 | Skill             | Coverage                                                        |
 | ----------------- | --------------------------------------------------------------- |
 | `asset_discovery` | CT, TLS SAN pivoting, passive DNS, and ASN/IP asset enumeration |
+| `internal_network` | Corporate network discovery, AD infrastructure, file shares, management interfaces, lateral trust paths, and segmentation |
 
 ### Tooling
 
@@ -103,6 +105,8 @@ Sandbox CLI playbooks for core recon and scanning tools.
 | `naabu`     | Fast port scanning with explicit rate/verify controls   |
 | `katana`    | Crawl depth/JS/known-files behavior and pitfalls        |
 | `sqlmap`    | SQLi workflow for enumeration and controlled extraction  |
+| `semgrep`   | SAST with explicit rulesets and metrics off (in the default sandbox image) |
+| `opengrep`  | SAST with offline rules, for sandbox images that include Opengrep |
 
 ## Skill Structure
 
