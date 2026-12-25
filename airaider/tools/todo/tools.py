@@ -13,6 +13,8 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn.redaction import redact_file_text
+
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +95,7 @@ def _persist() -> None:
                 delete=False,
             ) as tmp,
         ):
-            tmp.write(payload)
+            tmp.write(redact_file_text(path.name, payload))
             tmp_path = Path(tmp.name)
         tmp_path.replace(path)
     except Exception:

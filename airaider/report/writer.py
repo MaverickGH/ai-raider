@@ -17,6 +17,7 @@ from pygments.lexers import PythonLexer, get_lexer_by_name, guess_lexer
 from pygments.lexers.special import TextLexer
 from pygments.util import ClassNotFound
 
+from airaider.authn.redaction import redact_file_text
 from airaider.core.paths import run_record_path
 from airaider.report.i18n import t
 
@@ -323,7 +324,7 @@ def atomic_write_text(path: Path, payload: str) -> None:
         suffix=".tmp",
         delete=False,
     ) as tmp:
-        tmp.write(payload)
+        tmp.write(redact_file_text(path.name, payload))
         tmp_path = Path(tmp.name)
     tmp_path.replace(path)
 

@@ -12,9 +12,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, cast
 from uuid import uuid4
 
+from airaider.authn import active_auth
+from airaider.authn.redaction import redact_data
 from airaider.config import codex
 from airaider.config.loader import load_settings
 from airaider.core.paths import run_dir_for, runtime_state_dir
+from airaider.report.authentication import authentication_notice
 from airaider.report.coverage import write_coverage
 from airaider.report.html import write_html_report
 from airaider.report.i18n import get_report_lang
@@ -451,6 +454,7 @@ class ReportState:
             report["agent_id"] = agent_id
         if agent_name:
             report["agent_name"] = agent_name
+        report = redact_data(report)
 
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
@@ -505,7 +509,7 @@ class ReportState:
             return None
 
         changed: dict[str, Any] = {}
-        for key, raw_value in fields.items():
+        for key, raw_value in redact_data(fields).items():
             if key not in UPDATABLE_REPORT_FIELDS or raw_value is None:
                 continue
             value = raw_value
@@ -558,6 +562,7 @@ class ReportState:
             revised.pop(dependent, None)
         revised["update_history"] = history
         revised["updated_at"] = entry["timestamp"]
+        revised = redact_data(revised)
 
         # Persistence must accept the revision before local state changes. A
         # failed callback leaves the old evidence intact and the update retryable.
@@ -620,6 +625,7 @@ class ReportState:
             entry["agent_id"] = deleted_by_agent_id
         if deleted_by_agent_name:
             entry["agent_name"] = deleted_by_agent_name
+        entry = redact_data(entry)
 
         position = self.vulnerability_reports.index(report)
         was_saved = report_id in self._saved_vuln_ids
@@ -935,10 +941,18 @@ class ReportState:
     def _write_artifacts_now(self) -> None:
         run_dir = self.get_run_dir()
         run_dir.mkdir(parents=True, exist_ok=True)
-        reports = self._annotated_reports()
-        retest = self._retest_document(run_dir)
+        if (auth := active_auth()) is not None:
+            self.run_record["authentication"] = auth.record()
+        # Masked before rendering, so no renderer has to know about secrets.
+        run_record = redact_data(self.run_record)
+        reports = redact_data(self._annotated_reports())
+        retest = redact_data(self._retest_document(run_dir))
+        notice = authentication_notice(run_record)
+        final_text = redact_data(self.final_scan_result)
+        if notice:
+            final_text = f"{notice}\n\n{final_text or ''}"
 
-        coverage = self._coverage_document()
+        coverage = redact_data(self._coverage_document())
         if coverage is not None:
             try:
                 write_coverage(run_dir, coverage)
@@ -946,7 +960,7 @@ class ReportState:
                 logger.exception("coverage.json write failed (non-fatal)")
 
         if self.final_scan_result or retest is not None:
-            write_executive_report(run_dir, self.final_scan_result or "", retest)
+            write_executive_report(run_dir, final_text or "", retest)
 
         # An index is written for an empty list too once a report was
         # deleted, or the CSV/JSON on disk would still list it.
@@ -970,7 +984,7 @@ class ReportState:
         except Exception:
             logger.exception("SARIF emit failed (non-fatal; CSV/MD unaffected)")
 
-        write_run_record(run_dir, self.run_record)
+        write_run_record(run_dir, run_record)
 
         # Self-contained, shareable HTML mirror of the report. Isolated in its
         # own try: a render error must never break the MD/CSV/SARIF/run-record
@@ -978,9 +992,9 @@ class ReportState:
         try:
             write_html_report(
                 run_dir,
-                self.run_record,
+                run_record,
                 reports,
-                self.final_scan_result,
+                final_text,
                 retest,
             )
         except Exception:

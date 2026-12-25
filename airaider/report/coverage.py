@@ -32,6 +32,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airaider.report.authentication import authentication_caveats, authentication_gaps
 from airaider.report.writer import atomic_write_text
 from airaider.skills import get_available_skills
 
@@ -355,6 +356,7 @@ def _completeness(
             f"The run terminated via '{exit_reason}' rather than the root agent finishing, "
             "so remaining scope was not reached."
         )
+    caveats.extend(authentication_caveats(run_record))
 
     return {
         "complete": not caveats,
@@ -402,6 +404,7 @@ def build_coverage_document(
                 if isinstance(previous, dict)
             ],
             "source": "agent_reported",
+            **({"identities": entry["identities"]} if entry.get("identities") else {}),
         }
         for entry in entries
     ]
@@ -410,6 +413,7 @@ def build_coverage_document(
         *_unresolved_gaps(entries),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
+        *authentication_gaps(run_record, entries),
     ]
 
     return {
@@ -435,6 +439,11 @@ def build_coverage_document(
             "skills_exercised": skills_exercised,
             "findings_filed": len(vulnerability_reports),
             "source": "runtime",
+            **(
+                {"authentication": run_record["authentication"]}
+                if run_record.get("authentication")
+                else {}
+            ),
         },
         "completeness": _completeness(run_record, agents, exit_reason),
         "entries": ledger,

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from airaider.authn.redaction import redact_file_text
 from airaider.core.sessions import session_write_lock
 
 
@@ -777,7 +778,7 @@ class AgentCoordinator:
                 suffix=".tmp",
                 delete=False,
             ) as tmp:
-                tmp.write(payload)
+                tmp.write(redact_file_text(path.name, payload))
                 tmp_path = Path(tmp.name)
             tmp_path.replace(path)
         except Exception:

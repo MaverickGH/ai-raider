@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 from agents import RunContextWrapper, function_tool
 
+from airaider.authn.redaction import redact_file_text
 from airaider.core.agents import AgentCoordinator
 
 
@@ -259,7 +260,7 @@ def _persist_locked() -> None:
             suffix=".tmp",
             delete=False,
         ) as tmp:
-            tmp.write(payload)
+            tmp.write(redact_file_text(path.name, payload))
             tmp_path = Path(tmp.name)
         tmp_path.replace(path)
     except OSError:

@@ -19,6 +19,7 @@ from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
 from airaider.agents.prompt import render_system_prompt
+from airaider.authn.redaction import redact, redact_data
 from airaider.config import load_settings
 from airaider.config.tool_call_arguments import describe_malformed_arguments
 from airaider.tools.agents_graph.tools import (
@@ -131,6 +132,8 @@ def _tool_output_limits() -> tuple[int, int]:
 
 
 async def _bound_result(result: Any) -> Any:
+    # Every tool result passes here on its way to the model and the run's history.
+    result = redact_data(result)
     if not isinstance(result, str):
         return result
     max_lines, max_bytes = _tool_output_limits()
@@ -138,7 +141,7 @@ async def _bound_result(result: Any) -> Any:
 
 
 def _format_tool_error(exc: Exception) -> str:
-    message = str(exc) or exc.__class__.__name__
+    message = redact(str(exc)) or exc.__class__.__name__
     max_lines, max_bytes = _tool_output_limits()
     return bound_text(message, max_lines=max_lines, max_bytes=max_bytes)
 
