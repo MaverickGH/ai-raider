@@ -44,7 +44,7 @@ security-scan:
     AIRAIDER_LLM: $AIRAIDER_LLM
     LLM_API_KEY: $LLM_API_KEY
   script:
-    - git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh
+    - (git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh)
     - ai-raider -n -t ./ --scan-mode quick
 ```
 

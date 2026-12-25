@@ -64,7 +64,7 @@ AiRaider writes SARIF 2.1.0 to `ai-raider_runs/<run>/findings.sarif`:
 Any pipeline works the same way — install, set the two env vars, run headless:
 
 ```bash
-git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh
+(git clone https://github.com/MaverickGH/ai-raider && cd ai-raider && uv pip install --no-config -e . && ./containers/build-sandbox.sh)   # subshell: stay in your checkout
 # Resolve the PR's base branch robustly (use your CI's base-branch variable if it
 # has one, for example GitHub Actions: origin/${{ github.base_ref }}). Avoid piping the
 # git lookup into another command — a failed lookup would otherwise be masked.
