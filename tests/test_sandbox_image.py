@@ -161,6 +161,16 @@ def test_an_unknown_build_option_builds_nothing(tmp_path: Path) -> None:
     assert _run(script, "--ful", tmp_path=tmp_path) == (2, [])
 
 
+def test_the_kali_image_installs_no_floating_versions() -> None:
+    dockerfile = _read("containers/Dockerfile")
+
+    assert re.findall(r"\S+@latest", dockerfile) == []
+    assert "releases/latest" not in dockerfile
+    assert re.findall(r"\| (?:env \S+ )?(?:ba)?sh\b", dockerfile) == []
+    for command in re.findall(r"pipx install (\S+)", dockerfile):
+        assert "==" in command
+
+
 # --- the action -------------------------------------------------------------
 
 
@@ -248,7 +258,8 @@ def test_a_missing_default_image_stops_the_scan_without_a_pull(
     assert caught.value.code == 1
     output = capsys.readouterr().out
     assert "SANDBOX IMAGE NOT BUILT" in output
-    assert "build-sandbox.sh" in "".join(output.split())
+    # The panel wraps the path at any character.
+    assert "build-sandbox.sh" in "".join(output.replace("│", "").split())
 
 
 async def test_the_sandbox_client_does_not_pull_a_local_image(

@@ -12,7 +12,7 @@ nothing from the internet. The connections below are the ones that remain.
 |------------|--------------|-----------------|
 | Your LLM provider | Prompts with everything the agents read: code, requests, responses, findings. OpenRouter also gets the app name `AiRaider` | Use a [local model](/llm-providers/local) |
 | The targets you name | The test traffic. An HTTP target is first asked whether it is a Git repository, and a repository target is cloned | Name only targets you are allowed to test |
-| Docker registry | `containers/build-sandbox.sh` pulls `ghcr.io/usestrix/strix-sandbox` once to build the sandbox image. A scan pulls nothing, unless `AIRAIDER_IMAGE` names an image from a registry | Build or load the image once, or set `AIRAIDER_IMAGE` to a copy in your registry |
+| Docker registry | `containers/build-sandbox.sh` pulls `ghcr.io/usestrix/strix-sandbox` once to build the sandbox image and gets one security update from the Kali archive. A scan pulls nothing, unless `AIRAIDER_IMAGE` names an image from a registry | Build or load the image once, or set `AIRAIDER_IMAGE` to a copy in your registry |
 
 ## On by default
 
