@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 from airaider.interface import scan_setup, utils
+from airaider.interface.change_trust import ChangeTrustError
 from airaider.interface.live_checkout import find_new_metadata, guard_live_checkout
 from airaider.runtime.session_manager import build_bind_mounts
 from airaider.skills import SKILLS_DIR_ENV, load_skills
@@ -202,11 +204,10 @@ def test_a_planted_staging_directory_is_not_used(
     assert _mode(fetched.parent.parent) == 0o700
 
 
-def test_an_auth_profile_the_agents_can_edit_is_named(work: Path, tmp_path: Path) -> None:
-    text = """
+PROFILE = """
 version: 1
 origin: https://a.test
-check: {url: /me, status: 200}
+check: {{url: /me, status: 200}}
 identities:
   user_a:
     role: customer
@@ -215,14 +216,76 @@ identities:
       login_url: /login
       username: a
       password: "file:pw"
-      otp_command: {command: [./code.sh]}
+      {command}
 """
-    for directory in (work, tmp_path):
-        (directory / "auth.yaml").write_text(text, encoding="utf-8")
-        (directory / "pw").write_text("password-1", encoding="utf-8")
-    command, files = guard_live_checkout(_args(work, auth_profile=str(work / "auth.yaml")))
-    assert "commands of user_a" in command
-    assert "--protect-checkout" in command
+
+
+def _profile(directory: Path, command: list[str] | None = None, field: str = "otp_command") -> str:
+    text = f"{field}: {{command: {json.dumps(command)}}}" if command else ""
+    (directory / "auth.yaml").write_text(PROFILE.format(command=text), encoding="utf-8")
+    (directory / "pw").write_text("password-1", encoding="utf-8")
+    return str(directory / "auth.yaml")
+
+
+def test_an_auth_profile_the_agents_can_edit_is_named(work: Path, tmp_path: Path) -> None:
+    [files] = guard_live_checkout(_args(work, auth_profile=_profile(work)))
     assert "the auth profile" in files
     assert "the secret file of identity user_a" in files
-    assert guard_live_checkout(_args(work, auth_profile=str(tmp_path / "auth.yaml"))) == []
+    # A program that is not in the target only starts there.
+    command, files = guard_live_checkout(_args(work, auth_profile=_profile(work, ["date", "+%s"])))
+    assert "commands of user_a" in command
+    assert "--protect-checkout" in command
+    assert guard_live_checkout(_args(work, auth_profile=_profile(tmp_path, ["date"]))) == []
+
+
+@pytest.mark.parametrize("field", ["otp_command", "magic_link_command"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["{work}/code.sh"],
+        ["python3", "{work}/tools/code.py", "user_a"],
+        ["{outside}/link.sh"],
+        ["{outside}/code.sh", "--config={work}/settings.toml"],
+        ["env", "SETTINGS={work}/settings.toml", "{outside}/code.sh"],
+        ["sh", "-c", "cd / && python3 {work}/tools/code.py | tail -1"],
+        ["work/code.sh"],
+        ["python3", "{work}/not-there-yet.py"],
+    ],
+)
+def test_a_command_that_uses_a_file_the_agents_can_change_is_refused(
+    work: Path, tmp_path: Path, command: list[str], field: str
+) -> None:
+    (work / "tools").mkdir()
+    for file in (work / "code.sh", work / "tools/code.py", work / "settings.toml"):
+        file.write_text("x", encoding="utf-8")
+    (tmp_path / "code.sh").write_text("x", encoding="utf-8")
+    (tmp_path / "link.sh").symlink_to(work / "code.sh")
+    words = [word.format(work=work, outside=tmp_path) for word in command]
+    args = _args(work, auth_profile=_profile(tmp_path, words, field), trust_config_from_change=True)
+    with pytest.raises(ChangeTrustError, match="identity user_a uses") as refusal:
+        guard_live_checkout(args)
+    assert "Move the script outside the target, or use --protect-checkout" in str(refusal.value)
+    assert "--dangerously" not in str(refusal.value)
+    args.local_sources[0]["original_path"] = str(work)  # with --protect-checkout
+    assert guard_live_checkout(args) == []
+
+
+@pytest.mark.parametrize(
+    "command", [["./code.sh"], ["python3", "-m", "tools.code"], ["npx", "otp"], ["code-tool"]]
+)
+def test_a_command_found_through_the_profile_directory_is_refused(
+    work: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    (work / "tools").mkdir()
+    for file in (work / "code.sh", work / "tools/code.py", work / "code-tool"):
+        file.write_text("#!/bin/sh\n", encoding="utf-8")
+        file.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{work}{os.pathsep}{os.environ['PATH']}")
+    with pytest.raises(ChangeTrustError, match="identity user_a uses"):
+        guard_live_checkout(_args(work, auth_profile=_profile(work, command)))
+
+
+def test_a_script_outside_the_target_is_accepted(work: Path, tmp_path: Path) -> None:
+    (tmp_path / "code.sh").write_text("x", encoding="utf-8")
+    command = [str(tmp_path / "code.sh"), "user_a", "~nobody-has-this-name/x", "a/" * 3000]
+    assert guard_live_checkout(_args(work, auth_profile=_profile(tmp_path, command))) == []

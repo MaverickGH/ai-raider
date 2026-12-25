@@ -32,7 +32,11 @@ _LAUNCHERS = frozenset(
 def is_launcher(config: McpConnectionConfig) -> bool:
     if config.transport != "stdio" or not config.command:
         return False
-    name = re.split(r"[/\\\\]", config.command)[-1].lower()
+    return is_launcher_name(config.command)
+
+
+def is_launcher_name(command: str) -> bool:
+    name = re.split(r"[/\\\\]", command)[-1].lower()
     return name.removesuffix(".exe").removesuffix(".cmd") in _LAUNCHERS
 
 
