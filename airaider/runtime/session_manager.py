@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import io
 import logging
 import os
+import shutil
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,6 +19,8 @@ from agents.sandbox.entries import BaseEntry, LocalDir
 from agents.sandbox.manifest import Environment, Manifest
 
 from airaider.config import load_settings
+from airaider.core.paths import runs_base_dir
+from airaider.core.run_files import pin_runs_dir
 from airaider.runtime.backends import backend_supports_bind_mounts, get_backend
 from airaider.runtime.caido_bootstrap import bootstrap_caido
 from airaider.runtime.caido_handle import CaidoBootstrapHandle
@@ -81,6 +86,73 @@ def build_bind_mounts(local_sources: list[dict[str, Any]]) -> list[dict[str, Any
         if src.get("protect_metadata"):
             bind_mounts.extend(_metadata_mounts(resolved, target))
     return bind_mounts
+
+
+def _runs_dir_in(tree: Path) -> str | None:
+    """Where the runs directory lies in *tree*, or ``None``. Creates the directory if so.
+
+    Compares directories by identity: a case-insensitive disk has many names for one.
+    """
+    runs = runs_base_dir().resolve()
+    for parent in runs.parents:
+        if parent.exists() and parent.samefile(tree):
+            # If it were missing, the sandbox could create it and links in it.
+            pin_runs_dir()
+            return runs.relative_to(parent).as_posix()
+    return None
+
+
+def _is_in_runs_dir(tree: Path) -> bool:
+    runs = runs_base_dir()
+    return any(
+        place.exists() and runs.exists() and place.samefile(runs) for place in (tree, *tree.parents)
+    )
+
+
+def _empty_dir() -> Path:
+    directory = Path(tempfile.mkdtemp(prefix="ai-raider-empty-"))
+    # Scanners in the sandbox run as another user and should not stumble over it.
+    directory.chmod(0o555)
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    return directory
+
+
+def hide_runs_dir(bind_mounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put an empty read-only mount over the runs directory wherever a mount shows it.
+
+    The host writes reports and its own state there, and reads them again. Neither the
+    agents nor the code they run may reach them. A target that lies in the runs directory,
+    such as an earlier run, is mounted read-only instead.
+    """
+    mounts: list[dict[str, Any]] = []
+    empty: Path | None = None
+    for mount in bind_mounts:
+        source = Path(mount["source"])
+        if _is_in_runs_dir(source):
+            mounts.append({**mount, "read_only": True})
+            continue
+        mounts.append(mount)
+        if relative := _runs_dir_in(source):
+            empty = empty or _empty_dir()
+            target = f"{mount['target']}/{relative}"
+            mounts.append({"source": str(empty), "target": target, "read_only": True})
+    return mounts
+
+
+async def _remove_uploaded_runs(session: BaseSandboxSession, sources: list[dict[str, Any]]) -> None:
+    """For backends that upload the sources: delete the copy of the runs directory."""
+    for source in sources:
+        if not source.get("workspace_subdir") or not source.get("source_path"):
+            continue
+        relative = _runs_dir_in(Path(source["source_path"]).expanduser().resolve())
+        if relative is None:
+            continue
+        target = f"{_WORKSPACE_ROOT}/{source['workspace_subdir']}/{relative}"
+        result = await session.exec(
+            "rm", "-rf", "--", target, timeout=_EXTRA_FILE_EXTRACT_TIMEOUT_S
+        )
+        if not result.ok():
+            raise RuntimeError(f"removing {target} from the sandbox failed")
 
 
 def build_manifest_entries(local_sources: list[dict[str, Any]]) -> dict[str | Path, BaseEntry]:
@@ -293,7 +365,7 @@ async def create_or_reuse(
     backend = get_backend(backend_name)
 
     if backend_supports_bind_mounts(backend_name):
-        bind_mounts = build_bind_mounts(local_sources)
+        bind_mounts = hide_runs_dir(build_bind_mounts(local_sources))
         entries: dict[str | Path, BaseEntry] = {}
     else:
         bind_mounts = []
@@ -337,6 +409,13 @@ async def create_or_reuse(
         exposed_ports=(_CONTAINER_CAIDO_PORT,),
         bind_mounts=bind_mounts,
     )
+
+    if entries:
+        try:
+            await _remove_uploaded_runs(session, local_sources)
+        except BaseException:
+            await _discard_session(client, session)
+            raise
 
     if extra_file_archive is not None:
         report("Placing workspace files")

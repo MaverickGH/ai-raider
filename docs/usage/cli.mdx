@@ -17,7 +17,7 @@ ai-raider (--target <target> | --target-list <path>) [options]
   When the target is an API spec, AiRaider copies it into the agent's workspace and authorizes the base URLs it declares (including those resolved from a Postman environment) as in-scope hosts - so the agent reads the contract and tests the full declared surface instead of discovering endpoints by crawling. Pair the spec with the deployed base URL (e.g. `--target ./openapi.yaml --target https://api.example.com`) so the agent has a reachable host to attack.
 
   <Note>
-    A local directory is mounted into the sandbox live and **writable**, so the agent edits your real files (`.git` excepted). Commit or stash first, or use `--protect-checkout`. A scan of a pull request always works in a copy.
+    A local directory is mounted into the sandbox live and **writable**, so the agent edits your real files (`.git` excepted). Commit or stash first, or use `--protect-checkout`. A scan of a pull request always works in a copy. The runs directory (`ai-raider_runs`) appears empty and read-only in the sandbox.
   </Note>
 
   <Note>

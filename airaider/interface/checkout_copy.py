@@ -141,14 +141,25 @@ def _make_copy(original: Path, label: str, run_name: str) -> CheckoutCopy:
 
 def _skipped(directory: str, names: list[str]) -> set[str]:
     """Leave out the runs directory, and entries that are no file, directory or link."""
-    runs = runs_base_dir()
-    skipped = {runs.name} if Path(directory) == runs.parent.resolve() else set()
+    # By identity: it may be a link to a directory elsewhere in the checkout.
+    runs = {(info.st_dev, info.st_ino) for info in _runs_dir_entries()}
+    skipped = set()
     for name in names:
         with contextlib.suppress(OSError):
-            mode = os.lstat(os.path.join(directory, name)).st_mode  # noqa: PTH118
+            info = os.lstat(os.path.join(directory, name))  # noqa: PTH118
+            mode = info.st_mode
+            if (info.st_dev, info.st_ino) in runs:
+                skipped.add(name)
             if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
                 skipped.add(name)
     return skipped
+
+
+def _runs_dir_entries() -> Iterator[os.stat_result]:
+    runs = runs_base_dir()
+    with contextlib.suppress(OSError):
+        yield runs.lstat()
+        yield runs.stat()
 
 
 def _clean_repositories(tree: Path) -> None:
