@@ -100,6 +100,9 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- A scan that is already at `--max-budget`, for example a resume with a lower limit, no longer pays
+  for one more call per agent before it stops. The docs, `--help` and the action call the budget a
+  limit that running calls can exceed, not a hard cap.
 - A severity that is not on the scale fails the build, but was shown as "info" or "low". It is now
   "Unknown" in the console and every report, and `warning` in SARIF. The PDF counts "info" findings
   separately. `informational` is the same as `info` for `--fail-on`.

@@ -40,7 +40,7 @@ Everything an agent needs is machine-readable:
 
 - **Headless CLI** — `ai-raider -n` runs without the TUI and exits with `0` (clean), `1` (error), or `2` (vulnerabilities found).
 - **Structured results** — every run writes `vulnerabilities.json`, `vulnerabilities.csv`, `findings.sarif` (SARIF 2.1.0), and per-finding Markdown under `ai-raider_runs/<run-name>/`.
-- **Budget controls** — `--max-budget` and `--max-turns` give agents hard cost/time caps.
+- **Budget controls** — `--max-budget` and `--max-turns` limit the cost and the length of a run. Model calls that are already running when the cost limit is reached are still paid.
 - **`AGENTS.md`** — the [repository's agent guide](https://github.com/MaverickGH/ai-raider/blob/main/AGENTS.md) with a quick reference.
 
 ## Example Prompts

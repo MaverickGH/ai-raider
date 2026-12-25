@@ -107,8 +107,10 @@ ai-raider (--target <target> | --target-list <path>) [options]
 
 <ParamField path="--max-budget" type="number">
   Maximum LLM spend in USD for the whole scan, counted cumulatively across the
-  root agent and every child agent. The budget is checked after each model
-  response.
+  root agent and every child agent. The budget is checked before
+  each model call and after each response. It is a limit, not a guarantee: calls
+  that are already running when it is reached are still paid, so the
+  spend can end above it.
 
   In non-interactive mode (`-n`), once the running cost reaches the threshold,
   the scan stops with the status `stopped` and the sandbox is torn down. The scan

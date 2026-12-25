@@ -67,7 +67,7 @@ Key flags:
 | `-m, --scan-mode` | `quick` (minutes) / `standard` (~30 min) / `deep` (hours, default). |
 | `--instruction` / `--instruction-file` | Credentials, focus areas, scope rules. |
 | `--workspace-file PATH[:DEST]` | Copy a file from this machine into `/workspace` before the scan, for a wordlist, a spec, or notes. Repeatable. |
-| `--max-budget USD` | Hard LLM spend cap. The agents are warned before it; a scan that reaches it stops unfinished and exits `1` (`2` with findings). |
+| `--max-budget USD` | LLM spend limit. No new call starts once it is reached, but calls already running are still paid, so the spend can end slightly above it. The agents are warned before it; a scan that reaches it stops unfinished and exits `1` (`2` with findings). |
 | `--max-turns N` | Per-agent turn cap (default 500). |
 | `--fail-on SEVERITY` | Headless only: exit `2` only for findings at or above `critical`/`high`/`medium`/`low`/`info`. Default: any finding. |
 | `--resume RUN_NAME` | Resume a prior run from `ai-raider_runs/`, with its agent history and targets. Cannot be combined with `-t`. |
