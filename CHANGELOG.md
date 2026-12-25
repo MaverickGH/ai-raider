@@ -143,6 +143,9 @@ All notable changes to this project are documented here. The format follows
 - The same rule and lists now cover lowering such a report below high, and changing it so that a
   triage decision covers it. A high or critical finding is no longer dropped as a duplicate of a
   report that is rated lower or triaged.
+- A triage decision no longer covers a snippet of two or three lines elsewhere in the file, an access
+  control finding on the same endpoint when no method was recorded, or a finding of another run that
+  has the same name. They show as a possible match.
 - The management summary says again how many findings its table leaves out.
 - User info and secret-looking query values in URLs are masked in every report, finding card, CSV,
   JSON and SARIF file, and the generated run name leaves user info out. All files of a run, including

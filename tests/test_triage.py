@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -291,6 +292,16 @@ def test_cli_list_neutralizes_terminal_escapes(
             id="the same single line elsewhere in the file",
         ),
         pytest.param(
+            code(),
+            code(line=480, title="SQL injection in the new login()"),
+            id="the same two lines in another function",
+        ),
+        pytest.param(
+            route(cwe="CWE-639", title="Order can be read by others", method=""),
+            route(cwe="CWE-639", title="Order of any customer can be deleted", method=""),
+            id="access control on the same route without a method",
+        ),
+        pytest.param(
             code(location={"snippet": None}),
             code(title="SQL injection in the new login()", location={"snippet": None}),
             id="other code at the same line",
@@ -364,3 +375,41 @@ def test_a_finding_without_code_can_be_triaged_for_its_own_run(
     [listed] = json.loads(capsys.readouterr().out)["findings"]
     assert listed["triage"]["active"] is True
     assert listed["triage"]["possible_matches"]
+
+
+def test_a_decision_for_one_run_ignores_another_run_of_that_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_run(tmp_path, "pr-scan", [code(location={"snippet": None})])
+    argv = ["triage", "vuln-0002", "--run", "pr-scan", "--state", "false_positive"]
+    assert run_findings([*argv, "--reason", "test data", "--author", "Dana"]) == 0
+
+    shutil.rmtree(tmp_path / "ai-raider_runs")
+    other = code(title="Second-order SQL injection", location={"snippet": None})
+    record = {"start_time": "2026-02-01T00:00:00+00:00"}
+    make_run(tmp_path, "pr-scan", [other], record=record)
+    capsys.readouterr()
+    assert run_findings(["list", "pr-scan", "--format", "json"]) == 0
+    [listed] = json.loads(capsys.readouterr().out)["findings"]
+    assert listed["triage"]["active"] is True
+
+
+@pytest.mark.parametrize("shift", [-9, 1, 7, 20])
+def test_an_ordinary_rescan_inherits_every_decision(tmp_path: Path, shift: int) -> None:
+    long = {"snippet": "a = args\nname = a['q']\nsql = 'SELECT ' + b\ncursor.execute(sql)"}
+    findings = [
+        route("vuln-0001"),
+        code("vuln-0002"),
+        code("vuln-0003", line=50, location={"file": "src/long.py", **long}),
+        route("vuln-0004", cwe="CWE-639", title="IDOR", endpoint="/orders/17"),
+        route("vuln-0005", cwe="CWE-352", title="No CSRF token", endpoint="/mail"),
+    ]
+    store = _store(tmp_path, *(_entry(finding) for finding in findings))
+    assert findings_counting_for_exit(findings, store) == []
+
+    rescan = [{**finding, "title": f"Again: {finding['title']}"} for finding in findings]
+    rescan[1] = code("vuln-0002", line=10 + shift, title="Unsafe query")
+    far = {"file": "src/long.py", **long}
+    rescan[2] = code("vuln-0003", line=50 + 40 * abs(shift), title="Query", location=far)
+    rescan[3]["endpoint"] = "/orders/42"
+    assert findings_counting_for_exit(rescan, store) == []

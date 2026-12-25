@@ -46,8 +46,9 @@ Decisions are saved in `.ai-raider/triage.yaml`. Commit it. To use another path,
 
 <Note>
   Matching became stricter: decisions made earlier for a broad weakness on an endpoint (such as
-  CWE-200), for a finding without a code snippet, or for a single line that has moved may now show as
-  a possible match. Check the finding and triage it again.
+  CWE-200) or for access control without a recorded method, for a finding without a code snippet, or
+  for a short snippet that has moved may now show as a possible match. Check the finding and triage it
+  again.
 </Note>
 
 ### Triage in pull requests
@@ -161,9 +162,12 @@ Findings that are close but not certain to be the same are a **possible match**.
 and a triage decision is not applied to them. This includes:
 
 - a snippet that is only part of the other one,
-- a finding that names a line but no code, or no weakness; triaging it covers its own run only,
-- a single line of code that moved to another line, because the same line can stand in several
-  functions,
+- a finding that names a line but no code, or no weakness; triaging it covers its own run only, not
+  another run that uses the same name,
+- a single line of code that moved, or two or three lines that moved by more than 20 lines, because
+  the same lines can stand in several functions,
+- an access control weakness (such as CWE-639 or CWE-862) on an endpoint when no HTTP method was
+  recorded, because reading and deleting are different problems; triaging it covers its own run only,
 - a broad CWE such as CWE-200 or CWE-284 on the same endpoint under another title.
 
 Known limits:
@@ -172,7 +176,8 @@ Known limits:
   cannot be found for an injection-type weakness, the title becomes part of the identity.
 - The model can choose a different CWE or location for the same bug. Closely related CWEs give a
   possible match; a code finding and an endpoint finding for the same bug can look unrelated.
-- Two identical pieces of code in one file cannot be told apart if a run reports only one of them.
+- Two identical pieces of code in one file cannot be told apart if a run reports only one of them and
+  they are longer than three lines or close together.
 - A code fingerprint does not include the repository. In a run over several repositories, the same
   code at the same path in two of them looks like one finding.
 - Staging and production are different hosts, so the same bug on both is a possible match.

@@ -117,12 +117,14 @@ def annotate(
     *,
     today: date | None = None,
     run: str | None = None,
+    started: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return copies of *reports* carrying ``fingerprint`` and, with a store, ``triage``.
 
     Only a certain match takes over a decision. A possible match stays active and
-    names the decision it resembles. With *run*, a decision made about a finding of that
-    very run applies to it even if its identity is too weak to carry over to other runs.
+    names the decision it resembles. With *run* and *started*, a decision made about a
+    finding of that very run applies to it even if its identity is too weak to carry over
+    to other runs. A run name alone can be used again, so it does not count.
     """
     identities = identify_all(reports)
     clean = [{k: v for k, v in report.items() if k not in DERIVED_KEYS} for report in reports]
@@ -133,12 +135,13 @@ def annotate(
 
     day = today or utc_today()
     same, possible = match_identities([entry.identity for entry in store.entries], identities)
-    own = {(entry.run, entry.fingerprint): n for n, entry in enumerate(store.entries)}
+    own = {
+        (entry.run, entry.run_started, entry.fingerprint): n
+        for n, entry in enumerate(store.entries)
+    }
     for index, report in enumerate(clean):
-        if (
-            run
-            and (hit := own.get((f"{run}/{report.get('id')}", report["fingerprint"]))) is not None
-        ):
+        place = (f"{run}/{report.get('id')}", started, report["fingerprint"])
+        if run and started and (hit := own.get(place)) is not None:
             same[index] = hit
         if index in same:
             entry = store.entries[same[index]]
@@ -193,6 +196,12 @@ class RunFiles:
     warnings: list[str] = field(default_factory=list)
     #: Reports the agents withdrew as disproved: id to title and reason.
     withdrawn: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def started(self) -> str:
+        """The start time, which tells two runs with one name apart."""
+        value = self.record.get("start_time")
+        return value.strip()[:40] if isinstance(value, str) else ""
 
 
 def _read_json(path: Path) -> Any:

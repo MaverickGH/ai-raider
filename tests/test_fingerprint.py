@@ -77,7 +77,27 @@ def test_graphql_operations_are_kept_apart() -> None:
 
 
 def test_code_identity_survives_moved_lines() -> None:
-    assert _compare(code(line=10), code(line=90, title="Unsafe query")) == SAME
+    for line in (1, 9, 11, 30):
+        assert _compare(code(line=10), code(line=line, title="Unsafe query")) == SAME
+    long = {"snippet": "a = args\nname = a['q']\nsql = 'SELECT ' + b\ncursor.execute(sql)"}
+    assert _compare(code(location=long), code(line=900, location=long)) == SAME
+
+
+@pytest.mark.parametrize("lines", [2, 3])
+def test_a_short_snippet_far_away_is_only_possible(lines: int) -> None:
+    text = "cur = db.cursor()\ncur.execute(query)\nreturn cur.fetchall()"
+    short = {"snippet": "\n".join(text.splitlines()[:lines])}
+    assert _compare(code(location=short), code(line=31, location=short)) == POSSIBLE
+
+
+@pytest.mark.parametrize("cwe", ["CWE-639", "CWE-862", "CWE-863", "CWE-306"])
+def test_access_control_on_a_route_needs_the_method(cwe: str) -> None:
+    read = route(cwe=cwe, title="Order can be read by others", method="")
+    delete = route(cwe=cwe, title="Order of any customer can be deleted", method="")
+    assert _compare(read, delete) == POSSIBLE
+    assert _compare(read, read) == POSSIBLE
+    assert _compare({**read, "method": "GET"}, {**read, "endpoint": "GET /api/search"}) == SAME
+    assert _compare({**read, "method": "GET"}, {**delete, "method": "DELETE"}) == POSSIBLE
 
 
 def test_an_excerpt_is_only_possible() -> None:

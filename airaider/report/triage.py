@@ -46,7 +46,7 @@ STATES = (OPEN, FALSE_POSITIVE, ACCEPTED_RISK, FIXED)
 
 MAX_FILE_BYTES = 5_000_000
 _REQUIRED = ("fingerprint", "state", "reason", "author", "date", "match")
-_OPTIONAL = ("expires", "title", "severity", "run")
+_OPTIONAL_TEXT = ("title", "severity", "run", "run_started")
 
 _HEADER = """\
 # AI-Raider triage decisions. Commit this file and review its changes like code:
@@ -71,6 +71,7 @@ class TriageEntry:
     title: str = ""
     severity: str = ""
     run: str = ""
+    run_started: str = ""
 
     def expired(self, today: date | None = None) -> bool:
         """An acceptance holds through its expiry day (UTC)."""
@@ -91,7 +92,7 @@ class TriageEntry:
         }
         if self.expires:
             data["expires"] = self.expires.isoformat()
-        for key in ("title", "severity", "run"):
+        for key in _OPTIONAL_TEXT:
             if value := getattr(self, key):
                 data[key] = value
         data["match"] = self.identity.to_dict()
@@ -161,7 +162,7 @@ def _date_field(raw: dict[str, Any], key: str) -> date:
 def _parse_entry(raw: Any) -> TriageEntry:
     if not isinstance(raw, dict):
         raise TriageError("must be a mapping")
-    unknown = sorted(str(key) for key in raw if key not in (*_REQUIRED, *_OPTIONAL))
+    unknown = sorted(str(key) for key in raw if key not in (*_REQUIRED, "expires", *_OPTIONAL_TEXT))
     if unknown:
         raise TriageError(f"unknown fields: {', '.join(unknown)}")
     missing = [key for key in _REQUIRED if key not in raw]
@@ -196,7 +197,11 @@ def _parse_entry(raw: Any) -> TriageEntry:
         decided=_date_field(raw, "date"),
         identity=identity,
         expires=_date_field(raw, "expires") if state == ACCEPTED_RISK else None,
-        **{key: _text_field(raw, key) for key in ("title", "severity", "run") if key in raw},
+        **{
+            key: _text_field(raw, key)
+            for key in ("title", "severity", "run", "run_started")
+            if key in raw
+        },
     )
 
 
