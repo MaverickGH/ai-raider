@@ -143,7 +143,7 @@ Detect hardcoded credentials:
 
 ```bash
 gitleaks detect --source . --report-format json --report-path /workspace/.source-aware/gitleaks.json
-trufflehog filesystem --json . > /workspace/.source-aware/trufflehog.json
+trufflehog filesystem --no-update --no-verification --json . > /workspace/.source-aware/trufflehog.json
 ```
 
 Run repository-wide dependency and config checks:

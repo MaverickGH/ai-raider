@@ -144,6 +144,8 @@ All notable changes to this project are documented here. The format follows
   event is also processed once instead of twice.
 
 ### Security
+- A skill and a docs page ran `trufflehog` without `--no-update` and `--no-verification`, so it
+  could replace its own binary and log in to providers with the secrets it found.
 - Files in a run directory are read and written without following links, in any part of their path
   below the runs directory, and only when they are regular files. A sandbox that can write to a
   scanned checkout could redirect reports, logs, databases and the patch to other files of the user.
