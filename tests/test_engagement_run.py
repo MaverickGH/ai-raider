@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import ipaddress
 import json
 import os
 import socket
@@ -678,6 +679,82 @@ def test_only_stacks_of_dead_local_processes_are_reaped(monkeypatch: pytest.Monk
     monkeypatch.setattr(egress, "_remove_stack", lambda _client, stack: removed.append(stack))
     assert egress.reap_orphans(client) == ["dead"]
     assert removed == ["dead"]
+
+
+def _docker_with_pools(client: MagicMock, chosen: str) -> list[str]:
+    """Docker's own choice of a range is ``chosen``. Returns the ranges of the networks left."""
+    left: list[str] = []
+
+    def create(name: str, **settings: Any) -> Any:
+        ipam = settings.get("ipam")
+        subnet = ipam["Config"][0]["Subnet"] if ipam else chosen
+        network = MagicMock()
+        network.name = name
+        network.attrs = {
+            **client.networks.create.return_value.attrs,
+            "IPAM": {"Config": [{"Subnet": subnet, "Gateway": subnet.split("/")[0]}]},
+        }
+        left.append(subnet)
+        network.remove.side_effect = lambda: left.remove(subnet)
+        return network
+
+    client.networks.create.side_effect = create
+    return left
+
+
+def _policy_for(networks: str) -> Any:
+    return parse_policy(
+        "version: 1\nengagement: {name: t, client: c}\nauthorization: a\n"
+        f"scope: {{networks: [{networks}]}}\n"
+    )
+
+
+@pytest.mark.usefixtures("_clean_env")
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "172.20.0.0/16",
+        "172.20.5.7/32",
+        "172.16.0.0/12, 192.168.0.0/16",
+        "172.16.0.0/12, 192.168.0.0/16, 10.0.0.0/8",
+    ],
+)
+def test_the_scans_own_networks_stay_out_of_the_scope(scope: str) -> None:
+    client = fake_docker()
+    left = _docker_with_pools(client, "172.20.0.0/16")
+    policy = _policy_for(scope)
+    stack = egress.EgressStack(policy, client=client, relay_port=48080)
+    stack.start()
+    try:
+        assert len(left) == 2  # the sandbox's network and the uplink; refused ones are removed
+        for subnet in map(ipaddress.ip_network, left):
+            assert not any(subnet.overlaps(rule.network) for rule in policy.rules.networks)
+        environment = client.containers.create.call_args.kwargs["environment"]
+        assert json.loads(environment["AIRAIDER_GATEWAY_CONFIG"])["own_networks"] == left
+    finally:
+        stack.close()
+
+
+@pytest.mark.usefixtures("_clean_env")
+def test_a_range_that_does_not_overlap_is_left_to_docker() -> None:
+    client = fake_docker()
+    left = _docker_with_pools(client, "172.20.0.0/16")
+    stack = egress.EgressStack(_policy_for("10.0.0.0/8"), client=client, relay_port=48080)
+    stack.start()
+    stack.close()
+    assert left == ["172.20.0.0/16"] * 2
+
+
+@pytest.mark.usefixtures("_clean_env")
+def test_a_scope_that_covers_every_range_stops_the_start() -> None:
+    client = fake_docker()
+    left = _docker_with_pools(client, "172.20.0.0/16")
+    everything = "172.16.0.0/12, 192.168.0.0/16, 10.0.0.0/8, 198.18.0.0/15"
+    stack = egress.EgressStack(_policy_for(everything), client=client, relay_port=48080)
+    with pytest.raises(egress.EgressError, match="no private address range is free"):
+        stack.start()
+    assert left == []
+    client.containers.create.assert_not_called()
 
 
 @pytest.mark.usefixtures("_clean_env")

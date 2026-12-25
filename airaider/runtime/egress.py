@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import ipaddress
 import json
 import logging
 import os
+import random
 import socket
 import sys
 import tempfile
@@ -36,7 +38,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from docker import errors as docker_errors
-from docker.types import LogConfig  # type: ignore[import-untyped, unused-ignore]
+from docker.types import (  # type: ignore[import-untyped, unused-ignore]
+    IPAMConfig,
+    IPAMPool,
+    LogConfig,  # type: ignore[import-untyped, unused-ignore]
+)
 from docker.types import Mount as DockerMount  # type: ignore[import-untyped, unused-ignore]
 from requests.exceptions import RequestException
 
@@ -49,6 +55,8 @@ from airaider.engagement.policy import (
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from docker import DockerClient
 
     from airaider.engagement.policy import EngagementPolicy
@@ -90,6 +98,36 @@ def _parse_events(logged: bytes) -> list[dict[str, Any]]:
             if isinstance(event, dict):
                 events.append(event)
     return events
+
+
+def _subnets(attrs: dict[str, Any]) -> list[ipaddress.IPv4Network]:
+    """The IPv4 ranges of a Docker network."""
+    entries = attrs["IPAM"]["Config"] or []
+    return [ipaddress.IPv4Network(e["Subnet"]) for e in entries if ":" not in e["Subnet"]]
+
+
+def _spare_subnets(scope: list[Any]) -> Iterator[str]:
+    """Small private ranges outside of ``scope``, at random places to avoid what is in use."""
+    for pool in _POOLS:
+        blocks = [pool]
+        for network in scope:
+            blocks = [
+                part
+                for block in blocks
+                for part in (
+                    block.address_exclude(network)
+                    if block.supernet_of(network)
+                    else ()
+                    if network.supernet_of(block)
+                    else (block,)
+                )
+            ]
+        blocks = [block for block in blocks if block.prefixlen <= _SUBNET_PREFIX]
+        for _ in range(_TRIES_PER_POOL if blocks else 0):
+            block = random.choice(blocks)  # noqa: S311  # nosec B311
+            size = 1 << (32 - _SUBNET_PREFIX)
+            offset = random.randrange(block.num_addresses // size) * size  # noqa: S311  # nosec B311
+            yield f"{block.network_address + offset}/{_SUBNET_PREFIX}"
 
 
 class EgressStack:
@@ -148,22 +186,17 @@ class EgressStack:
         self._check_engine()
         reap_orphans(self.client)
 
-        internal = self.client.networks.create(
-            self.network_name,
-            driver="macvlan",
-            internal=True,
-            labels=self.labels,
-        )
-        internal.reload()
+        internal = self._create_network(self.network_name, driver="macvlan", internal=True)
         subnet = self._check_internal(internal.attrs)
+        own_networks = [subnet]
 
         uplink_name = os.environ.get(UPLINK_NETWORK_ENV, "").strip()
         if uplink_name:
+            # Chosen to test containers on it, so its addresses may well be in scope.
             uplink = self.client.networks.get(uplink_name)
         else:
-            uplink = self.client.networks.create(
-                f"airaider-uplink-{self.stack_id}", driver="bridge", labels=self.labels
-            )
+            uplink = self._create_network(f"airaider-uplink-{self.stack_id}", driver="bridge")
+            own_networks += [str(network) for network in _subnets(uplink.attrs)]
         uplink.reload()
         host_addresses = [
             entry["Gateway"].split("/")[0]
@@ -178,7 +211,9 @@ class EgressStack:
             self.image,
             name=f"airaider-gateway-{self.stack_id}",
             environment={
-                "AIRAIDER_GATEWAY_CONFIG": json.dumps(self._config(subnet, host_addresses))
+                "AIRAIDER_GATEWAY_CONFIG": json.dumps(
+                    self._config(subnet, host_addresses, own_networks)
+                )
             },
             network=uplink.name,
             ports={f"{self.relay_port}/tcp": ("127.0.0.1", None)},
@@ -213,6 +248,34 @@ class EgressStack:
         self._resolv_conf.chmod(0o644)
         logger.info("Egress gateway ready: stack=%s image=%s", self.stack_id, self.image)
 
+    def _create_network(self, name: str, **settings: Any) -> Any:
+        """Create a network of this scan in an address range that no target can be in.
+
+        An address in the scan's own range never leaves the machine, so a target there would
+        look dead. Docker's choice comes first, because it avoids the host's routes.
+        """
+        scope = [r.network for r in self.policy.rules.networks if r.network.version == 4]
+        problem = ""
+        for subnet in (None, *_spare_subnets(scope)):
+            if subnet is not None:
+                settings["ipam"] = IPAMConfig(pool_configs=[IPAMPool(subnet=subnet)])
+            try:
+                network = self.client.networks.create(name, labels=self.labels, **settings)
+            except docker_errors.APIError as exc:
+                if subnet is None:
+                    raise
+                problem = f" ({exc.explanation or exc})"
+                continue  # Another Docker network has this range.
+            network.reload()
+            taken = _subnets(network.attrs)
+            if not any(ours.overlaps(theirs) for ours in taken for theirs in scope):
+                return network
+            network.remove()
+        raise EgressError(
+            "no private address range is free for the scan's own Docker networks: scope.networks "
+            f"covers those that were tried{problem}. List the client's networks more precisely"
+        )
+
     def _check_engine(self) -> None:
         version = self.client.version()
         api = tuple(int(part) for part in str(version.get("ApiVersion", "0")).split(".")[:2])
@@ -245,7 +308,9 @@ class EgressStack:
             raise EgressError("Docker did not create an IPv4-only internal network")
         return str(subnets[0])
 
-    def _config(self, subnet: str, host_addresses: list[str]) -> dict[str, Any]:
+    def _config(
+        self, subnet: str, host_addresses: list[str], own_networks: list[str]
+    ) -> dict[str, Any]:
         closes = self.policy.window_closes_at()
         return {
             "version": GATEWAY_CONFIG_VERSION,
@@ -254,6 +319,7 @@ class EgressStack:
             "sandbox_subnet": subnet,
             "sandbox_alias": self.sandbox_alias,
             "host_addresses": host_addresses,
+            "own_networks": own_networks,
             "relay_port": self.relay_port,
             "rate": self.policy.max_requests_per_second,
             "deadline": closes.timestamp() if closes else None,

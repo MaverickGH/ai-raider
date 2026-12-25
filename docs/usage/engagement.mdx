@@ -185,7 +185,11 @@ sandbox --(internal network)--> gateway --(uplink network)--> allowed targets
 AI-Raider --127.0.0.1--------------> gateway --> Caido in the sandbox
 ```
 
-Each scan gets its own two networks and gateway. The internal network is a Docker `macvlan` without an uplink. Only the sandbox and the gateway are on it, and the Docker host has no interface there. The gateway forwards nothing by default. If any part cannot be set up, or the runtime backend is not Docker, the scan does not start.
+Each scan gets its own two networks and gateway. The internal network is a Docker `macvlan` without an uplink. Only the sandbox and the gateway are on it, and the Docker host has no interface there. The gateway forwards nothing by default. Only the Docker host can connect to Caido through it, other containers on the uplink network cannot. There is no extra token, because you also open that address in a browser.
+
+A target that has an address inside one of these two networks would be unreachable. If the range Docker picks overlaps `scope.networks`, AI-Raider takes another private range. If none is free, or an exact name in `scope.hosts` resolves into one of them, the scan does not start and says why. A name that moves there later is recorded in `egress-gateway.jsonl` as `address_refused`.
+
+If any part cannot be set up, or the runtime backend is not Docker, the scan does not start.
 
 Everything is removed when the scan ends. If AI-Raider is killed, the next run with `--engagement` removes what was left (on Windows, remove it by hand). To see leftovers:
 

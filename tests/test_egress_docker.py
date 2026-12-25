@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import http.server
+import ipaddress
 import json
 import os
 import signal
@@ -373,6 +374,36 @@ def test_the_sandbox_proxy_port_is_reachable_from_the_host_only(world: Any, conf
         False,
         True,
     ]
+
+
+def test_a_scope_over_dockers_ranges_moves_the_scans_own_networks(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from airaider.runtime.egress import STACK_LABEL  # noqa: PLC0415
+
+    monkeypatch.delenv("AIRAIDER_EGRESS_UPLINK_NETWORK", raising=False)
+    policy = parse_policy(
+        "version: 1\nengagement: {name: live, client: local}\nauthorization: local\n"
+        "scope: {networks: [172.16.0.0/12, 192.168.0.0/16]}\n"
+    )
+    stack = make_stack(policy)
+    try:
+        stack.start()
+        selector = {"label": f"{STACK_LABEL}={stack.stack_id}"}
+        subnets = [
+            ipaddress.ip_network(network.attrs["IPAM"]["Config"][0]["Subnet"])
+            for network in client.networks.list(filters=selector)
+        ]
+        assert len(subnets) == 2
+        for rule in policy.rules.networks:
+            assert not any(subnet.overlaps(rule.network) for subnet in subnets)
+        # A target in the range Docker would have taken is now sent to the gateway.
+        sandbox = start_sandbox(client, stack)
+        assert f"via {stack.gateway_ip}" in shell(sandbox, "ip route get 172.20.0.77")
+        assert stack.check()
+    finally:
+        stack.close()
+    assert leftovers(client, stack.stack_id) == 0
 
 
 def test_a_name_that_is_not_ascii_is_answered(confined: Any) -> None:

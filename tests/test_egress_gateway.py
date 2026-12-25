@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import ipaddress
 import socket
 import struct
 import sys
@@ -409,6 +410,33 @@ def test_only_the_host_may_use_the_relay_to_the_sandboxs_proxy() -> None:
     rules_in = text[text.index("chain input") : text.index("chain output")].splitlines()
     [relay] = [line.strip() for line in rules_in if "48080" in line]
     assert relay == 'iifname "eth0" ip saddr { 172.31.0.1 } tcp dport 48080 accept'
+
+
+OWN = (ipaddress.ip_network("172.20.0.0/28"),)
+
+
+async def test_a_target_inside_the_scans_own_network_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    zone = {"a.example.com": ["172.20.0.5"], "b.example.com": ["93.184.215.14"]}
+    gw = _Gateway(
+        monkeypatch, "scope: {hosts: [a.example.com, b.example.com]}", zone, own_networks=OWN
+    )
+    with pytest.raises(gateway.UnreachableTargetError, match=r"a.example.com .*172.20.0.5.*scope"):
+        await gw.check_targets()
+    zone["a.example.com"] = ["93.184.215.15"]
+    await gw.check_targets()
+    del zone["a.example.com"]  # A name without an address is a finding, not a reason to stop.
+    await gw.check_targets()
+
+
+async def test_a_name_that_moves_into_the_scans_own_network_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gw = _Gateway(monkeypatch, WILDCARD, {"a.example.com": ["172.20.0.5"]}, own_networks=OWN)
+    assert await gw.ask("a.example.com") == (0, [])
+    [(event, details)] = gw.logged
+    assert (event, details["reason"]) == ("address_refused", gateway.OWN_NETWORK)
 
 
 async def test_a_name_with_other_bytes_is_refused_without_the_idna_package(

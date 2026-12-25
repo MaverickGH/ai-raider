@@ -45,6 +45,7 @@ from matching import (
     ALL_PORTS,
     HOST_GATEWAY_NAME,
     NEVER_ALLOWED,
+    IPNetwork,
     MatchError,
     NetworkRule,
     Ports,
@@ -80,6 +81,7 @@ TYPE_A, TYPE_AAAA, TYPE_HTTPS, TYPE_SVCB = 1, 28, 65, 64
 # are data for the tester; none of them opens the firewall.
 PASS_THROUGH_TYPES = frozenset({2, 5, 6, 15, 16, 33, 257})
 RCODE_OK, RCODE_SERVFAIL, RCODE_REFUSED = 0, 2, 5
+OWN_NETWORK = "inside a Docker network of this scan"
 
 
 def log(event: str, **details: Any) -> None:
@@ -99,6 +101,10 @@ class DnsError(ValueError):
 
 class FirewallError(RuntimeError):
     """nftables did not take a ruleset. The previous one is still in force."""
+
+
+class UnreachableTargetError(RuntimeError):
+    """An in-scope name leads into a network that this scan itself uses."""
 
 
 class UnresolvedExclusionError(RuntimeError):
@@ -421,6 +427,8 @@ class ScopeState:
     allow_shared_excluded_ips: bool = False
     # Addresses that belong to this machine or to the gateway's own networks.
     blocked: frozenset[str] = frozenset()
+    # The networks made for this scan. A target that has an address in them is unreachable.
+    own_networks: tuple[IPNetwork, ...] = ()
     host_gateway: str | None = None
     # name -> address -> time it lapses (monotonic seconds)
     pins: dict[str, dict[str, float]] = field(default_factory=dict)
@@ -444,13 +452,17 @@ class ScopeState:
         # A wildcard cannot be enumerated; main() handles the host gateway.
         return [p for p in patterns if not p.startswith("*.") and p != HOST_GATEWAY_NAME]
 
-    def refuse_address(self, name: str, address: str) -> str | None:
+    def refuse_address(  # noqa: PLR0911 - one return per reason
+        self, name: str, address: str
+    ) -> str | None:
         """Say why ``name`` may not lead to ``address``, or ``None`` when it may."""
         parsed = ipaddress.ip_address(address)
         if name == HOST_GATEWAY_NAME:
             return None if address == self.host_gateway else "not the host gateway"
         if is_never_allowed(parsed) or address in self.blocked:
             return "metadata, local or gateway address"
+        if any(parsed in network for network in self.own_networks):
+            return OWN_NETWORK
         if not parsed.is_global and not any(parsed in rule.network for rule in self.rules.networks):
             return "private address that no scope network lists"
         ports = subtract_ports(
@@ -643,6 +655,27 @@ class Gateway:
                 "exclusions.hosts give each one its 'addresses' or 'accept_unresolved: true'"
             )
 
+    async def check_targets(self) -> None:
+        """The check at the start: no exact scope name may lead into our own networks.
+
+        It would look like a dead host. Names that do not resolve are not an error here.
+        """
+        names = [
+            rule.pattern
+            for rule in self.state.rules.hosts
+            if not rule.pattern.startswith("*.") and rule.pattern != HOST_GATEWAY_NAME
+        ]
+        found = await asyncio.gather(
+            *(asyncio.to_thread(lookup, name) for name in names), return_exceptions=True
+        )
+        for name, answer in zip(names, found, strict=True):
+            for address, _ in answer if isinstance(answer, list) else ():
+                if self.state.refuse_address(name, address) == OWN_NETWORK:
+                    raise UnreachableTargetError(
+                        f"{name} resolves to {address}, which lies {OWN_NETWORK}. List the "
+                        "target's network in scope.networks, so that the scan uses another range"
+                    )
+
     async def refresh(self) -> None:
         """Re-resolve every known name, so the firewall follows DNS changes."""
         changed, _ = await self.close_exclusions()
@@ -733,6 +766,7 @@ class Gateway:
         # Until here nothing is allowed. Exclusions come first: opening the scope before
         # them would leave a gap.
         await self.close_exclusions_or_stop()
+        await self.check_targets()
         self.apply_scope()
         await loop.create_datagram_endpoint(lambda: DnsProtocol(self), local_addr=(sandbox_ip, 53))
         await asyncio.start_server(self.serve_dns_tcp, sandbox_ip, 53)
@@ -850,6 +884,7 @@ def main() -> None:
         rules=rules,
         allow_shared_excluded_ips=bool(config["allow_shared_excluded_ips"]),
         blocked=frozenset(blocked),
+        own_networks=tuple(ipaddress.ip_network(net) for net in config["own_networks"]),
         host_gateway=host_gateway,
     )
     asyncio.run(Gateway(config, state).run(sandbox_ip, uplink_ip))

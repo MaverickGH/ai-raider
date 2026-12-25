@@ -96,6 +96,9 @@ All notable changes to this project are documented here. The format follows
 - New docs page "What leaves your machine" lists every connection and how to turn it off.
 
 ### Fixed
+- A scan's own Docker networks no longer overlap `scope.networks`. Docker may pick the client's range,
+  and every target there then looked dead without a word. If no private range is free, or a scope name
+  resolves into one of these networks, the scan does not start.
 - The egress gateway answers queries for names with non-ASCII bytes (refused) instead of raising an
   error.
 - Engagement policy: ports that YAML reads as another number (`20:25`, `010`) and dates or times that
