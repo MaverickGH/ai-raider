@@ -19,6 +19,7 @@ from rich.console import Console
 
 from airaider.config import Settings, codex, load_settings
 from airaider.core.paths import run_dir_for
+from airaider.interface.change_trust import pin_target_lists, restrict_api_specs
 from airaider.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -176,6 +177,8 @@ def build_targets_info(args: argparse.Namespace) -> None:
     page).
     """
     args.targets_info = []
+    # First, because recognizing a target can already contact its host.
+    pin_target_lists(args)
     targets = list(args.target or [])
     for target_list_path in args.target_list or []:
         targets.extend(read_target_list_file(target_list_path))
@@ -199,6 +202,7 @@ def build_targets_info(args: argparse.Namespace) -> None:
         )
 
     args.targets_info = dedupe_local_targets(args.targets_info)
+    restrict_api_specs(args)
 
     assign_workspace_subdirs(args.targets_info)
     rewrite_localhost_targets(args.targets_info, HOST_GATEWAY_HOSTNAME)

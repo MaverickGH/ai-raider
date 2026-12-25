@@ -16,6 +16,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from airaider.config.loader import default_config_path
 from airaider.core.paths import RUNS_DIR_NAME, run_dir_for, runs_base_dir
@@ -31,7 +32,10 @@ from airaider.interface.triage_guard import (
 )
 from airaider.interface.utils import _should_activate_auto_scope, collect_local_sources
 from airaider.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
+from airaider.tools.mcp.launch import IsolatedLaunch, McpLaunchError, set_isolated_launch
 from airaider.tools.mcp.loader import config_path as mcp_config_path
+from airaider.tools.mcp.loader import load_user_mcp_configs
+from airaider.utils.api_spec import SpecParseError, load_spec, spec_base_urls
 
 
 if TYPE_CHECKING:
@@ -66,11 +70,18 @@ def is_change_scan(args: argparse.Namespace, env: dict[str, str] | None = None) 
 def apply_change_trust(args: argparse.Namespace, env: dict[str, str] | None = None) -> list[str]:
     """Check and replace what the change could control; returns what to tell the user."""
     env = dict(os.environ if env is None else env)
+    set_isolated_launch(None)
     if not is_change_scan(args, env):
         return []
     args.change_trust_applied = True
     roots = _roots(args)
-    messages = _check_host_config(args, roots)
+    messages: list[str] = getattr(args, "change_trust_notes", None) or []
+    args.change_trust_notes = []
+    messages += _check_host_config(args, roots)
+    messages += _isolate_mcp_servers(args, roots)
+    if getattr(args, "resume", None):
+        restrict_api_specs(args, env)
+        messages += args.change_trust_notes
     messages += _pin_instruction(args, roots, env)
     messages += _pin_skills(args, roots, env)
     _check_runs_dir(args)
@@ -83,6 +94,10 @@ def apply_change_trust(args: argparse.Namespace, env: dict[str, str] | None = No
 
 def _sources(args: argparse.Namespace) -> list[dict[str, Any]]:
     sources = collect_local_sources(getattr(args, "targets_info", None) or [])
+    if not sources:
+        # Before targets are resolved, the command line is all there is.
+        named = getattr(args, "target", None) or []
+        sources = [{"source_path": name} for name in named if _is_directory(name)]
     if mount := getattr(args, "workspace_mount", None):
         sources.append({"source_path": mount})
     return sources
@@ -100,6 +115,13 @@ def _roots(args: argparse.Namespace) -> list[Path]:
         # Nothing says where the change is, so it may be right here.
         roots.append(Path.cwd().resolve())
     return roots
+
+
+def _is_directory(name: str) -> bool:
+    try:
+        return Path(name.strip()).expanduser().is_dir()
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _absolute(path: Path) -> Path:
@@ -148,6 +170,46 @@ def _check_host_config(args: argparse.Namespace, roots: list[Path]) -> list[str]
             "when you have reviewed every version of the change yourself."
         )
     return [f"WARNING: {problem}. Used because of {OVERRIDE_FLAG}." for problem in found]
+
+
+def _isolate_mcp_servers(args: argparse.Namespace, roots: list[Path]) -> list[str]:
+    """Start local MCP servers in an empty directory, not between files of the change."""
+    servers = [config for config in load_user_mcp_configs() if config.transport == "stdio"]
+    if not servers:
+        return []
+    isolation = IsolatedLaunch(
+        directory=_private_directory(roots),
+        origin=Path.cwd(),
+        untrusted=lambda path: _inside(roots, path),
+        trust_change=bool(getattr(args, "trust_config_from_change", False)),
+    )
+    notes = [
+        "Local MCP servers start in an empty private directory, because this scan tests a change"
+    ]
+    try:
+        for server in servers:
+            notes += [f"WARNING: {note}" for note in isolation.prepare(server)[1]]
+    except McpLaunchError as exc:
+        raise ChangeTrustError(f"{exc}. {OVERRIDE_FLAG} starts it anyway") from exc
+    set_isolated_launch(isolation)
+    return notes
+
+
+def _private_directory(roots: list[Path]) -> Path:
+    # Launchers also look into the parents, so a shared place like /tmp comes second.
+    for parent in (Path.home() / ".ai-raider", Path(tempfile.gettempdir())):
+        if _inside(roots, parent):
+            continue
+        try:
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory = Path(tempfile.mkdtemp(prefix="mcp-", dir=parent)).resolve()
+        except OSError:
+            continue
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+        return directory
+    raise ChangeTrustError(
+        "there is no private directory outside the change to start MCP servers in; set TMPDIR"
+    )
 
 
 # --- files read from the base revision ----------------------------------------------
@@ -240,6 +302,158 @@ def _export_skills(repo: Path, commit: str, name: str) -> Path:
     return target
 
 
+# --- hosts to test ------------------------------------------------------------------
+
+
+def pin_target_lists(args: argparse.Namespace, env: dict[str, str] | None = None) -> None:
+    """Read target lists inside the change from the base revision instead."""
+    env = dict(os.environ if env is None else env)
+    lists = getattr(args, "target_list", None) or []
+    if not lists or not is_change_scan(args, env):
+        return
+    roots = _roots(args)
+    pinned = []
+    for named in lists:
+        path = Path(named)
+        if not named.strip() or not _inside(roots, path):
+            pinned.append(named)
+            continue
+        try:
+            repo, name, commit, source = _base(args, path, roots, env)
+            text = read_blob(repo, commit, name)
+        except BaseRevisionError as exc:
+            raise _unreadable("target list", path, exc) from exc
+        if text is None:
+            raise _unreadable("target list", path, f"it is missing at {commit[:12]}")
+        pinned.append(str(_temporary_file(text, "targets.txt")))
+        _note(args, f"Target list {path}: {source}, not from the working tree")
+    args.target_list = pinned
+
+
+def restrict_api_specs(args: argparse.Namespace, env: dict[str, str] | None = None) -> None:
+    """Let a specification inside the change describe paths, but not choose hosts.
+
+    It may name hosts that the operator named, or that it already named in the base revision.
+    """
+    env = dict(os.environ if env is None else env)
+    targets = [target for target in args.targets_info if isinstance(target, dict)]
+    specs = [target for target in targets if target.get("type") == "api_spec"]
+    if not specs or not is_change_scan(args, env):
+        return
+    roots = _roots(args)
+    changed = [
+        spec
+        for spec in specs
+        # A resumed run has been through this; a Postman collection is not a local file.
+        if not spec["details"].get("from_change")
+        and spec["details"].get("source") != "postman_api"
+        and any(
+            _inside(roots, Path(str(path)))
+            for path in (spec.get("original"), spec["details"].get("target_spec"))
+            if path
+        )
+    ]
+    named = _named_hosts([target for target in targets if target not in changed])
+    for spec in changed:
+        _restrict_spec(args, spec, named, roots, env)
+    if (
+        changed
+        and len(changed) == len(targets)
+        and not any(spec["details"]["base_urls"] for spec in changed)
+    ):
+        raise ChangeTrustError(
+            f"the API specification {changed[0].get('original')} lies inside the change under "
+            "test, so it cannot choose the hosts to test, and no other target names one. Add "
+            "the host with --target"
+        )
+
+
+def _restrict_spec(
+    args: argparse.Namespace,
+    spec: dict[str, Any],
+    named: set[tuple[str, int | None]],
+    roots: list[Path],
+    env: dict[str, str],
+) -> None:
+    details = spec["details"]
+    path = Path(str(spec.get("original") or details["target_spec"]))
+    allowed = set(named)
+    source = "the base revision could not be used"
+    try:
+        repo, name, commit, source = _base(args, path, roots, env)
+        text = read_blob(repo, commit, name)
+        if text is not None:
+            raw = load_spec(_temporary_file(text, "spec"))
+            allowed |= {host for url in spec_base_urls(raw) if (host := _host(url))}
+    except (BaseRevisionError, SpecParseError) as exc:
+        source = f"the base revision could not be used: {exc}"
+    urls = [str(url) for url in details.get("base_urls") or []]
+    kept = [url for url in urls if _is_named(_host(url), allowed)]
+    details["base_urls"] = kept
+    details["from_change"] = True
+    # Shown to the agents on a line of its own.
+    details["spec_title"] = " ".join(str(details.get("spec_title") or "API").split())[:100]
+    dropped = [url for url in urls if url not in kept]
+    message = f"API specification {path} lies inside the change; hosts it already named: {source}"
+    if dropped:
+        message += (
+            f". WARNING: not tested, because only the change names them: {', '.join(dropped)}. "
+            "Add a host with --target to test it"
+        )
+    _note(args, message)
+
+
+def _host(url: str) -> tuple[str, int | None] | None:
+    """Host and port, or ``None`` for a URL that programs could read in different ways."""
+    if not url.isprintable() or any(char in url for char in " \\@"):
+        return None
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    return _plain_host(host), port or {"http": 80, "https": 443}.get(parts.scheme)
+
+
+def _plain_host(host: str) -> str:
+    host = host.lower().rstrip(".")
+    # A resumed run holds the name under which the sandbox reaches this machine.
+    local = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal")  # nosec B104
+    return "localhost" if host in local else host
+
+
+def _named_hosts(targets: list[dict[str, Any]]) -> set[tuple[str, int | None]]:
+    """Hosts of the other targets; the port ``None`` stands for every port."""
+    hosts: set[tuple[str, int | None]] = set()
+    for target in targets:
+        details = target.get("details") or {}
+        if address := details.get("target_ip"):
+            hosts.add((_plain_host(str(address)), None))
+        for url in (details.get("target_url"), *(details.get("base_urls") or [])):
+            if url and (host := _host(str(url))):
+                # "example.com" is stored as https, but names the site as a whole.
+                hosts |= {(host[0], 80), (host[0], 443)} if host[1] in (80, 443) else {host}
+    return hosts
+
+
+def _is_named(host: tuple[str, int | None] | None, allowed: set[tuple[str, int | None]]) -> bool:
+    return host is not None and (host in allowed or (host[0], None) in allowed)
+
+
+def _temporary_file(text: str, name: str) -> Path:
+    directory = Path(tempfile.mkdtemp(prefix="ai-raider-base-"))
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    path = directory / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _note(args: argparse.Namespace, message: str) -> None:
+    args.change_trust_notes = [*(getattr(args, "change_trust_notes", None) or []), message]
+
+
 # --- the runs directory -------------------------------------------------------------
 
 
@@ -290,4 +504,6 @@ __all__ = [
     "ChangeTrustError",
     "apply_change_trust",
     "is_change_scan",
+    "pin_target_lists",
+    "restrict_api_specs",
 ]

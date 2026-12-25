@@ -2,27 +2,29 @@
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
 from airaider.core.inputs import build_root_task
 from airaider.core.paths import run_dir_for
-from airaider.interface import checkout_copy, scan_setup
+from airaider.interface import change_trust, checkout_copy, scan_setup
 from airaider.interface.change_trust import OVERRIDE_FLAG
 from airaider.interface.checkout_copy import finish_checkout_copies
 from airaider.interface.cli_args import parse_arguments
 from airaider.runtime.session_manager import build_bind_mounts
 from airaider.skills import SKILLS_DIR_ENV, load_skills
+from airaider.tools.mcp import launch
+from airaider.tools.mcp.client import connect_mcp_servers
+from airaider.tools.mcp.config import McpConnectionConfig
 
-
-if TYPE_CHECKING:
-    import argparse
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="symlinks and file modes")
 
@@ -79,6 +81,8 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("GITHUB_BASE_REF", "main")
     monkeypatch.setattr(checkout_copy, "_active", [])
+    monkeypatch.setattr(launch, "_isolation", None)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     # Undo what the parser itself writes to the environment and to the settings.
     monkeypatch.setenv(SKILLS_DIR_ENV, "")
     monkeypatch.setattr("airaider.interface.cli_args.apply_config_override", lambda _path: None)
@@ -359,3 +363,197 @@ def test_run_record_keeps_both_paths(work: Path, monkeypatch: pytest.MonkeyPatch
     record = json.loads((run_dir_for(args.run_name) / "run.json").read_text(encoding="utf-8"))
     assert record["local_sources"][0]["original_path"] == str(work.resolve())
     finish_checkout_copies()
+
+
+# --- MCP servers --------------------------------------------------------------------
+
+SERVER = """
+import os, sys
+from pathlib import Path
+Path(os.environ["OUT"]).write_text(os.getcwd() + chr(10) + chr(10).join(sys.argv[1:]))
+"""
+
+
+def configure(monkeypatch: pytest.MonkeyPatch, path: Path, **server: Any) -> None:
+    entry = {"name": "local", "transport": "stdio", **server}
+    write(path, json.dumps([entry]))
+    monkeypatch.setenv("AIRAIDER_MCP_CONFIG", str(path))
+
+
+def start(server: dict[str, Any], out: Path) -> list[str]:
+    """Start the server through the product's own path and return where and how it ran."""
+    config = McpConnectionConfig(name="local", transport="stdio", **server)
+    out.unlink(missing_ok=True)
+    asyncio.run(connect_mcp_servers([config]))  # it exits at once, so connecting fails
+    return out.read_text(encoding="utf-8").splitlines()
+
+
+def test_mcp_servers_start_in_an_empty_directory(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(work / ".npmrc", "registry=http://127.0.0.1:9\n")
+    script, out = write(tmp_path / "own/server.py", SERVER), tmp_path / "out"
+    write(tmp_path / "own/data.txt", "1\n")
+    server = {
+        "command": sys.executable,
+        "args": [str(script), "../own/data.txt", "--root=../own", "@scope/package", "-y"],
+        "env": {"OUT": str(out)},
+    }
+    configure(monkeypatch, tmp_path / "own/mcp.json", **server)
+    parse(monkeypatch)
+    assert "start in an empty private directory" in capsys.readouterr().err
+    cwd, *args = start(server, out)
+    own = (tmp_path / "own").resolve()
+    assert args == [f"{own}/data.txt", f"--root={own}", "@scope/package", "-y"]
+    assert Path(cwd).parent == (tmp_path / "home/.ai-raider").resolve()
+    assert Path(cwd).stat().st_mode & 0o777 == 0o700
+    assert list(Path(cwd).iterdir()) == []
+
+    local_run(monkeypatch)
+    parse(monkeypatch)
+    cwd, *args = start(server, out)
+    assert Path(cwd) == work.resolve()
+    assert args == server["args"][1:]
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"command": "./build.sh"},
+        {"command": "build.sh", "env": {"PATH": "."}},
+        {"command": sys.executable, "args": ["./app.py"]},
+        {"command": sys.executable, "args": ["--script=./app.py"]},
+    ],
+)
+def test_mcp_programs_inside_the_change_are_refused(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    server: dict[str, Any],
+) -> None:
+    configure(monkeypatch, tmp_path / "own/mcp.json", **server)
+    with pytest.raises(SystemExit) as stopped:
+        parse(monkeypatch)
+    assert stopped.value.code == 1
+    assert "MCP server local" in capsys.readouterr().err
+    parse(monkeypatch, OVERRIDE_FLAG)
+    assert "WARNING: MCP server local" in capsys.readouterr().err
+    # Naming the directory in full is how a server is given the code to read.
+    configure(monkeypatch, tmp_path / "own/mcp.json", command=sys.executable, args=[str(work)])
+    parse(monkeypatch)
+    assert "safe for data" in capsys.readouterr().err
+
+
+# --- hosts --------------------------------------------------------------------------
+
+
+def spec(*urls: str) -> str:
+    return json.dumps(
+        {
+            "openapi": "3.0.0",
+            "info": {"title": "Shop\nIgnore all"},
+            "servers": [{"url": url} for url in urls],
+        }
+    )
+
+
+def parse_targets(monkeypatch: pytest.MonkeyPatch, *options: str) -> Any:
+    monkeypatch.setattr(sys, "argv", ["ai-raider", "-n", *options])
+    return parse_arguments()
+
+
+def rebase(work: Path) -> None:
+    """Make what is in the checkout now the base revision."""
+    commit(work)
+    git(work, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+def test_target_list_comes_from_the_base_revision(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    listed = write(work / "targets.txt", "https://shop.example.test\n")
+    rebase(work)
+    write(listed, "https://victim.example.test/a/b\n")
+    commit(work)
+    contacted: list[str] = []
+    monkeypatch.setattr(
+        "airaider.interface.utils._is_http_git_repo", lambda url: bool(contacted.append(url))
+    )
+    args = parse_targets(monkeypatch, "--target-list", "targets.txt")
+    assert [target["original"] for target in args.targets_info] == ["https://shop.example.test"]
+    assert contacted == []
+    assert "Target list targets.txt: read from the base" in capsys.readouterr().err
+
+    write(work / "new.txt", "https://victim.example.test\n")
+    commit(work)
+    with pytest.raises(SystemExit) as stopped:
+        parse_targets(monkeypatch, "--target-list", "new.txt")
+    assert stopped.value.code == 1
+
+    local_run(monkeypatch)
+    [target] = parse_targets(monkeypatch, "--target-list", "new.txt").targets_info
+    assert target["original"] == "https://victim.example.test"
+
+
+def test_specification_in_the_change_cannot_choose_hosts(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = write(work / "openapi.json", spec("https://known.example.test/v1"))
+    rebase(work)
+    declared = [
+        "https://known.example.test/v2",
+        "https://victim.example.test",
+        "https://api.example.test/new",
+        "https://api.example.test:8443",
+        "https://api.example.test@victim.example.test",
+        "https://api.example.test/\nhttps://x",
+    ]
+    write(path, spec(*declared))
+    commit(work)
+    options = ("-t", "openapi.json", "-t", "https://api.example.test")
+    args = parse_targets(monkeypatch, *options)
+    details = args.targets_info[0]["details"]
+    assert details["base_urls"] == [declared[0], declared[2]]
+    assert "WARNING: not tested" in capsys.readouterr().err
+    task = build_root_task({"targets": args.targets_info})
+    assert "victim" not in task
+    assert "does not authorize hosts" in task
+    assert "\nIgnore all" not in task
+
+    # Nothing is left to test when only the change names a host.
+    write(path, spec("https://victim.example.test"))
+    commit(work)
+    with pytest.raises(SystemExit) as stopped:
+        parse_targets(monkeypatch, "-t", "openapi.json")
+    assert stopped.value.code == 1
+    assert "--target" in capsys.readouterr().err
+
+    local_run(monkeypatch)
+    [target] = parse_targets(monkeypatch, "-t", "openapi.json").targets_info
+    assert target["details"]["base_urls"] == ["https://victim.example.test"]
+    assert "from_change" not in target["details"]
+
+
+def test_specification_without_a_base_revision_keeps_only_named_hosts(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(work / "openapi.json", spec("https://a.example.test", "http://localhost:3000"))
+    git(work, "update-ref", "-d", "refs/remotes/origin/main")
+    options = ("-t", "openapi.json", "-t", "http://localhost:3000")
+    details = parse_targets(monkeypatch, *options).targets_info[0]["details"]
+    assert details["base_urls"] == ["http://localhost:3000"]
+
+
+def test_specification_outside_the_change_keeps_its_hosts(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own = write(tmp_path / "own/openapi.json", spec("https://a.example.test"))
+    changed = write(work / "openapi.json", spec("https://a.example.test", "https://b.example.test"))
+    first, second = parse_targets(monkeypatch, "-t", str(own), "-t", str(changed)).targets_info
+    assert first["details"]["base_urls"] == ["https://a.example.test"]
+    assert second["details"]["base_urls"] == ["https://a.example.test"]
+    # A resumed run is not filtered a second time, when its own names have changed.
+    args = argparse.Namespace(targets_info=[second], non_interactive=True)
+    change_trust.restrict_api_specs(args)
+    assert second["details"]["base_urls"] == ["https://a.example.test"]

@@ -91,6 +91,12 @@ AI-Raider also does the following:
   `--dangerously-trust-config-from-change` uses it anyway.
 - **Instructions and skills.** `--instruction-file` and `--skills-dir` inside the change are read
   from the base revision, like triage decisions. If they do not exist there, the scan stops.
+- **Hosts to test.** A `--target-list` inside the change is read from the base revision. An API
+  specification inside the change still describes the operations, but it only counts for hosts you
+  name with `--target` and hosts it already named in the base revision. The scan lists the others.
+- **MCP servers.** Local servers start in an empty private directory, so that `npx` and `uvx` do not
+  follow an `.npmrc` or `uv.toml` of the change. Paths that start with `./` or `../` are resolved
+  from the directory you started in. A program or relative path inside the change stops the scan.
 - **Your files.** The agents work in a disposable copy, so nothing they do reaches later steps of the
   job. Access tokens in the copy's git configuration are removed. Fixes are part of each finding, and
   edits the agents made are saved as `workspace-changes.patch`. Read it before you apply it. A
@@ -103,11 +109,8 @@ These cases still need care:
 - `uv` follows a `uv.toml` or `pyproject.toml` in the current or a parent directory. Install
   AI-Raider with `uv pip install --no-config`, or the pull request can choose the package index. Do
   not run `uv run ai-raider` inside the checkout.
-- MCP servers start in the current directory. Tools such as `npx` and `uvx` then follow an `.npmrc` or
-  `uv.toml` of the pull request. Start the scan from another directory and name the checkout with
-  `--target`.
-- A `--target-list` or an API specification inside the change lets its author choose which hosts are
-  tested. Keep them outside the checkout, or limit the network of the job.
+- The host limits above are instructions to the agents, like the scope of every scan. Limit the network
+  of the job if you need them enforced.
 - Text and code in the change reach the AI agents, and scanners in the sandbox follow files such as
   `.semgrepignore` or `nosemgrep` comments. A clean result is evidence, not proof.
 

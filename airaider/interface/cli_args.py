@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import cast
+from typing import NoReturn, cast
 
 from airaider.config import apply_config_override
 from airaider.config.settings import DEFAULT_MAX_TURNS
@@ -497,6 +497,8 @@ Examples:
 
         try:
             build_targets_info(args)
+        except ChangeTrustError as e:
+            _refuse_scan(e)
         except ValueError as e:
             parser.error(str(e))
 
@@ -509,10 +511,14 @@ def _apply_change_trust(args: argparse.Namespace) -> None:
     try:
         messages = apply_change_trust(args)
     except ChangeTrustError as exc:
-        sys.stderr.write(f"Refusing to scan: {sanitize_terminal_text(exc)}\n")
-        raise SystemExit(1) from None
+        _refuse_scan(exc)
     for message in messages:
         sys.stderr.write(f"{message}\n")
+
+
+def _refuse_scan(problem: ChangeTrustError) -> NoReturn:
+    sys.stderr.write(f"Refusing to scan: {sanitize_terminal_text(problem)}\n")
+    raise SystemExit(1) from None
 
 
 def parse_skill_names(raw: str | None) -> list[str]:

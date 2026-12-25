@@ -110,6 +110,9 @@ All notable changes to this project are documented here. The format follows
 - In pull request scans the agents work in a disposable copy, so they can no longer change files
   that later CI steps run. Git access tokens are removed from the copy, `ai-raider_runs` is not
   shown to the agents, and reports are not written through a symbolic link.
+- In pull request scans, local MCP servers start in an empty directory, so an `.npmrc` or `uv.toml` of
+  the change cannot steer `npx` or `uvx`. A target list or API specification inside the change can no
+  longer add hosts to the scan.
 - LiteLLM no longer loads a `.env` file from the scanned directory at import.
 - Other web pages can no longer frame the local run viewer.
 - The viewer loads nothing from other servers: an image URL in scan output is shown as a link, and
