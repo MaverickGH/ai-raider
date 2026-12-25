@@ -553,6 +553,12 @@ def _check_committed_runs(args: argparse.Namespace, env: dict[str, str]) -> list
     scanned = any(within(runs, source) for source in sources)
     if repo is None or not (scanned or resume):
         return []
+    if not runs.is_relative_to(repo):
+        raise ChangeTrustError(
+            f"{runs_base_dir()} leads to {runs}, outside of the checkout {repo}, so it cannot be "
+            "checked whether the change added the run. Remove the link, or start a new scan "
+            "without --resume."
+        )
     name = runs.relative_to(repo).as_posix()
     try:
         if not git_output(repo, "ls-files", "-z", "--", name):

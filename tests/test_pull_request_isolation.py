@@ -247,6 +247,14 @@ def test_a_committed_run_cannot_be_resumed(
     parse_targets(monkeypatch, "-t", "svc")
 
 
+def test_runs_kept_outside_of_the_checkout_cannot_be_checked(work: Path, tmp_path: Path) -> None:
+    (tmp_path / "disk").mkdir()
+    (work / "ai-raider_runs").symlink_to(tmp_path / "disk")
+    args = argparse.Namespace(resume="r", target=[str(work)])
+    with pytest.raises(change_trust.ChangeTrustError, match="outside of the checkout"):
+        change_trust._check_committed_runs(args, {})
+
+
 # --- links that lead out of the checkout --------------------------------------------
 
 
